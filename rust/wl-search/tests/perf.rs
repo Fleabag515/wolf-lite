@@ -10,7 +10,11 @@ fn p95_under_50ms_at_10k_docs() {
     for i in 0..10_000 {
         idx.add(SearchDoc {
             id: i,
-            kind: if i % 3 == 0 { DocKind::History } else { DocKind::Bookmark },
+            kind: if i % 3 == 0 {
+                DocKind::History
+            } else {
+                DocKind::Bookmark
+            },
             title: format!("Page {i} — example article about topic{}", i % 50),
             url: format!("https://site{i}.example/article/{i}"),
             keywords: vec![],
@@ -30,6 +34,9 @@ fn p95_under_50ms_at_10k_docs() {
     let hits = durations.iter().filter(|(_, h)| *h).count();
 
     println!("p95 over 10k docs: {p95:?} ({hits}/1000 queries hit)");
-    assert!(p95.as_millis() < 50, "search p95 regressed past budget: {p95:?}");
+    assert!(
+        p95.as_millis() < 50,
+        "search p95 regressed past budget: {p95:?}"
+    );
     assert!(hits > 990, "expected hits, got {hits}/1000");
 }

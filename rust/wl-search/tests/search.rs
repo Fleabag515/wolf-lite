@@ -13,11 +13,41 @@ fn doc(id: u64, kind: DocKind, title: &str, url: &str, ts: u64) -> SearchDoc {
 
 fn seed() -> SearchIndex {
     let mut idx = SearchIndex::new();
-    idx.add(doc(1, DocKind::History, "Rust programming language", "https://rust-lang.org/", 1_000_000));
-    idx.add(doc(2, DocKind::Bookmark, "Rust book", "https://doc.rust-lang.org/book/", 1_000_000));
-    idx.add(doc(3, DocKind::Tab, "Cargo - Rust Wiki", "https://en.wikipedia.org/wiki/Cargo", 2_000_000));
-    idx.add(doc(4, DocKind::Download, "rustc-nightly.tar.xz", "https://static.rust-lang.org/dist/rustc-nightly.tar.xz", 1_500_000));
-    let mut kw = doc(5, DocKind::Bookmark, "My search engine", "https://searx.example/", 1_000_000);
+    idx.add(doc(
+        1,
+        DocKind::History,
+        "Rust programming language",
+        "https://rust-lang.org/",
+        1_000_000,
+    ));
+    idx.add(doc(
+        2,
+        DocKind::Bookmark,
+        "Rust book",
+        "https://doc.rust-lang.org/book/",
+        1_000_000,
+    ));
+    idx.add(doc(
+        3,
+        DocKind::Tab,
+        "Cargo - Rust Wiki",
+        "https://en.wikipedia.org/wiki/Cargo",
+        2_000_000,
+    ));
+    idx.add(doc(
+        4,
+        DocKind::Download,
+        "rustc-nightly.tar.xz",
+        "https://static.rust-lang.org/dist/rustc-nightly.tar.xz",
+        1_500_000,
+    ));
+    let mut kw = doc(
+        5,
+        DocKind::Bookmark,
+        "My search engine",
+        "https://searx.example/",
+        1_000_000,
+    );
     kw.keywords = vec!["searx".into(), "!se".into()];
     idx.add(kw);
     idx
@@ -64,13 +94,18 @@ fn kind_filter_applies() {
 fn empty_and_garbage_queries_yield_nothing() {
     let idx = seed();
     assert!(idx.search("", &SearchOptions::default()).is_empty());
-    assert!(idx.search("zzzznotfound", &SearchOptions::default()).is_empty());
+    assert!(idx
+        .search("zzzznotfound", &SearchOptions::default())
+        .is_empty());
 }
 
 #[test]
 fn results_are_sorted_and_limited() {
     let idx = seed();
-    let opts = SearchOptions { limit: 2, ..Default::default() };
+    let opts = SearchOptions {
+        limit: 2,
+        ..Default::default()
+    };
     let res = idx.search("rust", &opts);
     assert!(res.len() <= 2);
     let scores: Vec<i64> = res.iter().map(|s| s.score).collect();
@@ -83,7 +118,10 @@ fn results_are_sorted_and_limited() {
 fn bangs_resolve_to_engine_urls() {
     let (bang, url) = resolve_bang("!yt rust conf").unwrap();
     assert_eq!(bang.keyword, "yt");
-    assert_eq!(url, "https://www.youtube.com/results?search_query=rust%20conf");
+    assert_eq!(
+        url,
+        "https://www.youtube.com/results?search_query=rust%20conf"
+    );
 
     let (bang, url) = resolve_bang("!d").unwrap();
     assert_eq!(bang.keyword, "d");

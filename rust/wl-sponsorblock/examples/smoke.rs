@@ -18,7 +18,12 @@ fn main() {
         for s in &v.segments {
             println!(
                 "  {} [{}] {} {:.1}s → {:.1}s ({})",
-                v.video_id, s.category.as_str(), s.action.as_str(), s.start, s.end, s.uuid
+                v.video_id,
+                s.category.as_str(),
+                s.action.as_str(),
+                s.start,
+                s.end,
+                s.uuid
             );
         }
     }

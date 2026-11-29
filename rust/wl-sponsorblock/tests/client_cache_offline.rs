@@ -63,7 +63,13 @@ fn cache_roundtrip_and_ttl() {
         &prefix,
         vec![VideoSegments {
             video_id: video.to_string(),
-            segments: vec![Segment::new("u", Category::Sponsor, ActionType::Skip, 5.0, 9.0)],
+            segments: vec![Segment::new(
+                "u",
+                Category::Sponsor,
+                ActionType::Skip,
+                5.0,
+                9.0,
+            )],
         }],
         now,
     );
@@ -131,6 +137,14 @@ fn smoke_real_endpoint_hash_prefix_query() {
     assert_eq!(prefix.len(), 4);
     println!("prefix {prefix} returned {} videos", videos.len());
     for v in &videos {
-        println!("  {} segments={} ({})", v.video_id, v.segments.len(), v.segments.first().map(|s| s.category.as_str()).unwrap_or("?"));
+        println!(
+            "  {} segments={} ({})",
+            v.video_id,
+            v.segments.len(),
+            v.segments
+                .first()
+                .map(|s| s.category.as_str())
+                .unwrap_or("?")
+        );
     }
 }

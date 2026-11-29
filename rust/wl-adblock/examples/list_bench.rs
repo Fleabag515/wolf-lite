@@ -22,10 +22,7 @@ fn main() {
         total_lines += text.lines().count();
         lists.push(text);
     }
-    println!(
-        "loaded {} list(s): {total_lines} raw lines",
-        paths.len()
-    );
+    println!("loaded {} list(s): {total_lines} raw lines", paths.len());
 
     let t = Instant::now();
     let engine = BlockingEngine::from_lists(lists);
@@ -68,7 +65,13 @@ fn main() {
         "static.crates.io",
         "www.mozilla.org",
     ];
-    let types = ["script", "image", "xmlhttprequest", "subdocument", "stylesheet"];
+    let types = [
+        "script",
+        "image",
+        "xmlhttprequest",
+        "subdocument",
+        "stylesheet",
+    ];
 
     let mut requests = Vec::new();
     for i in 0..2_000 {
@@ -88,9 +91,7 @@ fn main() {
     // Prebuild requests outside the timing loop (engine match only).
     let prebuilt: Vec<_> = requests
         .iter()
-        .filter_map(|(url, page, ty)| {
-            adblock::request::Request::new(url, page, ty, "GET").ok()
-        })
+        .filter_map(|(url, page, ty)| adblock::request::Request::new(url, page, ty, "GET").ok())
         .collect();
 
     let mut blocked = 0usize;

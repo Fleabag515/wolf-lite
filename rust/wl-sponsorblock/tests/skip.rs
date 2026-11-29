@@ -50,7 +50,13 @@ fn disabled_category_never_skips() {
 #[test]
 fn mute_action_does_not_skip() {
     let cfg = SkipConfig::default();
-    let segments = vec![Segment::new("m", Category::SelfPromo, ActionType::Mute, 10.0, 20.0)];
+    let segments = vec![Segment::new(
+        "m",
+        Category::SelfPromo,
+        ActionType::Mute,
+        10.0,
+        20.0,
+    )];
     assert!(wl_sponsorblock::active_skip_segment(&segments, 15.0, &cfg).is_none());
     assert!(wl_sponsorblock::active_mute_segment(&segments, 15.0, &cfg).is_some());
 }
@@ -58,7 +64,13 @@ fn mute_action_does_not_skip() {
 #[test]
 fn full_video_action_is_never_a_skip_candidate() {
     let cfg = SkipConfig::default();
-    let segments = vec![Segment::new("f", Category::ExclusiveAccess, ActionType::Full, 0.0, 0.0)];
+    let segments = vec![Segment::new(
+        "f",
+        Category::ExclusiveAccess,
+        ActionType::Full,
+        0.0,
+        0.0,
+    )];
     assert!(wl_sponsorblock::active_skip_segment(&segments, 30.0, &cfg).is_none());
 }
 
@@ -66,9 +78,15 @@ fn full_video_action_is_never_a_skip_candidate() {
 fn upcoming_skip_start_aheads_of_playhead() {
     let cfg = SkipConfig::default();
     let segments = vec![seg(Category::Sponsor, 100.0, 120.0)];
-    assert_eq!(wl_sponsorblock::next_upcoming_skip_start(&segments, 50.0, &cfg), Some(100.0));
+    assert_eq!(
+        wl_sponsorblock::next_upcoming_skip_start(&segments, 50.0, &cfg),
+        Some(100.0)
+    );
     // inside segment: no *upcoming* start (already active)
-    assert_eq!(wl_sponsorblock::next_upcoming_skip_start(&segments, 110.0, &cfg), None);
+    assert_eq!(
+        wl_sponsorblock::next_upcoming_skip_start(&segments, 110.0, &cfg),
+        None
+    );
 }
 
 #[test]

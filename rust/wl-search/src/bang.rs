@@ -13,12 +13,36 @@ pub struct Bang {
 }
 
 pub const BANGS: &[Bang] = &[
-    Bang { keyword: "d", name: "DuckDuckGo", url_template: "https://duckduckgo.com/?q=%s" },
-    Bang { keyword: "s", name: "Startpage", url_template: "https://www.startpage.com/sp/search?query=%s" },
-    Bang { keyword: "w", name: "Wikipedia", url_template: "https://en.wikipedia.org/wiki/Special:Search?search=%s" },
-    Bang { keyword: "yt", name: "YouTube", url_template: "https://www.youtube.com/results?search_query=%s" },
-    Bang { keyword: "gh", name: "GitHub", url_template: "https://github.com/search?q=%s" },
-    Bang { keyword: "searx", name: "SearXNG (searx.be)", url_template: "https://searx.be/search?q=%s" },
+    Bang {
+        keyword: "d",
+        name: "DuckDuckGo",
+        url_template: "https://duckduckgo.com/?q=%s",
+    },
+    Bang {
+        keyword: "s",
+        name: "Startpage",
+        url_template: "https://www.startpage.com/sp/search?query=%s",
+    },
+    Bang {
+        keyword: "w",
+        name: "Wikipedia",
+        url_template: "https://en.wikipedia.org/wiki/Special:Search?search=%s",
+    },
+    Bang {
+        keyword: "yt",
+        name: "YouTube",
+        url_template: "https://www.youtube.com/results?search_query=%s",
+    },
+    Bang {
+        keyword: "gh",
+        name: "GitHub",
+        url_template: "https://github.com/search?q=%s",
+    },
+    Bang {
+        keyword: "searx",
+        name: "SearXNG (searx.be)",
+        url_template: "https://searx.be/search?q=%s",
+    },
 ];
 
 /// Resolve a "!keyword rest of query" string. Returns the bang and the

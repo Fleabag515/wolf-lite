@@ -16,7 +16,9 @@ fn gen_session(n_tabs: usize) -> Session {
         .map(|i| Tab {
             id: i as u64,
             url: format!("https://site{}.example/article/{i}?utm=bench", i % 97),
-            title: format!("Article {i} — On the performance of session restore in tabbed browsers"),
+            title: format!(
+                "Article {i} — On the performance of session restore in tabbed browsers"
+            ),
             pinned: i % 7 == 0,
             discarded: i % 3 == 0,
         })
@@ -84,7 +86,8 @@ fn main() {
     let fx_raw = firefox_pipeline_bytes(&session);
     let samples_fx = timed(|| {
         let json = wl_session::decompress(&fx_raw).expect("decompress");
-        let s = wl_session::parse_sessionstore(&std::str::from_utf8(&json).unwrap()).expect("parse");
+        let s =
+            wl_session::parse_sessionstore(&std::str::from_utf8(&json).unwrap()).expect("parse");
         assert_eq!(s.tab_count(), n_tabs);
     });
 

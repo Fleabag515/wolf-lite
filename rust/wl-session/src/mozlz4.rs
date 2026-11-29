@@ -1,9 +1,11 @@
 //! Firefox session file import (`sessionstore.jsonlz4` / `.mozlz4`).
 //!
-//! Firefox's format: 8-byte magic `mozLz40\0` + 4-byte LE decompressed size
-//! + raw LZ4 block data. We decompress and map Firefox's session schema into
-//! our model — the baseline for the restore-speed metric (Firefox pipeline
-//! vs wl-session store on the same data).
+//! Firefox's format: an 8-byte magic `mozLz40\0`, a 4-byte LE decompressed
+//! size, then raw LZ4 block data. We decompress and map Firefox's session
+//! schema into our model — the baseline for the restore-speed metric.
+//!
+//! Metric comparison uses the same data through two pipelines:
+//! Firefox's (decompress + parse) and the wl-session store.
 
 use crate::model::{Session, Tab, Window};
 use serde::Deserialize;
@@ -67,14 +69,21 @@ struct FxEntry {
 /// entries form the tab's back history — carried forward when our model
 /// grows history support).
 pub fn parse_sessionstore(json: &str) -> io::Result<Session> {
-    let fx: FxSession = serde_json::from_str(json)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("sessionstore json: {e}")))?;
+    let fx: FxSession = serde_json::from_str(json).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("sessionstore json: {e}"),
+        )
+    })?;
 
     let mut windows = Vec::new();
     for w in fx.windows {
         let mut tabs = Vec::new();
         for (i, t) in w.tabs.iter().enumerate() {
-            let entry = t.entries.get(t.index.saturating_sub(1)).or_else(|| t.entries.last());
+            let entry = t
+                .entries
+                .get(t.index.saturating_sub(1))
+                .or_else(|| t.entries.last());
             let Some(entry) = entry else { continue };
             tabs.push(Tab {
                 id: i as u64,

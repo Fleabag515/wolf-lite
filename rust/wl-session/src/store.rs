@@ -58,7 +58,10 @@ pub fn load(path: &Path) -> io::Result<Session> {
     if s.version > FORMAT_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("session format v{} newer than supported v{}", s.version, FORMAT_VERSION),
+            format!(
+                "session format v{} newer than supported v{}",
+                s.version, FORMAT_VERSION
+            ),
         ));
     }
     Ok(s)

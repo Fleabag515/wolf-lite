@@ -25,7 +25,11 @@ pub fn hash_prefix(video_id: &str, chars: usize) -> String {
 
 /// Hash-prefix segments endpoint for a given prefix.
 pub fn segments_url(endpoint: &str, prefix: &str) -> String {
-    format!("{}/api/skipSegments/{}", endpoint.trim_end_matches('/'), prefix)
+    format!(
+        "{}/api/skipSegments/{}",
+        endpoint.trim_end_matches('/'),
+        prefix
+    )
 }
 
 /// One raw segment inside a video record. Tolerant: unknown
@@ -94,14 +98,15 @@ pub fn parse_prefix_response(body: &str) -> Result<Vec<VideoSegments>, serde_jso
 /// Opaque client error — the browser layer decides retry/ UX policy.
 #[derive(Debug)]
 pub enum SbError {
-    Http(ureq::Error),
+    /// Boxed: `ureq::Error` is large and the cold path.
+    Http(Box<ureq::Error>),
     Read(std::io::Error),
     Parse(serde_json::Error),
 }
 
 impl From<ureq::Error> for SbError {
     fn from(e: ureq::Error) -> Self {
-        SbError::Http(e)
+        SbError::Http(Box::new(e))
     }
 }
 

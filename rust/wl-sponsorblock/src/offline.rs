@@ -69,13 +69,16 @@ pub fn parse_csv(text: &str) -> (Vec<VideoSegments>, usize) {
             }
         };
         let uuid = i_uuid.and_then(|i| row.get(i)).unwrap_or("").to_string();
-        groups.entry(video.to_string()).or_default().push(Segment::new(
-            uuid,
-            Category::parse(cat),
-            ActionType::parse(act),
-            start,
-            end,
-        ));
+        groups
+            .entry(video.to_string())
+            .or_default()
+            .push(Segment::new(
+                uuid,
+                Category::parse(cat),
+                ActionType::parse(act),
+                start,
+                end,
+            ));
     }
 
     let videos: Vec<VideoSegments> = groups

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use wl_adblock::BlockingEngine;
 use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
 use wl_sponsorblock::{
-    active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix,
-    SegmentCache, SbClient, SkipConfig, DEFAULT_PREFIX_CHARS,
+    active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
+    SegmentCache, SkipConfig, DEFAULT_PREFIX_CHARS,
 };
 
 pub mod pages {
@@ -159,7 +159,12 @@ fn spawn_engine() -> Sender<EngineQuery> {
         let engine = BlockingEngine::from_lists(vec![DEMO_RULES.to_string()]);
         for q in rx {
             match q {
-                EngineQuery::Block { url, page, rtype, reply } => {
+                EngineQuery::Block {
+                    url,
+                    page,
+                    rtype,
+                    reply,
+                } => {
                     let _ = reply.send(engine.block_request(&url, &page, &rtype));
                 }
                 EngineQuery::Hide { page, reply } => {
@@ -194,7 +199,12 @@ impl SbState {
     /// Fresh segments for a video: cache first, live k-anonymity query on miss.
     pub fn segments_for(&self, video_id: &str) -> Result<wl_sponsorblock::VideoSegments, String> {
         let now = now_unix();
-        if let Some(hit) = self.cache.lock().unwrap().get_fresh(video_id, now, wl_sponsorblock::DEFAULT_TTL_SECS) {
+        if let Some(hit) =
+            self.cache
+                .lock()
+                .unwrap()
+                .get_fresh(video_id, now, wl_sponsorblock::DEFAULT_TTL_SECS)
+        {
             return Ok(hit.clone());
         }
         let (_prefix, videos) = self
@@ -218,6 +228,12 @@ impl SbState {
     }
 }
 
+impl Default for SbState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn cache_path() -> std::path::PathBuf {
     std::env::temp_dir().join("wl-demo").join("sb-cache.json")
 }
@@ -227,7 +243,7 @@ fn cache_path() -> std::path::PathBuf {
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Nav {
+pub struct Nav {
     version: u64,
     target: Option<String>,
     action: Option<String>,
@@ -254,9 +270,15 @@ pub fn rule_patterns(rules: &str) -> Vec<DefensePattern> {
         let base = line.split('$').next().unwrap_or(line);
         if let Some(rest) = base.strip_prefix("||") {
             let host = rest.trim_end_matches('^');
-            out.push(DefensePattern { t: "h", v: host.to_string() });
+            out.push(DefensePattern {
+                t: "h",
+                v: host.to_string(),
+            });
         } else if !base.starts_with('!') {
-            let v = base.trim_end_matches('^').trim_start_matches('|').to_string();
+            let v = base
+                .trim_end_matches('^')
+                .trim_start_matches('|')
+                .to_string();
             if !v.is_empty() {
                 out.push(DefensePattern { t: "c", v });
             }
@@ -325,7 +347,14 @@ impl Components {
             timestamp: now,
         });
         let mut history = self.history.lock().unwrap();
-        history.insert(0, HistoryEntry { title: url.to_string(), url: url.to_string(), ts: now });
+        history.insert(
+            0,
+            HistoryEntry {
+                title: url.to_string(),
+                url: url.to_string(),
+                ts: now,
+            },
+        );
         history.truncate(500);
     }
 
@@ -351,18 +380,54 @@ fn seeded_index() -> SearchIndex {
         .unwrap_or(0);
     let mut idx = SearchIndex::new();
     let entries: &[(&str, &str, DocKind)] = &[
-        ("Rust programming language", "https://www.rust-lang.org/", DocKind::Bookmark),
-        ("The Rust book — ownership and borrowing", "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", DocKind::Bookmark),
-        ("Mozilla Bug 2013888 — content classifier", "https://bugzilla.mozilla.org/show_bug.cgi?id=2013888", DocKind::History),
-        ("Brave adblock-rust repository", "https://github.com/brave/adblock-rust", DocKind::History),
-        ("uBlock Origin on GitHub", "https://github.com/gorhill/uBlock", DocKind::Bookmark),
-        ("SponsorBlock — skip sponsor segments", "https://sponsor.ajay.app/", DocKind::Bookmark),
-        ("LibreWolf — privacy browser", "https://librewolf.net/", DocKind::Bookmark),
-        ("Search — a small, fast, quiet browser", "https://searchbrowser.app/", DocKind::Bookmark),
+        (
+            "Rust programming language",
+            "https://www.rust-lang.org/",
+            DocKind::Bookmark,
+        ),
+        (
+            "The Rust book — ownership and borrowing",
+            "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
+            DocKind::Bookmark,
+        ),
+        (
+            "Mozilla Bug 2013888 — content classifier",
+            "https://bugzilla.mozilla.org/show_bug.cgi?id=2013888",
+            DocKind::History,
+        ),
+        (
+            "Brave adblock-rust repository",
+            "https://github.com/brave/adblock-rust",
+            DocKind::History,
+        ),
+        (
+            "uBlock Origin on GitHub",
+            "https://github.com/gorhill/uBlock",
+            DocKind::Bookmark,
+        ),
+        (
+            "SponsorBlock — skip sponsor segments",
+            "https://sponsor.ajay.app/",
+            DocKind::Bookmark,
+        ),
+        (
+            "LibreWolf — privacy browser",
+            "https://librewolf.net/",
+            DocKind::Bookmark,
+        ),
+        (
+            "Search — a small, fast, quiet browser",
+            "https://searchbrowser.app/",
+            DocKind::Bookmark,
+        ),
         ("DuckDuckGo", "https://duckduckgo.com/", DocKind::Bookmark),
         ("Wikipedia", "https://en.wikipedia.org/", DocKind::Bookmark),
         ("GitHub", "https://github.com/", DocKind::Bookmark),
-        ("Hacker News", "https://news.ycombinator.com/", DocKind::Bookmark),
+        (
+            "Hacker News",
+            "https://news.ycombinator.com/",
+            DocKind::Bookmark,
+        ),
     ];
     for (i, (title, url, kind)) in entries.iter().enumerate() {
         idx.add(SearchDoc {
@@ -423,7 +488,10 @@ fn parse_query(raw: &str) -> Vec<(String, String)> {
 }
 
 fn query_get<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    params.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    params
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
 }
 
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
@@ -483,12 +551,42 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     let params = parse_query(query_raw);
 
     match route {
-        "/" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::DEMO),
-        "/chrome" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::CHROME),
-        "/start" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::START),
-        "/history" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::HISTORY),
-        "/settings" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::SETTINGS),
-        "/about" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::ABOUT),
+        "/" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::DEMO,
+        ),
+        "/chrome" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::CHROME,
+        ),
+        "/start" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::START,
+        ),
+        "/history" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::HISTORY,
+        ),
+        "/settings" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::SETTINGS,
+        ),
+        "/about" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::ABOUT,
+        ),
         "/wolf-mark.svg" => respond(
             &mut stream,
             "200 OK",
@@ -509,11 +607,23 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let (tx, rx) = mpsc::channel();
             let sent = comps
                 .engine_tx
-                .send(EngineQuery::Block { url: url.clone(), page: page.clone(), rtype: rtype.clone(), reply: tx })
+                .send(EngineQuery::Block {
+                    url: url.clone(),
+                    page: page.clone(),
+                    rtype: rtype.clone(),
+                    reply: tx,
+                })
                 .is_ok();
-            let blocked = if sent { rx.recv().unwrap_or(false) } else { false };
+            let blocked = if sent {
+                rx.recv().unwrap_or(false)
+            } else {
+                false
+            };
             let (tx2, rx2) = mpsc::channel();
-            let _ = comps.engine_tx.send(EngineQuery::Hide { page: page.clone(), reply: tx2 });
+            let _ = comps.engine_tx.send(EngineQuery::Hide {
+                page: page.clone(),
+                reply: tx2,
+            });
             let selectors = rx2.recv().unwrap_or_default();
             json_ok(
                 &mut stream,
@@ -530,10 +640,11 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 );
             }
             let (tx2, rx2) = mpsc::channel();
-            let _ = comps.engine_tx.send(EngineQuery::Hide { page: page.clone(), reply: tx2 });
-            let selectors = rx2
-                .recv_timeout(Duration::from_secs(1))
-                .unwrap_or_default();
+            let _ = comps.engine_tx.send(EngineQuery::Hide {
+                page: page.clone(),
+                reply: tx2,
+            });
+            let selectors = rx2.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
             json_ok(
                 &mut stream,
                 serde_json::json!({ "patterns": comps.defense_patterns, "selectors": selectors, "disabled": false }),
@@ -551,7 +662,10 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 nav.target = query_get(&params, "url").map(|s| s.to_string());
                 nav.action = None;
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true, "version": nav.version }));
+            json_ok(
+                &mut stream,
+                serde_json::json!({ "ok": true, "version": nav.version }),
+            );
         }
 
         "/api/next-nav" => {
@@ -629,10 +743,21 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
 
         "/api/sb/decision" => {
             let video = query_get(&params, "video").unwrap_or("");
-            let t: f64 = query_get(&params, "t").and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let segments = comps.sb.cache.lock().unwrap().get_fresh(video, now_unix(), wl_sponsorblock::DEFAULT_TTL_SECS).cloned();
+            let t: f64 = query_get(&params, "t")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0);
+            let segments = comps
+                .sb
+                .cache
+                .lock()
+                .unwrap()
+                .get_fresh(video, now_unix(), wl_sponsorblock::DEFAULT_TTL_SECS)
+                .cloned();
             match segments {
-                None => json_ok(&mut stream, serde_json::json!({ "action": "none", "reason": "not cached" })),
+                None => json_ok(
+                    &mut stream,
+                    serde_json::json!({ "action": "none", "reason": "not cached" }),
+                ),
                 Some(v) => {
                     let cfg = comps.sb.config.lock().unwrap().clone();
                     let skip = active_skip_segment(&v.segments, t, &cfg);
@@ -652,7 +777,11 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
 
         "/api/search" => {
             let q = query_get(&params, "q").unwrap_or("");
-            let results = comps.index.lock().unwrap().search(q, &SearchOptions::default());
+            let results = comps
+                .index
+                .lock()
+                .unwrap()
+                .search(q, &SearchOptions::default());
             let bang = wl_search::resolve_bang(q);
             json_ok(
                 &mut stream,
@@ -693,10 +822,15 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/history" => {
-            let limit: usize = query_get(&params, "limit").and_then(|v| v.parse().ok()).unwrap_or(100);
+            let limit: usize = query_get(&params, "limit")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(100);
             let history = comps.history.lock().unwrap();
             let items: Vec<_> = history.iter().take(limit.min(500)).cloned().collect();
-            json_ok(&mut stream, serde_json::json!({ "items": items, "total": history.len() }));
+            json_ok(
+                &mut stream,
+                serde_json::json!({ "items": items, "total": history.len() }),
+            );
         }
 
         "/api/history/clear" => {
@@ -737,7 +871,9 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/session/bench" => {
-            let tabs: usize = query_get(&params, "tabs").and_then(|v| v.parse().ok()).unwrap_or(50);
+            let tabs: usize = query_get(&params, "tabs")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(50);
             let tabs = tabs.clamp(1, 2000);
             let dir = std::env::temp_dir().join("wl-demo").join("session-bench");
             let path = dir.join("demo.session.json");

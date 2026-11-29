@@ -25,9 +25,22 @@ fn percent_encode_url(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     for b in url.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b'?' | b'=' | b'&' | b':' | b'%' | b'#' | b'@' | b'+' => {
-                out.push(b as char)
-            }
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b'/'
+            | b'?'
+            | b'='
+            | b'&'
+            | b':'
+            | b'%'
+            | b'#'
+            | b'@'
+            | b'+' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -36,10 +49,16 @@ fn percent_encode_url(url: &str) -> String {
 
 fn main() {
     let server = wl_demo::spawn(PORT).expect("component server failed to start");
-    println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
+    println!(
+        "WolfLite shell: component server on 127.0.0.1:{}",
+        server.port
+    );
 
     let chrome_init = format!("window.WL_PORT={PORT};");
-    let defense = format!("window.WL_PORT={PORT};\n{}", include_str!("../assets/defense.js"));
+    let defense = format!(
+        "window.WL_PORT={PORT};\n{}",
+        include_str!("../assets/defense.js")
+    );
 
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
@@ -78,7 +97,10 @@ fn main() {
             size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(size.width, BAR_HEIGHT)),
         });
         let _ = content.set_bounds(wry::Rect {
-            position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(0, BAR_HEIGHT as i32)),
+            position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(
+                0,
+                BAR_HEIGHT as i32,
+            )),
             size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(
                 size.width,
                 size.height.saturating_sub(BAR_HEIGHT),

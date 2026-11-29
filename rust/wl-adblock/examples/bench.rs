@@ -27,7 +27,12 @@ fn main() {
         let ad = format!("https://ads{}.example/imgs/ad{i}.js", i % 600);
         let clean = format!("https://clean{}.example/assets/style{i}.css", i % 600);
         for url in [ad, clean] {
-            match adblock::request::Request::new(&url, "https://reader.example/feed", "script", "GET") {
+            match adblock::request::Request::new(
+                &url,
+                "https://reader.example/feed",
+                "script",
+                "GET",
+            ) {
                 Ok(r) => requests.push(r),
                 Err(e) => panic!("bench request {url} failed to parse: {e:?}"),
             }

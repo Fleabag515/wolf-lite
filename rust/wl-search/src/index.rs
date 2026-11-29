@@ -118,7 +118,14 @@ impl SearchIndex {
     }
 
     /// Score one query against one doc. Higher = better.
-    fn score(&self, i: usize, query_tokens: &[String], raw_query: &str, now: u64, opts: &SearchOptions) -> i64 {
+    fn score(
+        &self,
+        i: usize,
+        query_tokens: &[String],
+        raw_query: &str,
+        now: u64,
+        opts: &SearchOptions,
+    ) -> i64 {
         let doc = &self.docs[i];
         if let Some(kinds) = &opts.kinds {
             if !kinds.contains(&doc.kind) {
@@ -131,7 +138,9 @@ impl SearchIndex {
         for kw in &doc.keywords {
             if kw.eq_ignore_ascii_case(raw_query) {
                 score += 100;
-            } else if kw.to_lowercase().starts_with(&raw_query.to_lowercase()) && !raw_query.is_empty() {
+            } else if kw.to_lowercase().starts_with(&raw_query.to_lowercase())
+                && !raw_query.is_empty()
+            {
                 score += 40;
             }
         }

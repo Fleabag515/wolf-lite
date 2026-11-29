@@ -42,7 +42,12 @@ impl SegmentCache {
     }
 
     /// Fresh segments for `video_id`, or `None` if absent/expired.
-    pub fn get_fresh(&self, video_id: &str, now_unix: u64, ttl_secs: u64) -> Option<&VideoSegments> {
+    pub fn get_fresh(
+        &self,
+        video_id: &str,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Option<&VideoSegments> {
         let prefix = crate::client::hash_prefix(video_id, crate::client::DEFAULT_PREFIX_CHARS);
         let entry = self.entries.get(&prefix)?;
         if now_unix.saturating_sub(entry.fetched_at_unix) >= ttl_secs {

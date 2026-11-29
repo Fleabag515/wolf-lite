@@ -114,7 +114,13 @@ pub struct Segment {
 }
 
 impl Segment {
-    pub fn new(uuid: impl Into<String>, category: Category, action: ActionType, start: f64, end: f64) -> Self {
+    pub fn new(
+        uuid: impl Into<String>,
+        category: Category,
+        action: ActionType,
+        start: f64,
+        end: f64,
+    ) -> Self {
         Segment {
             uuid: uuid.into(),
             category,
@@ -150,6 +156,9 @@ pub struct VideoSegments {
 impl VideoSegments {
     /// Segments matching a given action.
     pub fn with_action(&self, action: &ActionType) -> Vec<&Segment> {
-        self.segments.iter().filter(|s| &s.action == action).collect()
+        self.segments
+            .iter()
+            .filter(|s| &s.action == action)
+            .collect()
     }
 }

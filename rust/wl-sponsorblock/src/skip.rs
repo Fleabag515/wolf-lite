@@ -34,14 +34,14 @@ impl Default for SkipConfig {
     }
 }
 
-fn candidates<'a>(segments: &'a [Segment], config: &SkipConfig, action: &ActionType) -> Vec<&'a Segment> {
+fn candidates<'a>(
+    segments: &'a [Segment],
+    config: &SkipConfig,
+    action: &ActionType,
+) -> Vec<&'a Segment> {
     segments
         .iter()
-        .filter(|s| {
-            &s.action == action
-                && config.enabled.contains(&s.category)
-                && s.end > s.start
-        })
+        .filter(|s| &s.action == action && config.enabled.contains(&s.category) && s.end > s.start)
         .collect()
 }
 
@@ -62,7 +62,7 @@ pub fn active_skip_segment<'a>(
 }
 
 /// Where to seek after skipping at `t` — the segment's end.
-pub fn next_skip_target<'a>(segments: &'a [Segment], t: f64, config: &SkipConfig) -> Option<f64> {
+pub fn next_skip_target(segments: &[Segment], t: f64, config: &SkipConfig) -> Option<f64> {
     active_skip_segment(segments, t, config).map(|s| s.end)
 }
 
@@ -78,11 +78,7 @@ pub fn active_mute_segment<'a>(
 
 /// Playback position of the earliest future skip start at or after `t` —
 /// lets the UI warn ("sponsor in 3…2…") or fast-seek intelligently.
-pub fn next_upcoming_skip_start<'a>(
-    segments: &'a [Segment],
-    t: f64,
-    config: &SkipConfig,
-) -> Option<f64> {
+pub fn next_upcoming_skip_start(segments: &[Segment], t: f64, config: &SkipConfig) -> Option<f64> {
     candidates(segments, config, &ActionType::Skip)
         .iter()
         .filter(|s| s.start >= t)
