@@ -1,13 +1,17 @@
 name: browser-build
 # Full WolfLite browser build via bsys6 (LibreWolf build system).
 #
-# PREREQUISITES before this workflow can run (see docs/research/bsys6-ci.md):
-#   1. Publish bsys6 toolchain images to GHCR from assets/Dockerfile.{linux,windows}
-#      (the upstream librewolf.dev registry requires auth — bake our own).
-#   2. Fork librewolf/source → wolflite-source; publish a source tarball
-#      release whose top dir is librewolf-$VERSION/ (bsys6 contract), carrying
-#      our mozconfig layer (see firefox/mozconfig.lite).
-# Until then this is a manual-dispatch template.
+# Prerequisites (all in place):
+#   1. ✓ bsys6 toolchain images on GHCR (ghcr.io/fleabag515/bsys6:{linux,windows})
+#      — built by build-images.yml (upstream registry is auth-gated)
+#   2. ✓ wolflite-source repo with a source-tarball release
+#      (librewolf-$VERSION.source.tar.gz, top dir librewolf-$VERSION/ — the
+#      bsys6 SOURCE_URL contract; tarball = Firefox + LibreWolf patches +
+#      WolfLite native-blocking patches + trim mozconfig + settings)
+#
+# The checkout is wolf-lite (plans/docs); bsys6 itself is cloned from
+# codeberg inside the job — the bsys6 script resolves paths relative to its
+# own location, so every ./bsys6 invocation runs from that clone.
 on:
   workflow_dispatch:
     inputs:
@@ -19,28 +23,36 @@ on:
         required: true
         default: "linux"
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    # TODO: replace org + verify image builds from bsys6 assets/Dockerfile.$TARGET
     container: ghcr.io/fleabag515/bsys6:${{ inputs.target }}
     env:
       TARGET: ${{ inputs.target }}
       ARCH: x86_64
       VERSION: ${{ inputs.version }}
-      # Our fork of librewolf/source (patches + settings + our mozconfig layer)
       SOURCE_URL: https://github.com/Fleabag515/wolflite-source/releases/download/v${{ inputs.version }}/librewolf-${{ inputs.version }}.source.tar.gz
       WORKDIR: /opt/bsys6-work
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build (source step runs inside build)
+      - name: Clone bsys6 from codeberg (the script runs from its own dir)
+        run: |
+          git clone --depth 1 https://codeberg.org/librewolf/bsys6.git bsys6
+          git -C bsys6 rev-parse HEAD
+
+      - name: Build (source step fetches SOURCE_URL and runs inside build)
+        working-directory: bsys6
         run: ./bsys6 build
 
-      - name: Single-locale packaging override (en-US only)
+      - name: Single-locale packaging override (en-US only — saves ~1.5-2GB packaged locale data)
         run: echo "en-US" > "$WORKDIR/librewolf-${VERSION}/browser/locales/shipped-locales"
 
       - name: Package
+        working-directory: bsys6
         run: |
           if [ "$TARGET" = "windows" ]; then
             ./bsys6 package setup portable
@@ -53,9 +65,12 @@ jobs:
           cd "$WORKDIR/artifacts"
           sha256sum * | tee SHA256SUMS
           du -h * | tee size-report.txt
+          echo "--- WolfLite artifact sizes ---"
+          cat size-report.txt
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
         with:
           name: wolflite-${{ inputs.target }}-x86_64-${{ inputs.version }}
-          path: |
-            /opt/bsys6-work/artifacts/*
+          path: /opt/bsys6-work/artifacts/*
+          if-no-files-found: error
