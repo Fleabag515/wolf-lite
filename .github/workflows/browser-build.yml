@@ -68,6 +68,26 @@ jobs:
           rm -f "$WORKDIR/librewolf-${VERSION}/mozconfig.backup"
           echo "update-agent occurrences left: $(grep -c 'disable-update-agent' "$WORKDIR/librewolf-${VERSION}/mozconfig" || true)"
 
+      - name: Reorder wolf.blocking pref (StaticPrefList groups must be non-decreasing; patches insert it mid-privacy-group today)
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          path = os.path.join(os.environ["WORKDIR"], "librewolf-" + os.environ["VERSION"],
+                              "modules/libpref/init/StaticPrefList.yaml")
+          src = open(path, encoding="utf-8").read()
+          m = re.search(r"- name: wolf\.blocking\.first_party\n(?:[ \t].*\n?)+", src)
+          if not m:
+              print("wolf.blocking block not found — already correct?")
+          else:
+              block = m.group(0)
+              src = src.replace(block, "")
+              anchor = src.find("- name: zoom.maxPercent")
+              assert anchor != -1, "zoom.maxPercent anchor missing"
+              src = src[:anchor] + "# WolfLite first-party blocking (group 'wolf' sorts after 'widget')\n" + block + "\n" + src[anchor:]
+              open(path, "w", encoding="utf-8", newline="\n").write(src)
+              print("relocated wolf.blocking.first_party before the zoom group")
+          EOF
+
       - name: Build
         working-directory: bsys6
         run: |
