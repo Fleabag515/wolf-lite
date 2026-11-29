@@ -1,0 +1,13 @@
+[package]
+name = "wl-demo"
+description = "WolfLite interactive component demo: blocking engine, SponsorBlock, unified search, session bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wl-adblock = { path = "../wl-adblock" }
+wl-sponsorblock = { path = "../wl-sponsorblock" }
+wl-search = { path = "../wl-search" }
+wl-session = { path = "../wl-session" }
+serde_json = "1"

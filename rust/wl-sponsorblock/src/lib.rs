@@ -17,8 +17,8 @@ pub mod model;
 pub mod offline;
 pub mod skip;
 
-pub use cache::{SegmentCache, DEFAULT_TTL_SECS};
-pub use client::{hash_prefix, parse_prefix_response, segments_url, SbClient};
+pub use cache::{now_unix, SegmentCache, DEFAULT_TTL_SECS};
+pub use client::{hash_prefix, parse_prefix_response, segments_url, DEFAULT_PREFIX_CHARS, SbClient};
 pub use model::{ActionType, Category, Segment, VideoSegments};
 pub use skip::{
     active_mute_segment, active_skip_segment, next_skip_target, next_upcoming_skip_start,

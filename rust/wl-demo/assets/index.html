@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WolfLite — component demo</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #151a22; --edge: #232b37; --ink: #dfe5ee;
+    --dim: #8b96a5; --accent: #6ea8fe; --good: #4ade80; --bad: #f87171; --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { padding: 22px 28px 10px; }
+  h1 { margin: 0; font-size: 20px; letter-spacing: .3px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--dim); margin-top: 4px; font-size: 13px; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 28px 8px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--edge); border-radius: 10px; padding: 16px; }
+  h2 { margin: 0 0 10px; font-size: 15px; color: var(--accent); }
+  h2 small { color: var(--dim); font-weight: normal; }
+  label { display: block; color: var(--dim); font-size: 12px; margin: 8px 0 3px; }
+  input[type=text], input[type=number], select {
+    width: 100%; padding: 7px 10px; background: #0b0e13; color: var(--ink);
+    border: 1px solid var(--edge); border-radius: 6px; font: 13px ui-monospace, monospace;
+  }
+  button { margin-top: 10px; padding: 7px 14px; background: var(--accent); color: #0b0e13;
+           border: 0; border-radius: 6px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #2a3547; color: var(--ink); }
+  button:disabled { opacity: .5; cursor: default; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 12px; }
+  .badge.block { background: #3b1d22; color: var(--bad); }
+  .badge.allow { background: #16301f; color: var(--good); }
+  .badge.mute { background: #332a12; color: var(--warn); }
+  .kind { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .selectors { margin-top: 6px; }
+  .selectors code { display: inline-block; margin: 2px 4px 0 0; padding: 2px 7px; background: #0b0e13;
+                    border: 1px solid var(--edge); border-radius: 4px; font-size: 12px; color: #b7c3d4; }
+  .result { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--edge); }
+  .result a { color: var(--accent); text-decoration: none; }
+  .result li { margin: 5px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  td, th { padding: 4px 6px; border-bottom: 1px solid var(--edge); text-align: left; }
+  th { color: var(--dim); font-weight: 600; }
+  #playhead { width: 100%; margin-top: 10px; }
+  .transport { display: flex; gap: 8px; align-items: center; }
+  .transport button { margin-top: 0; }
+  #sb-flash { min-height: 22px; font-weight: 700; }
+  .flash-skip { color: var(--good); } .flash-mute { color: var(--warn); }
+  .note { color: var(--dim); font-size: 12px; margin-top: 8px; }
+  .metrics { font-family: ui-monospace, monospace; font-size: 13px; color: #b7c3d4; }
+  footer { padding: 10px 28px 26px; color: var(--dim); font-size: 12px; }
+  .err { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🐺 <span>WolfLite</span> — component demo</h1>
+  <div class="sub">The browser's future engines, running live in your browser: native blocking · SponsorBlock · unified local search · fast sessions. Everything here is the real Rust code from <code>rust/</code>.</div>
+</header>
+
+<main>
+  <!-- ================= Blocking ================= -->
+  <section id="panel-block">
+    <h2>Native content blocking <small>· wl-adblock</small></h2>
+    <label>Request URL</label>
+    <input type="text" id="block-url" value="https://ad.doubleclick.net/instream/fuid.js">
+    <label>Page (top-level document)</label>
+    <input type="text" id="block-page" value="https://news.example/article">
+    <label>Resource type</label>
+    <select id="block-type">
+      <option>script</option><option>image</option><option>stylesheet</option>
+      <option>subdocument</option><option>xmlhttprequest</option><option>media</option>
+    </select>
+    <button id="block-run">Check request</button>
+    <div class="result" id="block-out">Type a request and check it — the engine on the server answers.</div>
+    <label>Cosmetic selectors for the page</label>
+    <div class="selectors" id="hide-out"><span class="note">Shown with each check — domain-specific rules from the engine's <code>url_cosmetic_resources</code>. Generic <code>##.class</code> rules match DOM classes/ids at runtime (<code>hidden_class_id_selectors</code>).</span></div>
+    <div class="note">Try <code>https://cdn.example/lib.js</code> from page <code>https://news.example/</code> — the <code>@@||cdn.example^$domain=news.example</code> exception allows it.</div>
+  </section>
+
+  <!-- ================= SponsorBlock ================= -->
+  <section id="panel-sb">
+    <h2>SponsorBlock, built in <small>· wl-sponsorblock</small></h2>
+    <label>Video ID or YouTube URL</label>
+    <input type="text" id="sb-video" value="dQw4w9WgXcQ">
+    <div class="transport">
+      <button id="sb-load">Load segments</button>
+      <button id="sb-play" class="secondary" disabled>▶ Play</button>
+      <button id="sb-stop" class="secondary" disabled>⏸</button>
+    </div>
+    <input type="range" id="playhead" min="0" max="300" step="0.25" value="0" disabled>
+    <div id="sb-flash" class="result"></div>
+    <div id="sb-table"></div>
+    <div class="note">🔒 Privacy: lookups use a <b>4-char SHA-256 hash prefix</b> (k-anonymity) — your video ID never leaves the machine. Read-only; no userID, no telemetry. Data: CC BY-NC-SA 4.0, sponsor.ajay.app (attribution required).</div>
+  </section>
+
+  <!-- ================= Search ================= -->
+  <section id="panel-search">
+    <h2>Unified local search <small>· wl-search</small></h2>
+    <label>One box: history · bookmarks · tabs · downloads · engines</label>
+    <input type="text" id="search-q" value="rust" placeholder="try: rust · bug 2013888 · !yt wolf">
+    <button id="search-run">Search locally</button>
+    <div class="result" id="search-out"></div>
+    <div class="note">Suggestions are computed from your data and <b>never sent anywhere until Enter</b>. <code>!bang</code> keywords route to user-configured engines (DuckDuckGo, Startpage, Wikipedia, YouTube, GitHub, SearXNG).</div>
+  </section>
+
+  <!-- ================= Session ================= -->
+  <section id="panel-session">
+    <h2>Fast sessions <small>· wl-session</small></h2>
+    <label>Tabs in session</label>
+    <input type="number" id="sess-tabs" value="50" min="1" max="2000">
+    <button id="sess-run">Benchmark save + restore</button>
+    <div class="result metrics" id="sess-out">Crash-safe store: <code>WLSE0001</code> magic + LZ4 + versioned JSON. Atomic writes (tmp + fsync + rename). Imports real Firefox <code>sessionstore.jsonlz4</code> files.</div>
+  </section>
+</main>
+
+<footer>
+  Demo binary: <code>cargo run -p wl-demo</code> · WolfLite is not affiliated with Mozilla or the LibreWolf project ·
+  SponsorBlock data used under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/
+</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function api(path) {
+  const r = await fetch(path);
+  return r.json();
+}
+
+/* ---------- blocking ---------- */
+$('block-run').onclick = async () => {
+  const url = encodeURIComponent($('block-url').value.trim());
+  const page = encodeURIComponent($('block-page').value.trim());
+  const type = encodeURIComponent($('block-type').value);
+  const d = await api(`/api/block?url=${url}&page=${page}&type=${type}`);
+  if (d.error) { $('block-out').innerHTML = `<span class="err">${esc(d.error)}</span>`; return; }
+  $('block-out').innerHTML =
+    `<span class="badge ${d.blocked ? 'block' : 'allow'}">${d.blocked ? 'BLOCKED' : 'ALLOWED'}</span>
+     <span class="kind"> ${esc(d.type)} → ${esc(d.url)}</span>`;
+  $('hide-out').innerHTML = d.hide_selectors.length
+    ? d.hide_selectors.map(s => `<code>${esc(s)}</code>`).join('')
+    : '<span class="note">no cosmetic rules for this page</span>';
+};
+
+/* ---------- sponsorblock ---------- */
+let sbTimer = null, sbVideo = '', sbT = 0, sbPlaying = false;
+
+function fmt(t) { return `${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`; }
+
+function renderSegments(d) {
+  const rows = d.segments.map(s =>
+    `<tr><td>${esc(s.category)}</td><td>${esc(s.action)}</td>
+     <td>${fmt(s.start)}–${fmt(s.end)}</td>
+     <td>${s.skippable ? '✓ auto' : '—'}</td></tr>`).join('');
+  $('sb-table').innerHTML = d.segments.length
+    ? `<table><tr><th>category</th><th>action</th><th>span</th><th>auto</th></tr>${rows}</table>`
+    : '<span class="note">no segments known for this video (or none shared your hash prefix)</span>';
+}
+
+async function tick() {
+  if (!sbPlaying) return;
+  sbT = parseFloat($('playhead').value) + 0.5;
+  const max = parseFloat($('playhead').max);
+  if (sbT >= max) { stopPlay(); return; }
+  const d = await api(`/api/sb/decision?video=${encodeURIComponent(sbVideo)}&t=${sbT}`);
+  const flash = $('sb-flash');
+  if (d.action === 'skip') {
+    sbT = d.jump_to; flash.innerHTML =
+      `<span class="flash-skip">⏭ skipped ${esc(d.category)} segment → ${fmt(sbT)}</span>`;
+  } else if (d.action === 'mute') {
+    flash.innerHTML = `<span class="flash-mute">🔇 muted (sponsor audio)</span>`;
+  } else if (d.next_skip_in != null && d.next_skip_in < 10) {
+    flash.innerHTML = `<span class="flash-mute">sponsor segment in ${d.next_skip_in.toFixed(1)}s…</span>`;
+  } else { flash.innerHTML = ''; }
+  $('playhead').value = sbT;
+}
+
+function stopPlay() { sbPlaying = false; clearInterval(sbTimer); $('sb-play').textContent = '▶ Play'; }
+
+$('sb-load').onclick = async () => {
+  let v = $('sb-video').value.trim();
+  const m = v.match(/[?&]v=([\w-]{6,})/) || v.match(/youtu\.be\/([\w-]{6,})/);
+  if (m) v = m[1];
+  sbVideo = v;
+  $('sb-flash').innerHTML = '<span class="note">loading (cache → live k-anonymity query)…</span>';
+  const d = await api(`/api/sb?video=${encodeURIComponent(v)}`);
+  if (d.error) { $('sb-flash').innerHTML = `<span class="err">${esc(d.error)}</span>`; return; }
+  $('playhead').max = d.duration; $('playhead').value = 0; $('playhead').disabled = false;
+  $('sb-play').disabled = false; $('sb-stop').disabled = false; sbT = 0;
+  renderSegments(d);
+  $('sb-flash').innerHTML = `<span class="note">${d.segments.length} segment(s) · ${fmt(d.duration)} · cached 24h</span>`;
+};
+
+$('sb-play').onclick = () => {
+  if (sbPlaying) return stopPlay();
+  sbPlaying = true; $('sb-play').textContent = '⏸ Playing';
+  sbTimer = setInterval(tick, 250);
+};
+$('sb-stop').onclick = stopPlay;
+
+/* ---------- search ---------- */
+$('search-run').onclick = async () => {
+  const q = encodeURIComponent($('search-q').value.trim());
+  const d = await api(`/api/search?q=${q}`);
+  if (d.error) { $('search-out').innerHTML = `<span class="err">${esc(d.error)}</span>`; return; }
+  const items = d.results.map(r =>
+    `<li><span class="kind">${esc(r.kind)}</span> <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
+     <span class="kind">· score ${r.score}</span></li>`).join('');
+  const bang = d.bang ? `<div class="note">bang → <b>${esc(d.bang.engine)}</b>: <code>${esc(d.bang.url)}</code></div>` : '';
+  $('search-out').innerHTML = (items ? `<ul>${items}</ul>` : '<span class="note">no local matches</span>') + bang;
+};
+
+/* ---------- session bench ---------- */
+$('sess-run').onclick = async () => {
+  const tabs = Math.max(1, Math.min(2000, parseInt($('sess-tabs').value) || 50));
+  $('sess-out').innerHTML = 'running…';
+  const d = await api(`/api/session/bench?tabs=${tabs}`);
+  if (d.error) { $('sess-out').innerHTML = `<span class="err">${esc(d.error)}</span>`; return; }
+  $('sess-out').innerHTML =
+    `${d.tabs} tabs · ${d.iterations} iterations (median)<br>
+     save ${d.save_median_ms.toFixed(2)} ms · restore <b>${d.load_median_us.toFixed(0)} µs</b> · ${d.file_bytes} B on disk`;
+};
+</script>
+</body>
+</html>
