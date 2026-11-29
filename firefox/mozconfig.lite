@@ -1,0 +1,34 @@
+# WolfLite trim-first mozconfig — v0.3
+# Flags verified against mozilla-central configure sources on 2026-11-29
+# (see docs/research/firefox-slimming-rust.md). This LAYERS ON TOP of
+# LibreWolf's assets/mozconfig.new (cloned at upstream/librewolf-source):
+#   --disable-crashreporter --disable-updater --disable-default-browser-agent
+#   --disable-tests --disable-debug --enable-release --enable-hardening
+#   --enable-stl-hardening --enable-rust-simd --enable-jemalloc
+#   + telemetry/reporting env vars zeroed.
+# Verified locally: their mozconfig has NO PGO and NO LTO.
+# Upstream's documented layering mechanism: cat mozconfig.orig mozconfig.my
+#   > mozconfig  — i.e. this file IS mozconfig.my.
+
+ac_add_options --enable-application=browser
+
+# --- Speed: strongest sanctioned wins ---
+ac_add_options MOZ_PGO=1            # instrumented → profile → profile-use rebuild
+ac_add_options --enable-lto=cross   # Rust+C++ LTO (clang toolchain; full LTO also fine on Win/Linux)
+
+# --- Additional removals not in LibreWolf's mozconfig (verified low risk) ---
+ac_add_options --disable-update-agent
+ac_add_options --disable-notification-server
+ac_add_options --disable-push-notification-helper
+ac_add_options --disable-parental-controls
+ac_add_options --disable-necko-wifi
+ac_add_options --disable-debug-symbols
+ac_add_options --enable-strip
+
+# --- Packaging: single locale (biggest size lever; LibreWolf bundles ~100) ---
+# en-US only + separate langpack .xpi path; wired via mach package-multi-locale
+# (MOZ_CHROME_MULTILOCALE) into bsys6 packaging — see docs/PLAN.md Phase 1.
+
+# --- Quality guards: DO NOT add these (they break core quality) ---
+# --disable-accessibility (screen readers), --disable-webrtc (video calls),
+# --disable-eme (DRM/Netflix), --disable-startupcache (startup regression)

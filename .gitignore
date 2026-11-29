@@ -1,0 +1,16 @@
+# Rust
+target/
+
+# Upstream source clones (huge — live outside this repo)
+firefox-src/
+mozilla-unified/
+upstream/
+
+# Build outputs
+dist/
+artifacts/
+*.objdir/
+
+# OS junk
+Thumbs.db
+.DS_Store
