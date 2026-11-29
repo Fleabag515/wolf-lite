@@ -1,62 +1,20 @@
 name: build-images
-# Build the bsys6 toolchain images (linux / windows) from upstream
-# assets/Dockerfile.{linux,windows} and push them to GHCR, so
-# browser-build.yml can run bsys6 in `container: ghcr.io/<owner>/bsys6:<target>`
-# (the upstream registry librewolf.dev/librewolf/bsys6:* is auth-gated —
-# anonymous pulls return 401; see docs/research/bsys6-ci.md).
+# Bake the bsys6 toolchain images (linux + windows) into GHCR so
+# browser-build.yml can run `container: ghcr.io/fleabag515/bsys6:<target>`.
+# The upstream registry (librewolf.dev/librewolf/bsys6:*) is auth-gated.
 #
-# NOT RUNNABLE YET: wolf-lite has no GitHub remote / this workflow is not on
-# GitHub. Push this file to GitHub and run via Actions -> build-images ->
-# Run workflow. Everything else is ready (verified against local
-# upstream/bsys6 clone; do not depend on upstream/ — it is gitignored).
-#
-# Build-context facts (verified from upstream/bsys6 clone):
-#   - assets/Dockerfile.linux and assets/Dockerfile.windows contain NO
-#     COPY/ADD instructions: they only ARG/ENV (VERSION, FORGE_URL,
-#     FORGE_REPO_OWNER) and curl everything. The build context content is
-#     irrelevant; only the Dockerfile path inside the bsys6 checkout matters,
-#     so we `git clone` bsys6 directly (upstream/ is gitignored in wolf-lite
-#     and would not exist on GitHub).
-#   - Single stage, FROM debian:trixie-slim (both files). No multi-stage.
-#   - VERSION is a required build ARG: the image downloads the LibreWolf
-#     source tarball from $FORGE_URL to drive `mach artifact toolchain`
-#     (Dockerfile.linux lines 16-26, Dockerfile.windows lines 21-34), then
-#     DELETES the source tree (Dockerfile.linux:51, Dockerfile.windows:57);
-#     only /root/.mozbuild toolchains + rust + helpers persist. We therefore
-#     bake upstream's latest source version (same Firefox base = same
-#     toolchain pins: clang-23, node-24, rust 1.100.1, ...), and fetch OUR
-#     fork tarball later at bsys6 runtime via SOURCE_URL in browser-build.yml.
-#     NOTE: the $FORGE_URL generic-package URL pattern is Forgejo/Gitea-only;
-#     GitHub has no such endpoint, so the image cannot point at our GitHub
-#     releases without editing the Dockerfile — another reason to keep
-#     FORGE_URL=https://librewolf.dev and VERSION=upstream latest here.
-#   - ~300 MB of *.profdata in bsys6/assets are git-lfs POINTER files after a
-#     plain clone (bsys6/.gitattributes line 4); they are unused by these
-#     Dockerfiles (PGO profile use is commented out in bsys6
-#     src/source.sh:106-114). Do NOT `git lfs pull` — keeps the context tiny.
-#   - The windows image still builds on a Linux runner (bsys6 cross-compiles
-#     Windows with clang/mingw/wine; Dockerfile.windows:28-45) — no Windows
-#     runner needed.
+# Facts verified against the bsys6 clone (see docs/research/bsys6-ci.md):
+# - assets/Dockerfile.{linux,windows} have no COPY/ADD: they ARG/ENV VERSION,
+#   FORGE_URL, FORGE_REPO_OWNER and curl everything; context content is
+#   irrelevant — we clone bsys6 from codeberg directly (upstream/ is
+#   gitignored here).
+# - VERSION drives `mach artifact toolchain` pins; the image deletes the
+#   source tree afterwards, so baking upstream's latest release tag is safe
+#   (same Firefox base = same toolchain pins as our fork's base).
+# - The windows image builds on a Linux runner (bsys6 cross-compiles with
+#   clang/mingw/wine).
 on:
   workflow_dispatch:
-    inputs:
-      targets:
-        description: "Which images to build"
-        required: true
-        default: "both"
-        type: choice
-        options:
-          - both
-          - linux
-          - windows
-      bsys6_ref:
-        description: "bsys6 branch or tag on codeberg"
-        required: false
-        default: "master"
-      version:
-        description: "LibreWolf VERSION baked into the image (empty = latest upstream source tag)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -64,40 +22,34 @@ permissions:
 
 env:
   BSYS6_URL: https://codeberg.org/librewolf/bsys6.git
-  UPSTREAM_SOURCE_FORGE: https://librewolf.dev
-  UPSTREAM_SOURCE_OWNER: librewolf
+  FORGE_URL: https://librewolf.dev
+  FORGE_REPO_OWNER: librewolf
 
 jobs:
   build-image:
-    if: inputs.targets == 'both' || inputs.targets == matrix.target
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         target: [linux, windows]
-    name: bsys6:${{ matrix.target }}
+    name: bsys6-${{ matrix.target }}
     steps:
-      - name: Compute lowercase GHCR image name (GHCR requires lowercase)
+      - name: Lowercase GHCR image name (GHCR requires lowercase)
         run: echo "IMAGE=ghcr.io/$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/bsys6" >> "$GITHUB_ENV"
 
       - name: Clone bsys6 from codeberg
         run: |
-          git clone --depth 1 --branch "${{ inputs.bsys6_ref }}" "$BSYS6_URL" bsys6
+          git clone --depth 1 https://codeberg.org/librewolf/bsys6.git bsys6
           git -C bsys6 rev-parse HEAD | tee bsys6-commit.txt
 
-      - name: Resolve VERSION (upstream latest source tag, like bsys6's own build-image.yml)
-        if: inputs.version == ''
+      - name: Resolve VERSION (upstream latest source tag)
         run: |
-          TAG=$(curl -qfA "" --no-sessionid --proto =https --tlsv1.2 \
-            "$UPSTREAM_SOURCE_FORGE/api/v1/repos/$UPSTREAM_SOURCE_OWNER/source/releases/latest" \
+          TAG=$(curl -sfA "wolf-lite-ci" \
+            "$FORGE_URL/api/v1/repos/$FORGE_REPO_OWNER/source/releases/latest" \
             | jq -r '.tag_name' | sed 's/^v//')
           test -n "$TAG" || { echo "could not resolve upstream source tag" >&2; exit 1; }
           echo "VERSION=$TAG" >> "$GITHUB_ENV"
           echo "Using upstream VERSION=$TAG"
-
-      - name: Use requested VERSION
-        if: inputs.version != ''
-        run: echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -109,7 +61,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push ${{ env.IMAGE }}:${{ matrix.target }}
+      - name: Build and push image
         uses: docker/build-push-action@v6
         with:
           context: ./bsys6
@@ -118,13 +70,13 @@ jobs:
           tags: ${{ env.IMAGE }}:${{ matrix.target }}
           build-args: |
             VERSION=${{ env.VERSION }}
-            FORGE_URL=${{ env.UPSTREAM_SOURCE_FORGE }}
-            FORGE_REPO_OWNER=${{ env.UPSTREAM_SOURCE_OWNER }}
-          # Layer cache: the Dockerfiles are one huge RUN of downloads/toolchains.
+            FORGE_URL=${{ env.FORGE_URL }}
+            FORGE_REPO_OWNER=${{ env.FORGE_REPO_OWNER }}
+          # Layer cache: one huge RUN of downloads/toolchains per image.
           cache-from: type=gha,scope=bsys6-${{ matrix.target }}
           cache-to: type=gha,scope=bsys6-${{ matrix.target }},mode=max
 
-      - name: Smoke test (image exists and rust/toolchains present)
+      - name: Smoke test
         run: |
           docker pull "${IMAGE}:${{ matrix.target }}"
           docker run --rm "${IMAGE}:${{ matrix.target }}" \

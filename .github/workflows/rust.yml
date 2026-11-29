@@ -1,6 +1,7 @@
 name: rust
-# Fast CI for the WolfLite Rust workspace. Runnable as soon as this repo
-# has a remote — no external prerequisites.
+# Fast CI for the WolfLite Rust workspace.
+# wolf-shell (tao/wry) needs GTK/WebKit system libs on Linux — excluded there;
+# Windows compiles it with the WebView2 SDK out of the box.
 on:
   push:
     branches: [main]
@@ -24,7 +25,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - name: Test workspace
-        run: cargo test --workspace
+      - name: Test workspace (shell excluded on Linux — no GTK/WebKit on runner)
+        run: cargo test --workspace --exclude wolf-shell
+      - name: Test wolf-shell (Windows only — WebView2 SDK present)
+        if: matrix.os == 'windows-latest'
+        run: cargo test -p wolf-shell
+      - name: Search latency budget (release — the p95 assert is release-calibrated)
+        run: cargo test --release -p wl-search --test perf
       - name: Blocking-engine benchmark (regression visibility)
         run: cargo run --release -p wl-adblock --example bench
