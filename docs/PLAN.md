@@ -80,12 +80,21 @@ L4 UX                search-first new tab; blocking & SB settings UI
 
 ### Phase 0 — Foundation (now)
 - [x] Scaffold, plan, six research reports; integration design doc
-- [x] Rust workspace green: 34 tests across 3 crates
+- [x] Rust workspace green: 45+ tests across 4 crates + demo binary
 - [x] `wl-adblock` engine validated: p50 300 ns / p95 500 ns / p99 700 ns,
       ~2.77M req/s (1800 synthetic rules, release build)
 - [x] `wl-sponsorblock` client live-validated against the real
       k-anonymity endpoint (only a 4-char hash prefix transmitted)
-- [x] etp_engine verified in-tree (Fx158+) with channel-cancel wiring
+- [x] `wl-search` built (pulled forward from Phase 5): unified local index,
+      bangs, p95 budget test
+- [x] `wl-session` store v2 (LZ4 container) + real Firefox sessionstore
+      import; file pipeline: 74–77 µs load @ 50 tabs, 1.4 KiB (Firefox
+      pipeline: 27 µs, 1.1 KiB)
+- [x] etp_engine verified in-tree (Fx158+) with channel-cancel wiring;
+      upstream source files fetched to upstream/mozilla-files/ with exact
+      fork touch-points mapped (kFeatures[], ShouldClassifyForETP, FFI
+      surface — no cosmetic FFI confirmed)
+- [x] **Interactive demo shipped + browser-verified** (wl-demo; see README)
 - [ ] Push repo to a remote → `rust.yml` CI runs immediately
 - [ ] GHCR bsys6 images + wolflite-source tarball release → baseline build
 - **Exit:** first baseline artifact + size report from CI.
@@ -132,9 +141,15 @@ L4 UX                search-first new tab; blocking & SB settings UI
   transmissions (verified by design + tests).
 
 ### Phase 5 — Search-first UX + sessions (`wl-search`, `wl-session`)
-- [ ] Local unified search index → lightweight new tab + unified field
-- [ ] `wl-session`: in-tree Rust component (UniFFI, kvstore pattern)
-- **Target:** 50-tab restore −30%; search p95 < 50 ms.
+- [x] `wl-search` crate shipped early (Phase 0 pull-forward): local index,
+      bangs, p95 budget locked
+- [x] `wl-session` store + Firefox import + file-pipeline bench
+- [ ] Wire wl-search into the browser (places/bookmarks feeds + chrome UI)
+- [ ] `wl-session` in-tree Rust component (UniFFI, kvstore pattern);
+      **browser-visible** 50-tab restore bench (tab-open work dominates,
+      file pipeline already proven fast)
+- **Target:** 50-tab restore −30% (in-browser); search p95 < 50 ms (locked
+  in tests).
 
 ### Phase 6 — Packaging & release
 - [ ] Portable + installer (Win/Linux) via browser-build.yml workflow
@@ -150,6 +165,7 @@ L4 UX                search-first new tab; blocking & SB settings UI
 | Idle RSS / 10-tab RSS | TBD | — | −5% / −10% |
 | 50-tab session restore | TBD | — | −30% |
 | URL filter match p95 | plan: <50 µs | **0.5 µs** (bench) | hold in-tree |
+| Session file pipeline (50 tabs) | Firefox: 27 µs / 1.1 KiB | **74–122 µs / 1.4 KiB** | in-browser restore: Phase 5 |
 | SB skip latency (cached) | plan: <100 ms | client ready | wire-up |
 | Unified search p95 | n/a | — | < 50 ms |
 

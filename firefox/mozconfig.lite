@@ -1,19 +1,27 @@
-# WolfLite trim-first mozconfig — v0.3
+# WolfLite trim-first mozconfig — v0.4
 # Flags verified against mozilla-central configure sources on 2026-11-29
-# (see docs/research/firefox-slimming-rust.md). This LAYERS ON TOP of
-# LibreWolf's assets/mozconfig.new (cloned at upstream/librewolf-source):
+# (see docs/research/firefox-slimming-rust.md).
+#
+# ⚠ INTEGRATION (verified against upstream clones — see
+#   docs/design/wolflite-source-fork.md): LibreWolf's `mozconfig.my` layering
+#   comment (assets/mozconfig.new:42-43) is NOT implemented by any script —
+#   a mozconfig.my drop-in would be silently ignored. In the wolflite-source
+#   fork this file's contents are APPENDED to assets/mozconfig.new instead;
+#   bsys6 then layers its own assets/$TARGET.mozconfig on top.
+#
+# LibreWolf's mozconfig.new already includes:
 #   --disable-crashreporter --disable-updater --disable-default-browser-agent
 #   --disable-tests --disable-debug --enable-release --enable-hardening
 #   --enable-stl-hardening --enable-rust-simd --enable-jemalloc
 #   + telemetry/reporting env vars zeroed.
 # Verified locally: their mozconfig has NO PGO and NO LTO.
-# Upstream's documented layering mechanism: cat mozconfig.orig mozconfig.my
-#   > mozconfig  — i.e. this file IS mozconfig.my.
 
 ac_add_options --enable-application=browser
 
 # --- Speed: strongest sanctioned wins ---
-ac_add_options MOZ_PGO=1            # instrumented → profile → profile-use rebuild
+# PGO deferred until CI runner sizing is proven (needs RAM headroom);
+# flip on with runner-size evidence.
+# ac_add_options MOZ_PGO=1
 ac_add_options --enable-lto=cross   # Rust+C++ LTO (clang toolchain; full LTO also fine on Win/Linux)
 
 # --- Additional removals not in LibreWolf's mozconfig (verified low risk) ---

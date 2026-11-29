@@ -16,6 +16,23 @@ Phase 0 nearly complete — see [docs/PLAN.md](docs/PLAN.md).
   adblock-rust) with channel-cancel wiring, pref-gated off — we enable it
   (see [docs/design/native-blocking-integration.md](docs/design/native-blocking-integration.md))
 
+## Interactive demo
+
+The four component families run live in a tiny local web app (std-only HTTP
+server, single Rust binary):
+
+```
+cargo run -p wl-demo --release     # then open http://127.0.0.1:8080
+```
+
+![demo](docs/img/demo.png)
+
+Panels: blocking verdicts + cosmetic selectors (engine on a dedicated thread,
+message-passed — the ownership model the in-tree XPCOM service will use) ·
+SponsorBlock live k-anonymity lookup + simulated playback with server-side
+skip decisions · unified local search with !bangs · session save/restore
+benchmark (honest medians: warmup + split loops, ~100 µs @ 50 tabs).
+
 ## Layout
 
 ```
