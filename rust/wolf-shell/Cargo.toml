@@ -10,3 +10,4 @@ wl-demo = { path = "../wl-demo" }
 tao = "0.30"
 wry = "0.46"
 ureq = "2"
+serde_json = "1"

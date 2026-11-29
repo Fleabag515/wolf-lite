@@ -80,6 +80,7 @@
         if (!r) return setTimeout(navLoop, 300);
         if (r.url) location.href = r.url;
         else if (r.action === "back") { history.back(); setTimeout(navLoop, 300); }
+        else if (r.action === "fwd") { history.forward(); setTimeout(navLoop, 300); }
         else if (r.action === "reload") location.reload();
         else setTimeout(navLoop, 250);
       });
@@ -90,6 +91,15 @@
       if (armed) return;
       armed = true;
       loadDefense();
+      // report the document title so the tab strip stays current
+      var reportTitle = function () {
+        if (window.WL_TAB_ID && document.title) {
+          api("/api/report-title?tab_id=" + window.WL_TAB_ID +
+              "&title=" + encodeURIComponent(document.title));
+        }
+      };
+      reportTitle();
+      setInterval(reportTitle, 1500);
       setInterval(function () { if (patterns.length) scrub(document); }, 1500);
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", arm);

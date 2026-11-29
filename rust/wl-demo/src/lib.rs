@@ -32,6 +32,7 @@ pub mod pages {
     pub const HISTORY: &str = include_str!("../assets/history.html");
     pub const SETTINGS: &str = include_str!("../assets/settings.html");
     pub const ABOUT: &str = include_str!("../assets/about.html");
+    pub const BOOKMARKS: &str = include_str!("../assets/bookmarks.html");
 }
 
 const DEMO_RULES: &str = "\
@@ -136,6 +137,44 @@ fn rule_counts(rules: &str) -> (usize, usize) {
     (network, cosmetic)
 }
 
+// ---------------------------------------------------------------------------
+// Shell integration: tabs, bookmarks, window commands
+// ---------------------------------------------------------------------------
+
+/// Commands the web-server sends to the native shell (tao/wry window owner).
+#[derive(Debug, Clone)]
+pub enum ShellCommand {
+    /// Create a webview for a new tab and load `url`.
+    NewTab { tab_id: u64, url: String },
+    /// Show `tab_id`'s webview, hide the previously active one.
+    ActivateTab { tab_id: u64 },
+    /// Destroy `tab_id`'s webview.
+    CloseTab { tab_id: u64 },
+    /// Navigate `tab_id`'s webview to `url`.
+    NavigateTab { tab_id: u64, url: String },
+    WindowMinimize,
+    WindowMaximizeToggle,
+    WindowClose,
+    /// Begin an OS drag of the (undecorated) window.
+    WindowDrag,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TabInfo {
+    pub id: u64,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Bookmark {
+    pub title: String,
+    pub url: String,
+    pub ts: u64,
+}
+
+/// Commands the web-server sends to the native shell (tao/wry window owner).
 // ---------------------------------------------------------------------------
 // Blocking engine thread (adblock::Engine is !Send — it lives here alone)
 // ---------------------------------------------------------------------------
@@ -301,10 +340,21 @@ pub struct Components {
     pub current: Mutex<(u64, String)>,
     pub settings: Mutex<Settings>,
     pub defense_patterns: Vec<DefensePattern>,
+    /// Open tabs (chrome UI state); the native shell owns the webviews.
+    pub tabs: Mutex<Vec<TabInfo>>,
+    pub next_tab_id: Mutex<u64>,
+    /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
+    pub bookmarks: Mutex<Vec<Bookmark>>,
+    /// Channel to the native shell — None in the standalone demo server.
+    pub shell_tx: Option<Sender<ShellCommand>>,
 }
 
 impl Components {
     pub fn new() -> Arc<Self> {
+        Self::with_shell(None, "http://127.0.0.1:8080/start")
+    }
+
+    pub fn with_shell(shell_tx: Option<Sender<ShellCommand>>, start_url: &str) -> Arc<Self> {
         let settings = Settings::load();
         let sb = Arc::new(SbState::new());
         // Apply persisted SB categories to the live config.
@@ -316,6 +366,7 @@ impl Components {
                 .collect();
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
+        let bookmarks = BookmarksStore::load();
         Arc::new(Components {
             engine_tx: spawn_engine(),
             sb,
@@ -326,7 +377,45 @@ impl Components {
             current: Mutex::new((0, String::new())),
             settings: Mutex::new(settings),
             defense_patterns: rule_patterns(DEMO_RULES),
+            tabs: Mutex::new(vec![TabInfo {
+                id: 1,
+                url: start_url.to_string(),
+                title: "New Tab".to_string(),
+                active: true,
+            }]),
+            next_tab_id: Mutex::new(1),
+            bookmarks: Mutex::new(bookmarks),
+            shell_tx,
         })
+    }
+
+    /// Rebuild the search index from seeds + bookmarks + session history.
+    fn rebuild_index(&self) {
+        let mut idx = seeded_index();
+        let mut id = 5_000;
+        for b in self.bookmarks.lock().unwrap().iter() {
+            id += 1;
+            idx.add(SearchDoc {
+                id,
+                kind: DocKind::Bookmark,
+                title: b.title.clone(),
+                url: b.url.clone(),
+                keywords: vec![],
+                timestamp: b.ts,
+            });
+        }
+        for h in self.history.lock().unwrap().iter() {
+            id += 1;
+            idx.add(SearchDoc {
+                id,
+                kind: DocKind::History,
+                title: h.title.clone(),
+                url: h.url.clone(),
+                keywords: vec![],
+                timestamp: h.ts,
+            });
+        }
+        *self.index.lock().unwrap() = idx;
     }
 
     fn record_visit(&self, url: &str) {
@@ -511,6 +600,30 @@ fn json_err(stream: &mut TcpStream, msg: &str) {
     json_ok(stream, serde_json::json!({ "error": msg }));
 }
 
+/// Persisted bookmarks (temp/wl-demo/bookmarks.json).
+pub struct BookmarksStore;
+
+impl BookmarksStore {
+    fn path() -> std::path::PathBuf {
+        std::env::temp_dir().join("wl-demo").join("bookmarks.json")
+    }
+
+    pub fn load() -> Vec<Bookmark> {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(v: &[Bookmark]) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(v)?)
+    }
+}
+
 fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     let mut stream = stream;
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
@@ -586,6 +699,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             "200 OK",
             "text/html; charset=utf-8",
             pages::ABOUT,
+        ),
+        "/bookmarks" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::BOOKMARKS,
         ),
         "/wolf-mark.svg" => respond(
             &mut stream,
@@ -696,13 +815,179 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
 
         "/api/report-load" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
+            let tab_id: Option<u64> = query_get(&params, "tab_id").and_then(|v| v.parse().ok());
             if !url.is_empty() {
                 comps.record_visit(&url);
                 let mut cur = comps.current.lock().unwrap();
                 cur.0 += 1;
-                cur.1 = url;
+                cur.1 = url.clone();
+            }
+            if let Some(id) = tab_id {
+                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id) {
+                    tab.url = url.clone();
+                }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/report-title" => {
+            let tab_id: u64 = query_get(&params, "tab_id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let title = query_get(&params, "title").unwrap_or("").to_string();
+            if tab_id != 0 && !title.is_empty() {
+                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+                    tab.title = title;
+                }
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/tabs" => {
+            let tabs = comps.tabs.lock().unwrap().clone();
+            json_ok(&mut stream, serde_json::json!({ "tabs": tabs }));
+        }
+
+        "/api/tabs/new" => {
+            let url = query_get(&params, "url").unwrap_or("").to_string();
+            let background = query_get(&params, "background").map(|v| v == "1").unwrap_or(false);
+            let mut id_guard = comps.next_tab_id.lock().unwrap();
+            *id_guard += 1;
+            let tab_id = *id_guard;
+            drop(id_guard);
+            {
+                let mut tabs = comps.tabs.lock().unwrap();
+                for t in tabs.iter_mut() {
+                    t.active = false;
+                }
+                tabs.push(TabInfo {
+                    id: tab_id,
+                    url: url.clone(),
+                    title: "New Tab".to_string(),
+                    active: !background,
+                });
+            }
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::NewTab { tab_id, url: url.clone() });
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": tab_id }));
+        }
+
+        "/api/tabs/activate" => {
+            let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            {
+                let mut tabs = comps.tabs.lock().unwrap();
+                for t in tabs.iter_mut() {
+                    t.active = t.id == id;
+                }
+            }
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::ActivateTab { tab_id: id });
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/tabs/close" => {
+            let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let mut activate: Option<u64> = None;
+            {
+                let mut tabs = comps.tabs.lock().unwrap();
+                let was_active = tabs.iter().find(|t| t.id == id).map(|t| t.active).unwrap_or(false);
+                let len_before = tabs.len();
+                tabs.retain(|t| t.id != id);
+                if was_active && !tabs.is_empty() && tabs.len() < len_before {
+                    // activate the last tab as the natural neighbor
+                    if let Some(last) = tabs.last_mut() {
+                        last.active = true;
+                        activate = Some(last.id);
+                    }
+                }
+            }
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::CloseTab { tab_id: id });
+                if let Some(a) = activate {
+                    let _ = tx.send(ShellCommand::ActivateTab { tab_id: a });
+                }
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "activate": activate }));
+        }
+
+        "/api/tabs/navigate" => {
+            let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let url = query_get(&params, "url").unwrap_or("").to_string();
+            if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id) {
+                tab.url = url.clone();
+            }
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::NavigateTab { tab_id: id, url: url.clone() });
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/window/minimize" => {
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::WindowMinimize);
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/window/maximize" => {
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::WindowMaximizeToggle);
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/window/close" => {
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::WindowClose);
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/window/drag" => {
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::WindowDrag);
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/bookmarks" => {
+            let bookmarks = comps.bookmarks.lock().unwrap().clone();
+            json_ok(&mut stream, serde_json::json!({ "bookmarks": bookmarks }));
+        }
+
+        "/api/bookmarks/toggle" => {
+            let url = query_get(&params, "url").unwrap_or("").to_string();
+            let title = query_get(&params, "title").unwrap_or("").to_string();
+            if url.is_empty() {
+                return json_err(&mut stream, "missing ?url=");
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let (added, bookmarks) = {
+                let mut bs = comps.bookmarks.lock().unwrap();
+                let existing = bs.iter().position(|b| b.url == url);
+                match existing {
+                    Some(i) => {
+                        bs.remove(i);
+                        (false, bs.clone())
+                    }
+                    None => {
+                        bs.insert(0, Bookmark { title: if title.is_empty() { url.clone() } else { title }, url: url.clone(), ts: now });
+                        (true, bs.clone())
+                    }
+                }
+            };
+            let _ = BookmarksStore::save(&bookmarks);
+            comps.rebuild_index();
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "bookmarked": added }));
+        }
+
+        "/api/bookmarks/check" => {
+            let url = query_get(&params, "url").unwrap_or("");
+            let marked = comps.bookmarks.lock().unwrap().iter().any(|b| b.url == url);
+            json_ok(&mut stream, serde_json::json!({ "bookmarked": marked }));
         }
 
         "/api/current-url" => {
@@ -834,12 +1119,9 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/history/clear" => {
-            let mut history = comps.history.lock().unwrap();
-            history.clear();
-            // The search index keeps seeded docs; live history docs start at
-            // 10000 — rebuild without them (cheapest honest reset).
-            *comps.index.lock().unwrap() = seeded_index();
-            *comps.next_doc_id.lock().unwrap() = 10_000;
+            comps.history.lock().unwrap().clear();
+            comps.rebuild_index();
+            comps.next_doc_id.lock().unwrap().clone_from(&10_000);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
@@ -938,10 +1220,20 @@ pub struct ServerHandle {
     pub port: u16,
 }
 
-/// Start the component server on background threads.
+/// Start the component server (no native shell — standalone demo mode).
 pub fn spawn(port: u16) -> std::io::Result<ServerHandle> {
+    spawn_with_commands(port, None)
+}
+
+/// Start the component server with a channel to the native shell. The shell
+/// receives tab/window commands through `shell_tx` and applies them to its
+/// tao window + webviews.
+pub fn spawn_with_commands(
+    port: u16,
+    shell_tx: Option<Sender<ShellCommand>>,
+) -> std::io::Result<ServerHandle> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
-    let comps = Components::new();
+    let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"));
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };

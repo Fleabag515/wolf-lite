@@ -3141,6 +3141,7 @@ dependencies = [
 name = "wolf-shell"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tao",
  "ureq",
  "wl-demo",

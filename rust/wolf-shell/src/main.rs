@@ -1,46 +1,46 @@
-//! WolfLite windowed shell.
+//! WolfLite windowed browser shell v3 — the real chrome.
 //!
-//! A native browser-style window: chrome bar (back/reload/start + address
-//! box) over a content view, both webviews talking to the local component
-//! server. Real behavior from the real components:
-//! - start page = unified local search (wl-search), fed live by history
-//! - in-page defense: engine-computed cosmetic selectors + fetch/XHR/element
-//!   source filtering (app layer — network-layer blocking is etp_engine's
-//!   job in the Firefox-based product)
-//! - SponsorBlock segment skipping on YouTube (wl-sponsorblock)
+//! Undecorated native window; the webview draws the browser anatomy itself:
+//! tab strip with OS-style window controls (min/max/close in line with the
+//! tabs, Firefox/Chrome anatomy), + new-tab button, toolbar with URL pill,
+//! bookmarks star, history, extensions menu, settings.
 //!
-//! Honest framing: the embedded engine here is the OS WebView2 (Chromium)
-//! as the demo vehicle; the WolfLite product is the Firefox-based build.
+//! One webview per tab, created/destroyed/shown on commands that flow from
+//! the chrome UI → local component server → tao event-loop proxy. All the
+//! WolfLite machinery rides along: per-tab engine defense + SponsorBlock,
+//! live history/bookmarks feeding the unified search.
+//!
+//! The embedded engine is the OS WebView2 (demo vehicle); the WolfLite
+//! product engine is Firefox/Gecko built in CI.
 
+use std::collections::HashMap;
+
+use serde_json::json;
 use tao::dpi::LogicalSize;
-use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
 
 const PORT: u16 = 8090;
-const BAR_HEIGHT: u32 = 48;
+const CHROME_HEIGHT: u32 = 84; // tab strip (44) + toolbar (40)
+
+struct TabEntry {
+    id: u64,
+    webview: wry::WebView,
+}
+
+fn js_str(s: &str) -> String {
+    // JSON string literals are valid JS string literals.
+    json!(s).to_string()
+}
 
 fn percent_encode_url(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     for b in url.bytes() {
         match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'.'
-            | b'_'
-            | b'~'
-            | b'/'
-            | b'?'
-            | b'='
-            | b'&'
-            | b':'
-            | b'%'
-            | b'#'
-            | b'@'
-            | b'+' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/'
+            | b'?' | b'=' | b'&' | b':' | b'%' | b'#' | b'@' | b'+' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -48,77 +48,181 @@ fn percent_encode_url(url: &str) -> String {
 }
 
 fn main() {
-    let server = wl_demo::spawn(PORT).expect("component server failed to start");
-    println!(
-        "WolfLite shell: component server on 127.0.0.1:{}",
-        server.port
-    );
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
+    let server = wl_demo::spawn_with_commands(PORT, Some(cmd_tx))
+        .expect("component server failed to start");
+    println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
 
-    let chrome_init = format!("window.WL_PORT={PORT};");
-    let defense = format!(
-        "window.WL_PORT={PORT};\n{}",
-        include_str!("../assets/defense.js")
-    );
+    let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
 
-    let event_loop = EventLoop::new();
+    // Forward server commands into the event loop.
+    std::thread::spawn(move || {
+        for cmd in cmd_rx {
+            if proxy.send_event(cmd).is_err() {
+                break;
+            }
+        }
+    });
+
     let window = WindowBuilder::new()
-        .with_title("WolfLite shell — component demo")
+        .with_title("WolfLite")
         .with_inner_size(LogicalSize::new(1280.0, 840.0))
+        .with_decorations(false) // we draw the chrome: tabs + window controls
         .build(&event_loop)
         .expect("window");
 
+    let start_url = format!("http://127.0.0.1:{PORT}/start");
+
     let chrome = WebViewBuilder::new()
         .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
-        .with_initialization_script(&chrome_init)
+        .with_initialization_script(&format!("window.WL_PORT={PORT};"))
         .build_as_child(&window)
         .expect("chrome webview");
 
+    // Tab 1 — seeded by the server's tab state.
     let content = WebViewBuilder::new()
-        .with_url(format!("http://127.0.0.1:{PORT}/start"))
-        .with_initialization_script(&defense)
+        .with_url(&start_url)
+        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;"))
+        .with_initialization_script(include_str!("../assets/defense.js"))
         .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
             if matches!(ev, wry::PageLoadEvent::Finished) {
-                std::thread::spawn(move || {
-                    let _ = ureq::get(&format!(
-                        "http://127.0.0.1:{PORT}/api/report-load?url={}",
-                        percent_encode_url(&url)
-                    ))
-                    .timeout(std::time::Duration::from_secs(3))
-                    .call();
-                });
+                let _ = ureq::get(&format!(
+                    "http://127.0.0.1:{PORT}/api/report-load?tab_id=1&url={}",
+                    percent_encode_url(&url)
+                ))
+                .timeout(std::time::Duration::from_secs(3))
+                .call();
             }
         })
         .build_as_child(&window)
         .expect("content webview");
 
-    fn layout(chrome: &wry::WebView, content: &wry::WebView, size: tao::dpi::PhysicalSize<u32>) {
-        let _ = chrome.set_bounds(wry::Rect {
-            position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(0, 0)),
-            size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(size.width, BAR_HEIGHT)),
-        });
-        let _ = content.set_bounds(wry::Rect {
-            position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(
-                0,
-                BAR_HEIGHT as i32,
-            )),
-            size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(
-                size.width,
-                size.height.saturating_sub(BAR_HEIGHT),
-            )),
-        });
-    }
+    let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
+    tabs.insert(1, TabEntry { id: 1, webview: content });
 
     let initial = window.inner_size();
-    layout(&chrome, &content, initial);
+    layout(&chrome, &tabs, initial);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent { event, .. } = event {
-            match event {
-                WindowEvent::CloseRequested => *control_flow = ControlFlow::Exit,
-                WindowEvent::Resized(size) => layout(&chrome, &content, size),
-                _ => {}
+
+        match event {
+            Event::UserEvent(cmd) => {
+                handle_command(cmd, &window, &chrome, &mut tabs, control_flow);
             }
+            Event::NewEvents(StartCause::Init) => {}
+            Event::WindowEvent {
+                event: WindowEvent::Resized(size),
+                ..
+            } => layout(&chrome, &tabs, size),
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *control_flow = ControlFlow::Exit,
+            _ => {}
         }
     });
+}
+
+fn handle_command(
+    cmd: wl_demo::ShellCommand,
+    window: &tao::window::Window,
+    chrome: &wry::WebView,
+    tabs: &mut HashMap<u64, TabEntry>,
+    control_flow: &mut ControlFlow,
+) {
+    match cmd {
+        wl_demo::ShellCommand::NewTab { tab_id, url } => {
+            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};");
+            let webview = WebViewBuilder::new()
+                .with_url(&url)
+                .with_initialization_script(&init)
+                .with_initialization_script(include_str!("../assets/defense.js"))
+                .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
+                    if matches!(ev, wry::PageLoadEvent::Finished) {
+                        let _ = ureq::get(&format!(
+                            "http://127.0.0.1:{PORT}/api/report-load?tab_id={tab_id}&url={}",
+                            percent_encode_url(&url)
+                        ))
+                        .timeout(std::time::Duration::from_secs(3))
+                        .call();
+                    }
+                })
+                .build_as_child(window)
+                .expect("tab webview");
+            // hide every other tab, show the new one
+            for e in tabs.values() {
+                let _ = e.webview.set_visible(false);
+            }
+            let _ = webview.set_visible(true);
+            tabs.insert(tab_id, TabEntry { id: tab_id, webview });
+            layout(chrome, tabs, window.inner_size());
+        }
+
+        wl_demo::ShellCommand::ActivateTab { tab_id } => {
+            for e in tabs.values() {
+                let _ = e.webview.set_visible(e.id == tab_id);
+            }
+        }
+
+        wl_demo::ShellCommand::CloseTab { tab_id } => {
+            if let Some(mut entry) = tabs.remove(&tab_id) {
+                let _ = entry.webview.set_visible(false);
+                // dropping the WebView destroys the child view
+                drop(entry.webview);
+            }
+            layout(chrome, tabs, window.inner_size());
+        }
+
+        wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
+            if let Some(entry) = tabs.get(&tab_id) {
+                let js = format!("location.href = {};", js_str(&url));
+                let _ = entry.webview.evaluate_script(&js);
+            }
+        }
+
+        wl_demo::ShellCommand::WindowMinimize => {
+            window.set_minimized(true);
+        }
+
+        wl_demo::ShellCommand::WindowMaximizeToggle => {
+            if window.is_maximized() {
+                window.set_maximized(false);
+            } else {
+                window.set_maximized(true);
+            }
+        }
+
+        wl_demo::ShellCommand::WindowClose => {
+            *control_flow = ControlFlow::Exit;
+        }
+
+        wl_demo::ShellCommand::WindowDrag => {
+            let _ = window.drag_window();
+        }
+    }
+}
+
+fn layout(
+    chrome: &wry::WebView,
+    tabs: &HashMap<u64, TabEntry>,
+    size: tao::dpi::PhysicalSize<u32>,
+) {
+    let _ = chrome.set_bounds(wry::Rect {
+        position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(0, 0)),
+        size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(size.width, CHROME_HEIGHT)),
+    });
+    for e in tabs.values() {
+        let _ = e.webview.set_bounds(wry::Rect {
+            position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(
+                0,
+                CHROME_HEIGHT as i32,
+            )),
+            size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(
+                size.width,
+                size.height.saturating_sub(CHROME_HEIGHT),
+            )),
+        });
+    }
 }
