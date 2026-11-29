@@ -1,0 +1,6 @@
+[package]
+name = "wl-search"
+description = "WolfLite unified local search: history, bookmarks, tabs, downloads, engines — zero network until Enter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

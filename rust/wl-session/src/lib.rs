@@ -10,7 +10,9 @@
 //! browser happens via a thin IPC layer decided in Phase 3.
 
 pub mod model;
+pub mod mozlz4;
 pub mod store;
 
 pub use model::{Session, Tab, Window, FORMAT_VERSION};
+pub use mozlz4::{decompress, import_sessionstore, parse_sessionstore};
 pub use store::{load, save};

@@ -44,3 +44,24 @@ fn save_is_atomic_no_tmp_left_behind() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 }
+
+#[test]
+fn compressed_container_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    save(&sample(20), &path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() > 12);
+    assert_eq!(&bytes[..8], b"WLSE0001", "container magic missing");
+}
+
+#[test]
+fn legacy_plain_json_files_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let s = sample(3);
+    let json = serde_json::to_vec(&s).unwrap();
+    std::fs::write(&path, &json).unwrap();
+    let loaded = load(&path).unwrap();
+    assert_eq!(loaded.tab_count(), 3);
+}
