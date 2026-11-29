@@ -52,7 +52,23 @@ jobs:
           git clone --depth 1 https://codeberg.org/librewolf/bsys6.git bsys6
           git -C bsys6 rev-parse HEAD
 
-      - name: Build (source step fetches SOURCE_URL and runs inside build)
+      - name: Source (fetch SOURCE_URL, extract, compose mozconfig)
+        working-directory: bsys6
+        run: |
+          export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
+          ./bsys6 source
+
+      - name: Strip Windows-only agent options (this tarball predates the TARGET-conditional mozconfig)
+        if: inputs.target == 'linux'
+        run: |
+          sed -i '/--disable-update-agent/d; /--disable-notification-server/d; /--disable-push-notification-helper/d; /--disable-parental-controls/d' \
+            "$WORKDIR/librewolf-${VERSION}/mozconfig"
+          # bsys6 recomposes mozconfig from mozconfig.backup on the next run;
+          # removing the backup makes it re-adopt the stripped mozconfig.
+          rm -f "$WORKDIR/librewolf-${VERSION}/mozconfig.backup"
+          echo "update-agent occurrences left: $(grep -c 'disable-update-agent' "$WORKDIR/librewolf-${VERSION}/mozconfig" || true)"
+
+      - name: Build
         working-directory: bsys6
         run: |
           export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"

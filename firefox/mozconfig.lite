@@ -25,10 +25,14 @@ ac_add_options --enable-application=browser
 ac_add_options --enable-lto=cross   # Rust+C++ LTO (clang toolchain; full LTO also fine on Win/Linux)
 
 # --- Additional removals not in LibreWolf's mozconfig (verified low risk) ---
+# The first four are Windows-only options — they do not exist on other
+# targets (InvalidOptionError on Linux). bsys6 exports TARGET; gate them.
+if [ "${TARGET:-}" = "windows" ]; then
 ac_add_options --disable-update-agent
 ac_add_options --disable-notification-server
 ac_add_options --disable-push-notification-helper
 ac_add_options --disable-parental-controls
+fi
 ac_add_options --disable-necko-wifi
 ac_add_options --disable-debug-symbols
 ac_add_options --enable-strip
