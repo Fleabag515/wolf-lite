@@ -34,6 +34,26 @@ Plus the original levers: build/packaging trimming, and a search-first UX
   (MPL), lists are runtime data.
 - **SponsorBlock**: the feature bar for segment skipping.
 
+## 2a. Search-browser feature-parity goals (user direction, 2026-11-29)
+
+Search (searchbrowser.app) sets the product bar. Status:
+
+| Search feature | WolfLite status |
+|---|---|
+| One unified field (history/bookmarks/tabs/downloads) | ✅ shipped (wl-search + start page + chrome URL pill) |
+| Suggestions never sent until Enter | ✅ enforced by design (local index, tests) |
+| Any engine + user-set suggestions | ✅ !bangs (DuckDuckGo/Startpage/Wikipedia/YouTube/GitHub/SearXNG) |
+| Site-search keywords (!bang-style) | ✅ local keyword table |
+| Tabs | ✅ shell v3: tab strip, + button, per-tab close, live titles |
+| Sleeping tabs ("88% lighter") | 🔜 roadmap — maps to discarded-tab lazy restore in wl-session |
+| Split view | 🔜 roadmap — two visible tab webviews |
+| Reading mode | 🔜 roadmap — reader-mode extraction page |
+| Per-site element hiding | ✅ engine cosmetic filtering (app layer in shell; necko-level in product) |
+| Pre-request network blocking | ✅ in the Firefox product (etp_engine); app-layer in shell |
+| No AI by default | ✅ no AI anywhere |
+| No telemetry by default | ✅ none; SB reads are k-anonymous, opt-in |
+| Serverless sync (user-owned storage) | 🔜 roadmap — file-based export/import first |
+
 ## 3. Baseline (verified, LibreWolf 161.0-1 / Firefox 161.0, 2026-11-25)
 
 | Artifact | Size |
