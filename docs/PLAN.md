@@ -78,6 +78,17 @@ L4 UX                search-first new tab; blocking & SB settings UI
 
 ## 6. Phases
 
+### CI bring-up debug trail (2026-11-29, live iteration)
+| # | Failure | Root cause | Fix |
+|---|---|---|---|
+| 1 | `Cannot find the target C compiler` | GHA forces `HOME=/github/home` in containers; image toolchains live in `/root/.mozbuild`+`/root/.cargo` | env pinning (`MOZBUILD_STATE_PATH`, `CARGO_HOME`, `RUSTUP_HOME`, `HOME=/root`) + PATH exports |
+| 2 | `--disable-update-agent is not available in this configuration` | Windows-only options on a Linux target | TARGET-conditional in fork mozconfig (permanent) + workflow strip (current tarball) |
+| 3 | StaticPrefList generator: `use_test_trackers_engines` must come before `wolf.blocking.first_party` | generator enforces non-decreasing **first-dotted-segment groups** (`privacy`…`wolf`…`zoom`); patch 0002 inserted mid-privacy-group | workflow reorder step (wolf block moved before zoom group) |
+
+**Follow-up (next release prep):** regenerate patches 0001/0002 so the pref
+insertions are order-correct at the source (then drop the workflow reorder
+step). Note 0001's http_list_urls placement already satisfies the generator.
+
 ### Phase 0 — Foundation (COMPLETE except the build itself)
 - [x] Scaffold, plan, six research reports; integration design doc
 - [x] Rust workspace green: 48 tests across 5 crates + shell; clippy 0 warnings
