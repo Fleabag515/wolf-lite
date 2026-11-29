@@ -36,6 +36,14 @@ jobs:
       VERSION: ${{ inputs.version }}
       SOURCE_URL: https://github.com/Fleabag515/wolflite-source/releases/download/v${{ inputs.version }}/librewolf-${{ inputs.version }}.source.tar.gz
       WORKDIR: /opt/bsys6-work
+      # The image's toolchains live under /root (baked at image build with
+      # HOME=/root); GitHub Actions forces HOME=/github/home in containers,
+      # which hides them from mach/cargo. Pin everything back explicitly.
+      HOME: /root
+      MOZBUILD_STATE_PATH: /root/.mozbuild
+      MOZBUILD: /root/.mozbuild
+      CARGO_HOME: /root/.cargo
+      RUSTUP_HOME: /root/.rustup
     steps:
       - uses: actions/checkout@v4
 
@@ -46,7 +54,9 @@ jobs:
 
       - name: Build (source step fetches SOURCE_URL and runs inside build)
         working-directory: bsys6
-        run: ./bsys6 build
+        run: |
+          export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
+          ./bsys6 build
 
       - name: Single-locale packaging override (en-US only — saves ~1.5-2GB packaged locale data)
         run: echo "en-US" > "$WORKDIR/librewolf-${VERSION}/browser/locales/shipped-locales"
@@ -54,6 +64,7 @@ jobs:
       - name: Package
         working-directory: bsys6
         run: |
+          export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
           if [ "$TARGET" = "windows" ]; then
             ./bsys6 package setup portable
           else
