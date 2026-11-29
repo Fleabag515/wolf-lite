@@ -113,15 +113,16 @@ L4 UX                search-first new tab; blocking & SB settings UI
 - **Target:** −10% cold start vs Phase 1.
 
 ### Phase 3 — Native content blocking (etp_engine enablement)
-- [ ] **Enable**: prefs `privacy.trackingprotection.content.protection.
-      enabled=true` + engines list (exceptions last)
-- [ ] **Lists**: extend `kFeatures[]` with easylist/easyprivacy features on
-      HTTPS list URLs (mirror `test_list_urls` path; SHA-verify fetches)
-- [ ] **First-party**: relax `ShouldClassifyForETP` in
-      ContentClassifierFeatureUtils.cpp
-- [ ] **Cosmetic FFI**: add `content_classifier_engine_check_cosmetic`
-      (etp_engine already ships the cosmetic modules); inject via user
-      sheets at document load
+- [x] **Patch layer drafted + apply-checked** (patches/wl-native-blocking/):
+      HTTP-list features (0001), first-party pref (0002), settings layer +
+      validation recipe (PREFS.md), cosmetic FFI design (DESIGN-cosmetic-
+      ffi.md) — drafted against trunk 46b47ff2, rebase to 161 at build time
+- [ ] **Enable**: validation lane first (test_list_urls + test_block engines
+      proves channel cancellation), then PREFS.md layer with real lists
+- [ ] Apply 0001 + 0002 in wolflite-source fork (registered in
+      assets/patches.txt — see docs/design/wolflite-source-fork.md)
+- [ ] **Cosmetic FFI** per DESIGN-cosmetic-ffi.md (0.12.1 API; v1 skips
+      scriptlets — uAssets GPLv3)
 - [ ] **UI**: list management, per-site toggles, blocked-request log
 - [ ] **Parity gate**: adblock-rust-compat over EasyList + uBO lists;
       top-500-site breakage matrix → only then remove bundled uBO
@@ -133,6 +134,9 @@ L4 UX                search-first new tab; blocking & SB settings UI
       parsing (envelope verified live); 10 s timeout; polite UA
 - [x] Cache: per-prefix TTL JSON store (24 h), atomic persistence
 - [x] Offline: sb-mirror CSV ingestion (tolerant header-indexed parser)
+- [x] **Browser-integration spec** (docs/design/sponsorblock-integration.md):
+      UniFFI + WindowGlobal actor split, privacy enforcement points, pref
+      surface
 - [ ] Privileged JS actor on media pages: event-driven `<video>` observation,
       skip via `currentTime`, mute actions; YouTube + Invidious
 - [ ] UX: opt-in at first run; category toggles (filler/poi/chapter off by
