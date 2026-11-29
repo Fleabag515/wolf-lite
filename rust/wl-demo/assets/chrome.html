@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --bg:#11151c; --edge:#232b37; --ink:#dfe5ee; --dim:#8b96a5; --accent:#6ea8fe; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); display:flex; align-items:center; gap:6px;
+         padding:6px 8px; height:100vh; overflow:hidden;
+         font:13px "Segoe UI", system-ui, sans-serif; color:var(--ink);
+         border-bottom:1px solid var(--edge); user-select:none; }
+  button { background:#1c2430; color:var(--ink); border:1px solid var(--edge);
+           border-radius:6px; width:30px; height:28px; cursor:pointer; font-size:13px; flex:0 0 auto; }
+  button:hover { background:#26313f; }
+  .brand { color:var(--accent); font-weight:700; font-size:13px; padding:0 6px; flex:0 0 auto; }
+  #url { flex:1; height:28px; background:#0b0e13; color:var(--ink);
+         border:1px solid var(--edge); border-radius:6px; padding:0 10px;
+         font:12.5px ui-monospace, monospace; outline:none; }
+  #url:focus { border-color:var(--accent); }
+  .badge { color:var(--dim); font-size:11px; padding:0 4px; flex:0 0 auto; }
+</style>
+</head>
+<body>
+  <span class="brand">🐺</span>
+  <button id="back" title="Back">←</button>
+  <button id="reload" title="Reload">⟳</button>
+  <button id="home" title="Start page">⌂</button>
+  <input id="url" spellcheck="false" placeholder="Search or enter address">
+  <span class="badge">WolfLite shell · engine-filtered</span>
+<script>
+const api = (p) => fetch('http://127.0.0.1:' + window.WL_PORT + p).then(r => r.json());
+const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(s) && !s.includes(' '));
+
+async function goto(input) {
+  const s = input.trim();
+  if (!s) return;
+  if (looksLikeUrl(s)) {
+    const url = s.startsWith('http') ? s : 'https://' + s;
+    await api('/api/goto?url=' + encodeURIComponent(url));
+  } else {
+    await api('/api/goto?url=' + encodeURIComponent('http://127.0.0.1:' + window.WL_PORT + '/start?q=' + encodeURIComponent(s)));
+  }
+  $('url').blur();
+}
+const $ = (id) => document.getElementById(id);
+
+$('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') goto($('url').value); });
+$('back').onclick = () => api('/api/goto?action=back');
+$('reload').onclick = () => api('/api/goto?action=reload');
+$('home').onclick = () => api('/api/goto?url=http://127.0.0.1:' + window.WL_PORT + '/start');
+
+// keep address bar in sync with the content webview
+setInterval(async () => {
+  const d = await api('/api/current-url');
+  if (d.url && document.activeElement !== $('url')) $('url').value = d.url;
+}, 500);
+$('url').value = 'http://127.0.0.1:' + window.WL_PORT + '/start';
+</script>
+</body>
+</html>

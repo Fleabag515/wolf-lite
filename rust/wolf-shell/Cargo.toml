@@ -1,0 +1,12 @@
+[package]
+name = "wolf-shell"
+description = "WolfLite windowed shell: native browser-style demo driving the real components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wl-demo = { path = "../wl-demo" }
+tao = "0.30"
+wry = "0.46"
+ureq = "2"

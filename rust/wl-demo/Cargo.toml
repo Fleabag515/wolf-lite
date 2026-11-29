@@ -1,13 +1,22 @@
 [package]
 name = "wl-demo"
-description = "WolfLite interactive component demo: blocking engine, SponsorBlock, unified search, session bench"
+description = "WolfLite component server: blocking engine, SponsorBlock, unified search, session bench (lib) + CLI demo (bin)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[lib]
+name = "wl_demo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wl-demo"
+path = "src/main.rs"
 
 [dependencies]
 wl-adblock = { path = "../wl-adblock" }
 wl-sponsorblock = { path = "../wl-sponsorblock" }
 wl-search = { path = "../wl-search" }
 wl-session = { path = "../wl-session" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

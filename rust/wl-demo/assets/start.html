@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WolfLite start</title>
+<style>
+  :root { --bg:#0e1116; --panel:#151a22; --edge:#232b37; --ink:#dfe5ee; --dim:#8b96a5; --accent:#6ea8fe; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:15px "Segoe UI", system-ui, sans-serif;
+         display:flex; flex-direction:column; align-items:center; min-height:100vh; }
+  .hero { margin-top:9vh; text-align:center; }
+  h1 { font-size:26px; margin:0 0 4px; } h1 span { color:var(--accent); }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:26px; }
+  #box { width:min(640px, 84vw); height:44px; background:var(--panel); color:var(--ink);
+         border:1px solid var(--edge); border-radius:10px; padding:0 18px;
+         font:15px ui-monospace, monospace; outline:none; }
+  #box:focus { border-color:var(--accent); }
+  .hint { color:var(--dim); font-size:12px; margin-top:10px; }
+  .tiles { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-top:26px; }
+  .tile { background:var(--panel); border:1px solid var(--edge); border-radius:8px;
+          padding:10px 16px; cursor:pointer; font-size:13px; }
+  .tile:hover { border-color:var(--accent); }
+  #results { width:min(640px, 84vw); margin-top:22px; text-align:left; }
+  #results li { margin:7px 0; list-style:none; }
+  #results a { color:var(--accent); text-decoration:none; font-size:14px; }
+  #results .kind { color:var(--dim); font-size:11px; text-transform:uppercase; margin-right:6px; }
+  .recents { width:min(640px, 84vw); margin-top:18px; text-align:left; color:var(--dim); font-size:12.5px; }
+  .recents a { color:var(--dim); text-decoration:none; }
+  .recents a:hover { color:var(--accent); }
+  footer { margin-top:auto; padding:16px; color:var(--dim); font-size:11.5px; }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <h1>🐺 <span>WolfLite</span></h1>
+    <div class="sub">one box — history · bookmarks · tabs · downloads · engines — nothing leaves the machine until Enter</div>
+    <input id="box" autofocus spellcheck="false" placeholder="Search locally, type a URL, or try !yt / !d / !w">
+  </div>
+  <ul id="results"></ul>
+  <div class="recents" id="recents"></div>
+  <div class="tiles" id="tiles"></div>
+  <footer>Shell demo: OS web engine + WolfLite's real Rust components. Not affiliated with Mozilla.</footer>
+<script>
+const PORT = window.WL_PORT;
+const api = (p) => fetch('http://127.0.0.1:' + PORT + p).then(r => r.json());
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const box = document.getElementById('box');
+
+function navTo(u) { location.href = u; } // content webview navigates itself
+
+async function runSearch(q) {
+  const d = await api('/api/search?q=' + encodeURIComponent(q));
+  const ul = document.getElementById('results');
+  const items = d.results.map(r =>
+    `<li><span class="kind">${esc(r.kind)}</span><a href="${esc(r.url)}">${esc(r.title)}</a></li>`).join('');
+  const bang = d.bang ? `<li><span class="kind">bang</span><a href="${esc(d.bang.url)}">${esc(d.bang.engine)} → ${esc(d.bang.url)}</a></li>` : '';
+  ul.innerHTML = (items || bang) ? items + bang : '<li><span class="kind">no local matches — press Enter to search the web</span></li>';
+  ul.dataset.q = q;
+}
+
+box.addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter') return;
+  const s = box.value.trim();
+  if (!s) return;
+  if (/^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(s) && !s.includes(' '))) {
+    navTo(s.startsWith('http') ? s : 'https://' + s);
+  } else {
+    await runSearch(s);
+  }
+});
+
+// Enter on rendered results: web search fallback for the query
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && document.activeElement === document.body) {
+    const q = document.getElementById('results').dataset.q;
+    if (q) navTo('https://duckduckgo.com/?q=' + encodeURIComponent(q));
+  }
+});
+
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const q = params.get('q');
+  if (q) { box.value = q; runSearch(q); }
+  const r = await api('/api/recents');
+  document.getElementById('recents').innerHTML = r.recents.length
+    ? 'recent: ' + r.recents.map(x => `<a href="${esc(x.url)}">${esc(x.title.slice(0, 42))}</a>`).join(' · ')
+    : '';
+  const tiles = [['🦀 rust-lang.org','https://www.rust-lang.org/'],['🐙 github.com','https://github.com/'],['🦆 duckduckgo.com','https://duckduckgo.com/'],['▶ youtube.com','https://www.youtube.com/'],['📰 hacker news','https://news.ycombinator.com/']];
+  document.getElementById('tiles').innerHTML = tiles.map(([t,u]) => `<div class="tile" data-u="${u}">${t}</div>`).join('');
+  document.querySelectorAll('.tile').forEach(t => t.onclick = () => navTo(t.dataset.u));
+})();
+</script>
+</body>
+</html>
