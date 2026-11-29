@@ -84,10 +84,26 @@ L4 UX                search-first new tab; blocking & SB settings UI
 | 1 | `Cannot find the target C compiler` | GHA forces `HOME=/github/home` in containers; image toolchains live in `/root/.mozbuild`+`/root/.cargo` | env pinning (`MOZBUILD_STATE_PATH`, `CARGO_HOME`, `RUSTUP_HOME`, `HOME=/root`) + PATH exports |
 | 2 | `--disable-update-agent is not available in this configuration` | Windows-only options on a Linux target | TARGET-conditional in fork mozconfig (permanent) + workflow strip (current tarball) |
 | 3 | StaticPrefList generator: `use_test_trackers_engines` must come before `wolf.blocking.first_party` | generator enforces non-decreasing **first-dotted-segment groups** (`privacy`…`wolf`…`zoom`); patch 0002 inserted mid-privacy-group | workflow reorder step (wolf block moved before zoom group) |
+| 4 | 42 min in: `StaticPrefs_wolf.h` not found | generated headers emitted per group, but groups must be **declared** in the hardcoded sorted `pref_groups` list in modules/libpref/moz.build | workflow step declares `wolf` between `widget`/`zoom` |
+| 5 | 35 min in: content-classifier cpp errors ×11 | patch 0001 was incomplete — no `.h` hunks (struct member `mHTTPListSource`, two member declarations) + `GetCString` takes `const char*` on 161 | `patches/wl-native-blocking/161-fixes.patch`, applied in CI; fold into 0001 at next tarball regen |
+| 6 | 100 min in: packaging | `SIGNING_KEY` unbound (upstream script, set -u); artifact moved to bsys6 clone dir not WORKDIR/artifacts | SIGNING_KEY defined; tar.xz separated from best-effort extras; paths corrected |
 
-**Follow-up (next release prep):** regenerate patches 0001/0002 so the pref
-insertions are order-correct at the source (then drop the workflow reorder
-step). Note 0001's http_list_urls placement already satisfies the generator.
+**Follow-up (next release prep):** regenerate patches 0001/0002 (order-correct
+pref insertions + fold 161-fixes into 0001), then re-release the tarball and
+drop the workflow reorder/strip/fixes steps.
+
+### ✅ FIRST WOLFLITE BUILD MEASURED (run 46298366766, linux)
+
+| Artifact | WolfLite 161.0-1 | LibreWolf 161.0-1 | Δ |
+|---|---|---|---|
+| tar.xz | **84 MB** | 102.4 MB | **−18%** |
+| AppImage | **107 MB** | 142.3 MB | **−25%** |
+| deb / rpm | **111 MB** | 148.3 MB | **−25%** |
+
+Labeling: baseline bundles ~100 locales, WolfLite ships en-US only (+ separate
+langpack path) — that packaging choice is itself a WolfLite feature, but any
+public comparison must carry this label. Windows build dispatched next
+(baseline: 168.2 MB setup.exe).
 
 ### Phase 0 — Foundation (COMPLETE except the build itself)
 - [x] Scaffold, plan, six research reports; integration design doc
