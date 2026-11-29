@@ -2,59 +2,111 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="stylesheet" href="/ui.css">
 <style>
-  :root { --bg:#11151c; --edge:#232b37; --ink:#dfe5ee; --dim:#8b96a5; --accent:#6ea8fe; }
-  * { box-sizing:border-box; margin:0; }
-  body { background:var(--bg); display:flex; align-items:center; gap:6px;
-         padding:6px 8px; height:100vh; overflow:hidden;
-         font:13px "Segoe UI", system-ui, sans-serif; color:var(--ink);
-         border-bottom:1px solid var(--edge); user-select:none; }
-  button { background:#1c2430; color:var(--ink); border:1px solid var(--edge);
-           border-radius:6px; width:30px; height:28px; cursor:pointer; font-size:13px; flex:0 0 auto; }
-  button:hover { background:#26313f; }
-  .brand { color:var(--accent); font-weight:700; font-size:13px; padding:0 6px; flex:0 0 auto; }
-  #url { flex:1; height:28px; background:#0b0e13; color:var(--ink);
-         border:1px solid var(--edge); border-radius:6px; padding:0 10px;
-         font:12.5px ui-monospace, monospace; outline:none; }
-  #url:focus { border-color:var(--accent); }
-  .badge { color:var(--dim); font-size:11px; padding:0 4px; flex:0 0 auto; }
+  html, body { height: 100%; overflow: hidden; }
+  body { background: linear-gradient(180deg, #131a24, #10151d);
+         border-bottom: 1px solid var(--edge);
+         display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+         user-select: none; position: relative; }
+  .mark { width: 26px; height: 26px; flex: 0 0 auto; }
+  .navbtns { display: flex; gap: 4px; flex: 0 0 auto; }
+  .navbtns button {
+    width: 32px; height: 30px; border-radius: 8px; padding: 0;
+    background: transparent; border: 1px solid transparent; color: var(--dim);
+    font-size: 15px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  }
+  .navbtns button:hover { background: var(--panel2); color: var(--ink); }
+  .urlwrap { flex: 1; position: relative; display: flex; align-items: center; }
+  .urlwrap .sec {
+    position: absolute; left: 12px; width: 14px; height: 14px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 9px; font-weight: 800; z-index: 1;
+  }
+  .urlwrap .sec.secure { background: #16301f; color: var(--good); }
+  .urlwrap .sec.insecure { background: #3b2a12; color: var(--warn); }
+  .urlwrap .sec.internal { background: #1a2a44; color: var(--accent); }
+  #url { padding-left: 34px; height: 32px; border-radius: 999px; }
+  #url.pending { border-color: var(--accent); }
+  .right { flex: 0 0 auto; display: flex; gap: 8px; align-items: center; }
+  .right .tag { font-size: 11px; color: var(--dim); border: 1px solid var(--edge);
+                padding: 3px 10px; border-radius: 999px; background: var(--panel); }
+  #progress { position: absolute; bottom: 0; left: 0; height: 2px; width: 0%;
+              background: var(--accent); transition: width .3s; z-index: 2; }
 </style>
 </head>
 <body>
-  <span class="brand">🐺</span>
-  <button id="back" title="Back">←</button>
-  <button id="reload" title="Reload">⟳</button>
-  <button id="home" title="Start page">⌂</button>
-  <input id="url" spellcheck="false" placeholder="Search or enter address">
-  <span class="badge">WolfLite shell · engine-filtered</span>
+  <img class="mark" src="/wolf-mark.svg" alt="WolfLite">
+  <div class="navbtns">
+    <button id="back" title="Back">←</button>
+    <button id="reload" title="Reload">⟳</button>
+    <button id="home" title="Start page">⌂</button>
+  </div>
+  <div class="urlwrap">
+    <span id="sec" class="sec internal">W</span>
+    <input id="url" spellcheck="false" placeholder="Search WolfLite or enter address">
+  </div>
+  <div class="right">
+    <span class="tag" id="shield">🛡 engine-filtered</span>
+  </div>
+  <div id="progress"></div>
 <script>
 const api = (p) => fetch('http://127.0.0.1:' + window.WL_PORT + p).then(r => r.json());
+const $ = (id) => document.getElementById(id);
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(s) && !s.includes(' '));
+
+function setSecurity(url) {
+  const el = $('sec');
+  if (!url || url.includes('127.0.0.1') || url.startsWith('http://127.0.0.1')) {
+    el.className = 'sec internal'; el.textContent = 'W';
+  } else if (url.startsWith('https://')) {
+    el.className = 'sec secure'; el.textContent = '🔒';
+  } else { el.className = 'sec insecure'; el.textContent = '!'; }
+}
 
 async function goto(input) {
   const s = input.trim();
   if (!s) return;
+  $('url').classList.add('pending');
+  let url;
   if (looksLikeUrl(s)) {
-    const url = s.startsWith('http') ? s : 'https://' + s;
-    await api('/api/goto?url=' + encodeURIComponent(url));
+    url = s.startsWith('http') ? s : 'https://' + s;
   } else {
-    await api('/api/goto?url=' + encodeURIComponent('http://127.0.0.1:' + window.WL_PORT + '/start?q=' + encodeURIComponent(s)));
+    url = 'http://127.0.0.1:' + window.WL_PORT + '/start?q=' + encodeURIComponent(s);
   }
+  await api('/api/goto?url=' + encodeURIComponent(url));
   $('url').blur();
+  // progress shimmer until the content view reports the new URL
+  const bar = $('progress');
+  bar.style.width = '30%';
+  let w = 30;
+  const iv = setInterval(() => { w = Math.min(w + 4, 90); bar.style.width = w + '%'; }, 150);
+  const t0 = Date.now();
+  const check = setInterval(async () => {
+    const d = await api('/api/current-url');
+    if (d.url === url || Date.now() - t0 > 12000) {
+      clearInterval(iv); clearInterval(check);
+      bar.style.width = '100%';
+      setTimeout(() => { bar.style.width = '0%'; $('url').classList.remove('pending'); }, 350);
+    }
+  }, 250);
 }
-const $ = (id) => document.getElementById(id);
 
 $('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') goto($('url').value); });
+$('url').addEventListener('focus', () => $('url').select());
 $('back').onclick = () => api('/api/goto?action=back');
 $('reload').onclick = () => api('/api/goto?action=reload');
-$('home').onclick = () => api('/api/goto?url=http://127.0.0.1:' + window.WL_PORT + '/start');
+$('home').onclick = () => goto('127.0.0.1:' + window.WL_PORT + '/start');
 
-// keep address bar in sync with the content webview
 setInterval(async () => {
   const d = await api('/api/current-url');
-  if (d.url && document.activeElement !== $('url')) $('url').value = d.url;
+  if (d.url && document.activeElement !== $('url')) {
+    $('url').value = d.url;
+    setSecurity(d.url);
+  }
 }, 500);
 $('url').value = 'http://127.0.0.1:' + window.WL_PORT + '/start';
+setSecurity($('url').value);
 </script>
 </body>
 </html>

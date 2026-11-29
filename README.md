@@ -1,87 +1,129 @@
-# WolfLite
+<p align="center">
+  <img src="docs/brand/wolf-mark.svg" width="88" alt="WolfLite">
+</p>
 
-**LibreWolf, minus the weight.** A tinier, lighter, faster build of the
-privacy-hardened Firefox fork — with uBlock-Origin-class blocking and
-SponsorBlock **built directly into the browser** (no WebExtensions) — without
-compromising privacy, quality, or performance.
+<h1 align="center">WolfLite</h1>
 
-## Status
+<p align="center">
+  <b>LibreWolf, minus the weight.</b><br>
+  Tinier · lighter · faster — with uBlock-Origin-class blocking and
+  SponsorBlock <b>built into the browser</b>, not bolted on as extensions.
+</p>
 
-Phase 0 nearly complete — see [docs/PLAN.md](docs/PLAN.md).
+<p align="center">
+  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/rust.yml"><img alt="rust CI" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/rust.yml?branch=main&label=rust%20CI"></a>
+  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/build-images.yml"><img alt="images" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/build-images.yml?label=bsys6%20images"></a>
+  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/browser-build.yml"><img alt="browser build" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/browser-build.yml?label=browser%20build"></a>
+  <img alt="license" src="https://img.shields.io/badge/license-MPL--2.0-blue">
+  <img alt="engine" src="https://img.shields.io/badge/engine-Firefox%20161%20%2B%20etp__engine-6ea8fe">
+</p>
 
-- Rust workspace: **34 tests green** across 3 crates
-- Native blocking engine benchmarked: **p95 500 ns** per URL match (~2.8M req/s)
-- SponsorBlock client **live-validated** against the real k-anonymity API
-- Integration path verified: Firefox ≥158 ships `etp_engine` (in-tree fork of
-  adblock-rust) with channel-cancel wiring, pref-gated off — we enable it
-  (see [docs/design/native-blocking-integration.md](docs/design/native-blocking-integration.md))
+---
+
+**WolfLite is not affiliated with Mozilla or the LibreWolf project.**
+Uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0.
+
+## Why
+
+LibreWolf strips the nasty stuff (telemetry, Pocket, adware) but still ships a
+168 MB installer, ~100 bundled locales, and its privacy story rides on
+WebExtensions. WolfLite's thesis:
+
+1. **Firefox already ships an adblock engine in-tree** — `etp_engine`, an
+   adblock-rust fork landed in Firefox 158 (Bug 2013888), wired to cancel
+   network requests, pref-gated off. We turn it on, point it at EasyList /
+   EasyPrivacy / uBO lists, relax first-party, add cosmetic-filter FFI —
+   **uBO-class blocking with zero extensions**.
+2. **SponsorBlock belongs in the browser** — a read-only, k-anonymity-first
+   Rust client (never transmits the video ID), with skip decisions served to
+   a privileged page observer.
+3. **Lean is a feature** — single-locale packaging (−1.5–2 GB packaged locale
+   data pre-compression), verified trim mozconfig (LTO, agent removals,
+   strip; PGO once runner sizing is proven), honest benchmark gates.
+
+## Numbers (measured, release builds)
+
+| Metric | Result |
+|---|---|
+| URL filter match p95 — real EasyList + EasyPrivacy (137,607 lines) | **4.1 µs** (target < 50 µs) |
+| Engine build from production lists | **103 ms** |
+| Cosmetic selectors on a typical page | 431 |
+| 50-tab session restore (file pipeline) | **74–122 µs** / 1.4 KiB |
+| Unified search p95 @ 10k docs (budget 50 ms) | well under budget |
+| Windows installer baseline (LibreWolf 161.0-1) | 168.2 MB → trim targets below |
+
+Targets: **−15 % installer size**, **−15 % cold start**, **−30 % 50-tab
+restore**, tracked in [docs/PLAN.md](docs/PLAN.md).
+
+## The pieces
+
+```
+firefox/mozconfig.lite        verified trim layer (appended to LibreWolf's mozconfig)
+patches/wl-native-blocking/   apply-checked etp_engine patches + settings + cosmetic FFI design
+rust/
+  wl-adblock      blocking engine (adblock crate) — network + cosmetic, serialization
+  wl-sponsorblock k-anonymity client, TTL cache, offline CSVs, skip logic
+  wl-session      compressed crash-safe session store + Firefox session import
+  wl-search       unified local search (history/bookmarks/tabs/downloads + !bangs)
+  wl-demo         component server (lib) + interactive demo
+  wolf-shell      windowed browser shell driving the real components
+scripts/                      baseline + measurement helpers
+docs/                         plan · research · design · brand
+```
 
 ## Launch it
 
-**Windowed browser shell** (the thing you can actually launch):
+**Windowed browser shell** (chrome bar + content, engine-filtered):
 
 ```
-cargo run -p wolf-shell --release      # native window: chrome bar + content view
+cargo run -p wolf-shell --release
 ```
 
-What's real in it: unified local search start page fed by your browsing
-history · engine-computed cosmetic hiding · fetch/XHR/element-src filtering
-from the actual filter rules · SponsorBlock skipping on YouTube. Honest
-scope: the embedded engine is the OS WebView2 as the *demo vehicle* — the
-WolfLite product engine is Firefox/Gecko, built in CI (Phase 0 → 1).
+- Search-first start page fed by your browsing history
+- Engine-computed cosmetic hiding + fetch/XHR/element-src filtering
+- SponsorBlock auto-skip on YouTube (opt-in, k-anonymity, read-only)
+- History / Settings / About pages (per-site exceptions, category toggles)
 
-**Component demo page** (the engines up close, in any browser):
+**Component demo** (the engines up close): `cargo run -p wl-demo --release` →
+http://127.0.0.1:8080
 
-```
-cargo run -p wl-demo --release        # http://127.0.0.1:8080
-```
+| Start page | Shell window |
+|---|---|
+| <img src="docs/img/start.png" width="420"> | <img src="docs/img/demo.png" width="420"> |
 
-## Interactive demo
+Honest scope: the shell embeds the **OS WebView2** as its demo vehicle; the
+WolfLite *product* engine is Firefox/Gecko, built in CI (below).
 
-The four component families run live in a tiny local web app (std-only HTTP
-server, single Rust binary):
+## Browser builds (CI)
 
-```
-cargo run -p wl-demo --release     # then open http://127.0.0.1:8080
-```
+The full pipeline runs on GitHub Actions, no local build needed:
 
-![demo](docs/img/demo.png)
+1. `build-images.yml` — bakes bsys6 toolchain images into GHCR (linux ✓, windows ✓)
+2. `browser-build.yml` — builds WolfLite from our source tarball via bsys6:
+   single-locale (en-US), trim mozconfig, native-blocking patches; publishes
+   artifacts + per-platform size report
+3. Source tarball: `Fleabag515/wolflite-source` releases
+   (`librewolf-<version>.source.tar.gz` — Firefox source + LibreWolf patches +
+   WolfLite layers, the bsys6 `SOURCE_URL` contract)
 
-Panels: blocking verdicts + cosmetic selectors (engine on a dedicated thread,
-message-passed — the ownership model the in-tree XPCOM service will use) ·
-SponsorBlock live k-anonymity lookup + simulated playback with server-side
-skip decisions · unified local search with !bangs · session save/restore
-benchmark (honest medians: warmup + split loops, ~100 µs @ 50 tabs).
-
-## Layout
+## Development
 
 ```
-docs/PLAN.md            Phases 0–6, metrics, risks
-docs/design/            Native-blocking integration spec (etp_engine TODO)
-docs/research/          Search product · LibreWolf internals · build slimming +
-                        Rust · native blocking · SponsorBlock · bsys6 CI
-firefox/mozconfig.lite  Verified trim layer over LibreWolf's mozconfig
-rust/
-  wl-adblock/           Engine wrapper (adblock crate), settings, list policy
-  wl-sponsorblock/      K-anonymity client, TTL cache, offline CSV, skip logic
-  wl-session/           Fast, crash-safe session persistence
-.github/workflows/      rust.yml (ready) · browser-build.yml (needs GHCR images)
-scripts/                Baseline measurement helpers
-upstream/               LibreWolf source + bsys6 clones (gitignored)
+cargo test --workspace          # 48 tests
+cargo run --release -p wl-adblock --example list_bench -- easylist.txt easyprivacy.txt
+cargo run --release -p wl-adblock --example bench
+cargo run -p wl-session --example session_bench
 ```
+
+License: **MPL-2.0** (see LICENSE, NOTICE). No GPLv3 uBO code is vendored;
+engine lineage is the MPL `adblock` crate; filter lists are runtime data.
 
 ## Principles
 
 1. **Measure everything.** No change lands without a benchmark delta.
 2. **Trim safe.** Never remove accessibility, WebRTC, DRM, StartupCache,
-   or security updates.
-3. **Rust where Rust wins.** Integrated the way upstream ships Rust.
-4. **Stay mergeable.** Minimal patches; rebase within 7 days of upstream.
-5. **Licensing hygiene.** No GPLv3 uBO code in the MPL tree; SponsorBlock
-   data used read-only with attribution (CC BY-NC-SA 4.0).
-
-## Toolchain
-
-git ✓ · Python ✓ · Rust 1.100 (cargo at `~/.cargo/bin`) · MSVC Build Tools ✓.
-Full browser builds run in CI (Linux runners cross-compile Windows too) —
-see `.github/workflows/browser-build.yml` prerequisites.
+   security updates.
+3. **Rust where Rust wins** — integrated the way upstream ships Rust
+   (UniFFI/XPCOM, kvstore pattern).
+4. **Stay mergeable.** Minimal patches on LibreWolf; rebase within 7 days.
+5. **Licensing hygiene.** MPL tree, no GPL contamination, attribution kept.

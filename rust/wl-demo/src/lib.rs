@@ -12,7 +12,7 @@
 //!
 //! `spawn(port)` starts everything on background threads and returns a handle.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,9 @@ pub mod pages {
     pub const DEMO: &str = include_str!("../assets/index.html");
     pub const CHROME: &str = include_str!("../assets/chrome.html");
     pub const START: &str = include_str!("../assets/start.html");
+    pub const HISTORY: &str = include_str!("../assets/history.html");
+    pub const SETTINGS: &str = include_str!("../assets/settings.html");
+    pub const ABOUT: &str = include_str!("../assets/about.html");
 }
 
 const DEMO_RULES: &str = "\
@@ -52,6 +55,86 @@ example.org##.banner-ad
 ##.tracking-pixel
 example.com#@#.promo-box
 ";
+
+// ---------------------------------------------------------------------------
+// Settings (persisted) + browsing history
+// ---------------------------------------------------------------------------
+
+/// User settings, persisted to disk. The UI edits this; the defense layer
+/// and SponsorBlock config read it live.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Settings {
+    /// Sites where blocking is disabled (hostname or suffix).
+    #[serde(default)]
+    pub exceptions: Vec<String>,
+    /// SponsorBlock categories that auto-skip (wire names).
+    #[serde(default = "default_sb_categories")]
+    pub sb_skip_categories: Vec<String>,
+}
+
+fn default_sb_categories() -> Vec<String> {
+    wl_sponsorblock::SkipConfig::default()
+        .enabled
+        .iter()
+        .map(|c| c.as_str().to_string())
+        .collect()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            exceptions: Vec::new(),
+            sb_skip_categories: default_sb_categories(),
+        }
+    }
+}
+
+impl Settings {
+    fn path() -> std::path::PathBuf {
+        std::env::temp_dir().join("wl-demo").join("settings.json")
+    }
+
+    pub fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(self)?)
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HistoryEntry {
+    pub title: String,
+    pub url: String,
+    pub ts: u64,
+}
+
+/// Demo rule-set counts for the stats page (honest: this is the shell's
+/// demo rule set, not EasyList — see /api/stats consumers).
+fn rule_counts(rules: &str) -> (usize, usize) {
+    let mut network = 0;
+    let mut cosmetic = 0;
+    for line in rules.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('!') || l.starts_with("@@") && l.contains("##") {
+            continue;
+        }
+        if l.contains("##") || l.contains("#@#") {
+            cosmetic += 1;
+        } else if !l.starts_with("@@") {
+            network += 1;
+        }
+    }
+    (network, cosmetic)
+}
 
 // ---------------------------------------------------------------------------
 // Blocking engine thread (adblock::Engine is !Send — it lives here alone)
@@ -95,7 +178,8 @@ fn spawn_engine() -> Sender<EngineQuery> {
 pub struct SbState {
     pub client: SbClient,
     pub cache: Mutex<SegmentCache>,
-    pub config: SkipConfig,
+    /// Live skip configuration; edited by the settings UI.
+    pub config: Mutex<SkipConfig>,
 }
 
 impl SbState {
@@ -103,7 +187,7 @@ impl SbState {
         SbState {
             client: SbClient::new(),
             cache: Mutex::new(SegmentCache::load(&cache_path()).unwrap_or_default()),
-            config: SkipConfig::default(),
+            config: Mutex::new(SkipConfig::default()),
         }
     }
 
@@ -190,22 +274,35 @@ pub struct Components {
     pub sb: Arc<SbState>,
     pub index: Mutex<SearchIndex>,
     pub next_doc_id: Mutex<u64>,
-    pub recents: Mutex<Vec<(String, String)>>, // title, url
+    pub history: Mutex<Vec<HistoryEntry>>,
     pub nav: Mutex<Nav>,
-    pub current: Mutex<(u64, String)>, // version, url
+    pub current: Mutex<(u64, String)>,
+    pub settings: Mutex<Settings>,
     pub defense_patterns: Vec<DefensePattern>,
 }
 
 impl Components {
     pub fn new() -> Arc<Self> {
+        let settings = Settings::load();
+        let sb = Arc::new(SbState::new());
+        // Apply persisted SB categories to the live config.
+        {
+            let enabled: std::collections::HashSet<wl_sponsorblock::Category> = settings
+                .sb_skip_categories
+                .iter()
+                .map(|s| wl_sponsorblock::Category::parse(s))
+                .collect();
+            *sb.config.lock().unwrap() = SkipConfig { enabled };
+        }
         Arc::new(Components {
             engine_tx: spawn_engine(),
-            sb: Arc::new(SbState::new()),
+            sb,
             index: Mutex::new(seeded_index()),
             next_doc_id: Mutex::new(10_000),
-            recents: Mutex::new(Vec::new()),
+            history: Mutex::new(Vec::new()),
             nav: Mutex::new(Nav::default()),
             current: Mutex::new((0, String::new())),
+            settings: Mutex::new(settings),
             defense_patterns: rule_patterns(DEMO_RULES),
         })
     }
@@ -227,9 +324,23 @@ impl Components {
             keywords: vec![],
             timestamp: now,
         });
-        let mut recents = self.recents.lock().unwrap();
-        recents.insert(0, (url.to_string(), url.to_string()));
-        recents.truncate(12);
+        let mut history = self.history.lock().unwrap();
+        history.insert(0, HistoryEntry { title: url.to_string(), url: url.to_string(), ts: now });
+        history.truncate(500);
+    }
+
+    /// Is blocking disabled for this site (settings exceptions, suffix match)?
+    fn blocking_disabled_for(&self, url: &str) -> bool {
+        let host = url
+            .split_once("://")
+            .map(|(_, rest)| rest.split('/').next().unwrap_or(rest))
+            .unwrap_or(url)
+            .trim_start_matches("www.");
+        let settings = self.settings.lock().unwrap();
+        settings.exceptions.iter().any(|e| {
+            let e = e.trim().trim_start_matches("www.");
+            !e.is_empty() && (host == e || host.ends_with(&format!(".{e}")))
+        })
     }
 }
 
@@ -343,9 +454,26 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     if reader.read_line(&mut request_line).is_err() {
         return;
     }
+    // Capture Content-Length (POST bodies) and drain the rest of the headers.
+    let mut content_length = 0usize;
     let mut line = String::new();
     while reader.read_line(&mut line).is_ok() && line != "\r\n" && !line.is_empty() {
+        if let Some(v) = line
+            .to_ascii_lowercase()
+            .strip_prefix("content-length:")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            content_length = v;
+        }
         line.clear();
+    }
+    let mut body = String::new();
+    if content_length > 0 {
+        reader
+            .by_ref()
+            .take(content_length as u64)
+            .read_to_string(&mut body)
+            .ok();
     }
 
     let mut parts = request_line.split_whitespace();
@@ -358,11 +486,20 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         "/" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::DEMO),
         "/chrome" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::CHROME),
         "/start" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::START),
+        "/history" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::HISTORY),
+        "/settings" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::SETTINGS),
+        "/about" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::ABOUT),
         "/wolf-mark.svg" => respond(
             &mut stream,
             "200 OK",
             "image/svg+xml",
             include_str!("../../../docs/brand/wolf-mark.svg"),
+        ),
+        "/ui.css" => respond(
+            &mut stream,
+            "200 OK",
+            "text/css; charset=utf-8",
+            include_str!("../assets/ui.css"),
         ),
 
         "/api/block" => {
@@ -386,6 +523,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
 
         "/api/page-defense" => {
             let page = query_get(&params, "url").unwrap_or("").to_string();
+            if comps.blocking_disabled_for(&page) {
+                return json_ok(
+                    &mut stream,
+                    serde_json::json!({ "patterns": [], "selectors": [], "disabled": true }),
+                );
+            }
             let (tx2, rx2) = mpsc::channel();
             let _ = comps.engine_tx.send(EngineQuery::Hide { page: page.clone(), reply: tx2 });
             let selectors = rx2
@@ -393,7 +536,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 .unwrap_or_default();
             json_ok(
                 &mut stream,
-                serde_json::json!({ "patterns": comps.defense_patterns, "selectors": selectors }),
+                serde_json::json!({ "patterns": comps.defense_patterns, "selectors": selectors, "disabled": false }),
             );
         }
 
@@ -475,7 +618,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                                 "action": s.action.as_str(),
                                 "start": s.start,
                                 "end": s.end,
-                                "skippable": comps.sb.config.enabled.contains(&s.category) && s.action == wl_sponsorblock::ActionType::Skip,
+                                "skippable": comps.sb.config.lock().unwrap().enabled.contains(&s.category) && s.action == wl_sponsorblock::ActionType::Skip,
                             })).collect::<Vec<_>>(),
                         }),
                     );
@@ -491,11 +634,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             match segments {
                 None => json_ok(&mut stream, serde_json::json!({ "action": "none", "reason": "not cached" })),
                 Some(v) => {
-                    let skip = active_skip_segment(&v.segments, t, &comps.sb.config);
-                    let mute = active_mute_segment(&v.segments, t, &comps.sb.config);
-                    let upcoming = wl_sponsorblock::next_upcoming_skip_start(&v.segments, t, &comps.sb.config);
+                    let cfg = comps.sb.config.lock().unwrap().clone();
+                    let skip = active_skip_segment(&v.segments, t, &cfg);
+                    let mute = active_mute_segment(&v.segments, t, &cfg);
+                    let upcoming = wl_sponsorblock::next_upcoming_skip_start(&v.segments, t, &cfg);
                     let action = if let Some(s) = skip {
-                        serde_json::json!({ "action": "skip", "jump_to": next_skip_target(&v.segments, t, &comps.sb.config), "category": s.category.as_str() })
+                        serde_json::json!({ "action": "skip", "jump_to": next_skip_target(&v.segments, t, &cfg), "category": s.category.as_str() })
                     } else if mute.is_some() {
                         serde_json::json!({ "action": "mute" })
                     } else {
@@ -525,12 +669,71 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             );
         }
 
-        "/api/recents" => {
-            let recents = comps.recents.lock().unwrap();
+        "/api/settings" => {
+            // GET → current settings; POST → merge JSON body, persist, apply live.
+            if body.trim().is_empty() {
+                let s = comps.settings.lock().unwrap().clone();
+                return json_ok(&mut stream, serde_json::to_value(&s).unwrap());
+            }
+            let incoming: Settings = match serde_json::from_str(&body) {
+                Ok(s) => s,
+                Err(e) => return json_err(&mut stream, &format!("bad settings json: {e}")),
+            };
+            // Apply SB categories live.
+            let enabled: std::collections::HashSet<wl_sponsorblock::Category> = incoming
+                .sb_skip_categories
+                .iter()
+                .map(|s| wl_sponsorblock::Category::parse(s))
+                .collect();
+            *comps.sb.config.lock().unwrap() = SkipConfig { enabled };
+            let persisted = incoming.clone();
+            *comps.settings.lock().unwrap() = incoming;
+            let _ = persisted.save();
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/history" => {
+            let limit: usize = query_get(&params, "limit").and_then(|v| v.parse().ok()).unwrap_or(100);
+            let history = comps.history.lock().unwrap();
+            let items: Vec<_> = history.iter().take(limit.min(500)).cloned().collect();
+            json_ok(&mut stream, serde_json::json!({ "items": items, "total": history.len() }));
+        }
+
+        "/api/history/clear" => {
+            let mut history = comps.history.lock().unwrap();
+            history.clear();
+            // The search index keeps seeded docs; live history docs start at
+            // 10000 — rebuild without them (cheapest honest reset).
+            *comps.index.lock().unwrap() = seeded_index();
+            *comps.next_doc_id.lock().unwrap() = 10_000;
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/stats" => {
+            let (network, cosmetic) = rule_counts(DEMO_RULES);
+            let sb_cache = comps.sb.cache.lock().unwrap().len();
+            let history = comps.history.lock().unwrap().len();
+            let exceptions = comps.settings.lock().unwrap().exceptions.len();
             json_ok(
                 &mut stream,
-                serde_json::json!({ "recents": recents.iter().take(8).map(|(t, u)| serde_json::json!({ "title": t, "url": u })).collect::<Vec<_>>() }),
+                serde_json::json!({
+                    "network_rules": network,
+                    "cosmetic_rules": cosmetic,
+                    "sb_cache_prefixes": sb_cache,
+                    "history_entries": history,
+                    "exceptions": exceptions,
+                }),
             );
+        }
+
+        "/api/recents" => {
+            let history = comps.history.lock().unwrap();
+            let items: Vec<_> = history
+                .iter()
+                .take(8)
+                .map(|h| serde_json::json!({ "title": h.title, "url": h.url }))
+                .collect();
+            json_ok(&mut stream, serde_json::json!({ "recents": items }));
         }
 
         "/api/session/bench" => {

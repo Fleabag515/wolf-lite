@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WolfLite — settings</title>
+<link rel="stylesheet" href="/ui.css">
+<style>
+  body { max-width: 760px; margin: 0 auto; padding: 26px 18px 40px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+  header img { width: 30px; height: 30px; }
+  h1 { font-size: 20px; margin: 0; flex: 1; }
+  h2 { font-size: 14px; color: var(--accent); margin: 26px 0 8px; }
+  .row { display: flex; align-items: center; gap: 14px; padding: 10px 4px;
+         border-bottom: 1px solid var(--edge); }
+  .row .label { flex: 1; }
+  .row .label b { font-weight: 600; }
+  .row .label .desc { color: var(--dim); font-size: 12px; }
+  #save-status { color: var(--good); font-size: 12.5px; margin-left: 10px; opacity: 0; transition: .3s; }
+  .exceptions li { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
+  .exceptions input { flex: 1; }
+  .exceptions button { padding: 4px 12px; }
+  .note { color: var(--dim); font-size: 12px; margin-top: 6px; }
+</style>
+</head>
+<body>
+  <header>
+    <img src="/wolf-mark.svg" alt="">
+    <h1>Settings</h1>
+    <a class="btn secondary" href="/start">⌂ start</a>
+  </header>
+
+  <h2>Content blocking</h2>
+  <div class="card">
+    <div class="note" style="margin-top:0">The shell filters at the app layer (engine selectors + request filtering). The Firefox product enforces the same lists at the network layer via etp_engine. Per-site exceptions take effect on the next page load.</div>
+    <div style="margin-top:12px">
+      <b style="font-size:13px">Sites where blocking is disabled</b>
+      <ul class="exceptions" id="exceptions" style="list-style:none; padding:0; margin:8px 0 0"></ul>
+      <div style="display:flex; gap:8px; margin-top:8px">
+        <input type="text" id="new-exc" placeholder="example.com">
+        <button id="add-exc">Add</button>
+      </div>
+    </div>
+  </div>
+
+  <h2>SponsorBlock</h2>
+  <div class="card">
+    <div class="note" style="margin-top:0">
+      Categories auto-skipped on YouTube. Read-only client: queries use a 4-char hash prefix (k-anonymity), no userID, no telemetry.<br>
+      <b>Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/</b>
+    </div>
+    <div id="cats" style="margin-top:10px"></div>
+  </div>
+
+  <div style="margin-top:18px">
+    <button id="save">Save settings</button>
+    <span id="save-status">saved ✓</span>
+  </div>
+
+<script>
+const api = (p, opts) => fetch('http://127.0.0.1:' + window.WL_PORT + p, opts).then(r => r.json());
+const $ = (id) => document.getElementById(id);
+
+const CATEGORY_INFO = [
+  ['sponsor', 'Sponsor', 'Paid promotions and sponsor reads'],
+  ['selfpromo', 'Self-promotion', 'Unpaid self-promotion and merch'],
+  ['interaction', 'Interaction', 'Like/subscribe reminders'],
+  ['intro', 'Intro', 'Intros and title cards'],
+  ['outro', 'Outro', 'Endcards and credits'],
+  ['preview', 'Preview / recap', 'Recaps and upcoming previews'],
+  ['music_offtopic', 'Non-music sections', 'Non-music parts in music videos'],
+];
+let settings = null;
+
+function render() {
+  const ul = $('exceptions');
+  ul.innerHTML = '';
+  settings.exceptions.forEach((ex, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<input type="text" value="${esc(ex)}" data-i="${i}"> <button class="secondary" data-del="${i}">✕</button>`;
+    ul.appendChild(li);
+  });
+  ul.querySelectorAll('input').forEach(inp => inp.oninput = (e) => { settings.exceptions[+e.target.dataset.i] = e.target.value; });
+  ul.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { settings.exceptions.splice(+b.dataset.del, 1); render(); });
+
+  const cats = $('cats');
+  cats.innerHTML = '';
+  CATEGORY_INFO.forEach(([wire, name, desc]) => {
+    const on = settings.sb_skip_categories.includes(wire);
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = `<div class="label"><b>${name}</b><div class="desc">${desc}</div></div>
+      <label class="switch"><input type="checkbox" data-cat="${wire}" ${on ? 'checked' : ''}><span class="slider"></span></label>`;
+    cats.appendChild(row);
+  });
+  cats.querySelectorAll('input[data-cat]').forEach(cb => cb.onchange = () => {
+    const wire = cb.dataset.cat;
+    if (cb.checked && !settings.sb_skip_categories.includes(wire)) settings.sb_skip_categories.push(wire);
+    if (!cb.checked) settings.sb_skip_categories = settings.sb_skip_categories.filter(c => c !== wire);
+  });
+}
+
+$('add-exc').onclick = () => {
+  const v = $('new-exc').value.trim().replace(/^https?:\/\//, '').split('/')[0];
+  if (v && !settings.exceptions.includes(v)) { settings.exceptions.push(v); $('new-exc').value = ''; render(); }
+};
+$('save').onclick = async () => {
+  settings.exceptions = settings.exceptions.map(e => e.trim()).filter(Boolean);
+  await api('/api/settings', { method: 'POST', body: JSON.stringify(settings), headers: { 'Content-Type': 'application/json' } });
+  const st = $('save-status');
+  st.style.opacity = 1;
+  setTimeout(() => st.style.opacity = 0, 1500);
+};
+
+(async () => {
+  settings = await api('/api/settings');
+  render();
+})();
+</script>
+</body>
+</html>
