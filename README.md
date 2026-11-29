@@ -43,6 +43,18 @@ WebExtensions. WolfLite's thesis:
 
 ## Numbers (measured, release builds)
 
+**First full WolfLite browser build (CI, Linux x86_64) vs LibreWolf 161.0-1:**
+
+| Artifact | WolfLite | LibreWolf | Δ |
+|---|---|---|---|
+| tar.xz | **84 MB** | 102.4 MB | **−18%** |
+| AppImage | **107 MB** | 142.3 MB | **−25%** |
+| deb / rpm | **111 MB** | 148.3 MB | **−25%** |
+
+*Labeling: LibreWolf bundles ~100 locales; WolfLite ships en-US (+ separate
+langpack path) — that packaging choice is itself a WolfLite feature, and any
+public comparison carries this label.*
+
 | Metric | Result |
 |---|---|
 | URL filter match p95 — real EasyList + EasyPrivacy (137,607 lines) | **4.1 µs** (target < 50 µs) |
@@ -50,10 +62,9 @@ WebExtensions. WolfLite's thesis:
 | Cosmetic selectors on a typical page | 431 |
 | 50-tab session restore (file pipeline) | **74–122 µs** / 1.4 KiB |
 | Unified search p95 @ 10k docs (budget 50 ms) | well under budget |
-| Windows installer baseline (LibreWolf 161.0-1) | 168.2 MB → trim targets below |
 
-Targets: **−15 % installer size**, **−15 % cold start**, **−30 % 50-tab
-restore**, tracked in [docs/PLAN.md](docs/PLAN.md).
+Targets: **−15 % installer size** (beaten on Linux), **−15 % cold start**,
+**−30 % 50-tab restore**, tracked in [docs/PLAN.md](docs/PLAN.md).
 
 ## The pieces
 
