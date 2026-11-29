@@ -99,6 +99,9 @@ jobs:
               print("wolf already in pref_groups")
           EOF
 
+      - name: Apply 161 bring-up fixes (trunk-drafted blocking patch vs Fx161 deltas)
+        run: patch -p1 -d "$WORKDIR/librewolf-${VERSION}" < patches/wl-native-blocking/161-fixes.patch
+
       - name: Build
         working-directory: bsys6
         run: |
