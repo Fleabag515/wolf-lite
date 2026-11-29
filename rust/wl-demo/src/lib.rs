@@ -358,6 +358,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         "/" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::DEMO),
         "/chrome" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::CHROME),
         "/start" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", pages::START),
+        "/wolf-mark.svg" => respond(
+            &mut stream,
+            "200 OK",
+            "image/svg+xml",
+            include_str!("../../../docs/brand/wolf-mark.svg"),
+        ),
 
         "/api/block" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();

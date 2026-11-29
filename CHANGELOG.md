@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to WolfLite. Format loosely follows Keep a Changelog;
+versions are phase-based until the first release train starts.
+
+## [0.1.0] — 2026-11-29 (Phase 0: foundation + bring-up)
+
+### Added
+- Project scaffold: plan (docs/PLAN.md), research notes, integration design docs.
+- `wl-session` — compressed session store (WLSE0001 magic + LZ4 + versioned
+  JSON), atomic writes, real Firefox `sessionstore.jsonlz4` import; file
+  pipeline 74–122 µs / 1.4 KiB @ 50 tabs (Firefox pipeline: 27 µs / 1.1 KiB).
+- `wl-adblock` — engine wrapper on the `adblock` crate (MPL-2.0): network
+  blocking, exceptions, `$important`, cosmetic filtering, binary serialize
+  roundtrip; bench p50 300 ns / p95 500 ns (~2.8M req/s, 1800 rules).
+- `wl-sponsorblock` — k-anonymity hash-prefix client (live-validated),
+  24 h TTL cache, offline sb-mirror CSV ingestion, skip/mute logic.
+- `wl-search` — unified local search index (history/bookmarks/tabs/
+  downloads) with !bangs; p95 budget locked (< 50 ms @ 10k docs).
+- `wl-demo` — component server (lib) + interactive demo page.
+- `wolf-shell` — windowed browser shell: chrome bar + content view,
+  search-first start page with live history, in-page defense (engine
+  selectors + fetch/XHR/element filtering), SponsorBlock skipping on YouTube.
+- Native-blocking patch layer for Firefox's etp_engine
+  (`patches/wl-native-blocking/`): HTTP-list features, first-party pref,
+  settings layer, cosmetic-FFI design — apply-checked against trunk.
+- CI: `rust.yml` (workspace tests + bench), `build-images.yml` (GHCR bsys6
+  images), `browser-build.yml` (full browser build via bsys6).
+- Branding: name, mark, license (MPL-2.0), NOTICE with attribution.
+
+### Infrastructure
+- GitHub: Fleabag515/wolf-lite, Fleabag515/wolflite-source (pushed).
+- Source tarball pipeline replicated from upstream Makefile/patch.sh
+  (Firefox 161.0 + LibreWolf patches + WolfLite layers → source tarball).
+
+### Known gaps
+- Cosmetic filtering in the shell is app-layer only (network-layer blocking
+  is etp_engine's job in the Firefox product).
+- Scriptlet resources GPLv3-encumbered (uAssets) — not shipped (same wall
+  as upstream Bug 2069902).
+- Branding pass pending (LibreWolf artwork unlicensed for reuse).
+- SponsorBlock ships opt-in; submission/vote endpoints deliberately absent.

@@ -168,7 +168,7 @@ L4 UX                search-first new tab; blocking & SB settings UI
 | Cold start → first paint | TBD (CI baseline) | — | −5% / −15% |
 | Idle RSS / 10-tab RSS | TBD | — | −5% / −10% |
 | 50-tab session restore | TBD | — | −30% |
-| URL filter match p95 | plan: <50 µs | **0.5 µs** (bench) | hold in-tree |
+| URL filter match p95 | plan: <50 µs | **0.5 µs** (synthetic 1800 rules) / **4.1 µs** (real EasyList+EasyPrivacy, 137.6k lines; build 103 ms; 431 cosmetic selectors/page) | hold in-tree |
 | Session file pipeline (50 tabs) | Firefox: 27 µs / 1.1 KiB | **74–122 µs / 1.4 KiB** | in-browser restore: Phase 5 |
 | SB skip latency (cached) | plan: <100 ms | client ready | wire-up |
 | Unified search p95 | n/a | — | < 50 ms |

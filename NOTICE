@@ -1,0 +1,34 @@
+WolfLite
+Copyright 2026 the WolfLite project
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0 (see LICENSE). Not affiliated with Mozilla or the
+LibreWolf project.
+
+Third-party components and data
+--------------------------------
+
+- LibreWolf build tooling & patches (wolflite-source pipeline base)
+  Mozilla Public License 2.0 — codeberg.org/librewolf/source, /bsys6
+
+- Firefox / Gecko (upstream engine)
+  Mozilla Public License 2.0 — mozilla.org
+
+- `adblock` crate (Brave adblock-rust) — engine lineage used by
+  wl-adblock and by Firefox's in-tree etp_engine
+  Mozilla Public License 2.0 — github.com/brave/adblock-rust
+
+- SponsorBlock data (sponsor.ajay.app)
+  CC BY-NC-SA 4.0 — the API and database are used read-only;
+  required attribution: "Uses SponsorBlock data licensed under
+  CC BY-NC-SA 4.0 from https://sponsor.ajay.app/"
+
+- Filter lists (EasyList, EasyPrivacy, uBlock filters, etc.)
+  Runtime-downloaded data under their own licenses (mostly GPL-3.0 /
+  CC-BY-SA); never vendored into this codebase.
+
+- uBlock Origin — feature reference only. Its GPLv3 code is NOT used,
+  vendored, or copied (GPL is incompatible with the MPL tree).
+
+- Rust crates: see rust/Cargo.lock (serde, lz4_flex, sha2, ureq, csv,
+  tao, wry, adblock, ...).
