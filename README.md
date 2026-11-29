@@ -16,6 +16,26 @@ Phase 0 nearly complete — see [docs/PLAN.md](docs/PLAN.md).
   adblock-rust) with channel-cancel wiring, pref-gated off — we enable it
   (see [docs/design/native-blocking-integration.md](docs/design/native-blocking-integration.md))
 
+## Launch it
+
+**Windowed browser shell** (the thing you can actually launch):
+
+```
+cargo run -p wolf-shell --release      # native window: chrome bar + content view
+```
+
+What's real in it: unified local search start page fed by your browsing
+history · engine-computed cosmetic hiding · fetch/XHR/element-src filtering
+from the actual filter rules · SponsorBlock skipping on YouTube. Honest
+scope: the embedded engine is the OS WebView2 as the *demo vehicle* — the
+WolfLite product engine is Firefox/Gecko, built in CI (Phase 0 → 1).
+
+**Component demo page** (the engines up close, in any browser):
+
+```
+cargo run -p wl-demo --release        # http://127.0.0.1:8080
+```
+
 ## Interactive demo
 
 The four component families run live in a tiny local web app (std-only HTTP

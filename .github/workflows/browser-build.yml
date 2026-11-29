@@ -23,13 +23,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     # TODO: replace org + verify image builds from bsys6 assets/Dockerfile.$TARGET
-    container: ghcr.io/YOURORG/bsys6:${{ inputs.target }}
+    container: ghcr.io/fleabag515/bsys6:${{ inputs.target }}
     env:
       TARGET: ${{ inputs.target }}
       ARCH: x86_64
       VERSION: ${{ inputs.version }}
       # Our fork of librewolf/source (patches + settings + our mozconfig layer)
-      SOURCE_URL: https://github.com/YOURORG/wolflite-source/releases/download/v${{ inputs.version }}/librewolf-${{ inputs.version }}.source.tar.gz
+      SOURCE_URL: https://github.com/Fleabag515/wolflite-source/releases/download/v${{ inputs.version }}/librewolf-${{ inputs.version }}.source.tar.gz
       WORKDIR: /opt/bsys6-work
     steps:
       - uses: actions/checkout@v4
