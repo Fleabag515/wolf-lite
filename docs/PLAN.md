@@ -78,26 +78,30 @@ L4 UX                search-first new tab; blocking & SB settings UI
 
 ## 6. Phases
 
-### Phase 0 — Foundation (now)
+### Phase 0 — Foundation (COMPLETE except the build itself)
 - [x] Scaffold, plan, six research reports; integration design doc
-- [x] Rust workspace green: 45+ tests across 4 crates + demo binary
-- [x] `wl-adblock` engine validated: p50 300 ns / p95 500 ns / p99 700 ns,
-      ~2.77M req/s (1800 synthetic rules, release build)
-- [x] `wl-sponsorblock` client live-validated against the real
-      k-anonymity endpoint (only a 4-char hash prefix transmitted)
-- [x] `wl-search` built (pulled forward from Phase 5): unified local index,
-      bangs, p95 budget test
-- [x] `wl-session` store v2 (LZ4 container) + real Firefox sessionstore
-      import; file pipeline: 74–77 µs load @ 50 tabs, 1.4 KiB (Firefox
-      pipeline: 27 µs, 1.1 KiB)
-- [x] etp_engine verified in-tree (Fx158+) with channel-cancel wiring;
-      upstream source files fetched to upstream/mozilla-files/ with exact
-      fork touch-points mapped (kFeatures[], ShouldClassifyForETP, FFI
-      surface — no cosmetic FFI confirmed)
-- [x] **Interactive demo shipped + browser-verified** (wl-demo; see README)
-- [ ] Push repo to a remote → `rust.yml` CI runs immediately
-- [ ] GHCR bsys6 images + wolflite-source tarball release → baseline build
-- **Exit:** first baseline artifact + size report from CI.
+- [x] Rust workspace green: 48 tests across 5 crates + shell; clippy 0 warnings
+- [x] `wl-adblock`: p50 300 ns / p95 500 ns synthetic; **real EasyList+EasyPrivacy
+      (137,607 lines): build 103 ms, p50 2.5 µs / p95 4.1 µs / p99 6.1 µs,
+      431 cosmetic selectors/page** (examples/list_bench.rs)
+- [x] `wl-sponsorblock` live-validated (k-anonymity; 4-char hash prefix only)
+- [x] `wl-search` shipped early (unified index, bangs, p95 budget test)
+- [x] `wl-session` store v2 + Firefox sessionstore import; 74–122 µs @ 50 tabs
+- [x] `wolf-shell` windowed browser + Shell UI v2 (history/settings/about,
+      persisted settings, per-site exceptions honored by the defense layer)
+- [x] etp_engine verified in-tree; upstream files mapped; **patch layer
+      apply-checked AND applied for real**: all 70 patches (69 LibreWolf + our
+      wolf-0001/0002) landed cleanly on Firefox 161.0
+- [x] **CI live on GitHub** (Fleabag515/wolf-lite): rust.yml green; build-images
+      SUCCESS → `ghcr.io/fleabag515/bsys6:{linux,windows}`; source tarball
+      pipeline replicated locally (Firefox 161.0 GPG-verified → patches →
+      layers → tarball, 1.18 GB, sha256 4d99064c…) and RELEASED as
+      v161.0-1 on Fleabag515/wolflite-source
+- [x] **browser-build dispatched** (linux) — bsys6 pulls our tarball, compiles
+      with the trim mozconfig + en-US-only packaging; artifact + size report
+      on completion
+- [ ] Record the real WolfLite artifact size vs the 168.2 MB baseline
+- **Exit:** baseline numbers in §7 → Phase 1 targets become concrete.
 
 ### Phase 1 — Trim pass 1 (build/packaging)
 - [ ] mozconfig layer (verified flags): MOZ_PGO=1, --enable-lto=cross,
