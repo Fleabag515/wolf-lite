@@ -44,6 +44,8 @@ jobs:
       MOZBUILD: /root/.mozbuild
       CARGO_HOME: /root/.cargo
       RUSTUP_HOME: /root/.rustup
+      # package_linux.sh reads SIGNING_KEY unconditionally (set -u); empty = skip signing
+      SIGNING_KEY: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -111,27 +113,42 @@ jobs:
       - name: Single-locale packaging override (en-US only — saves ~1.5-2GB packaged locale data)
         run: echo "en-US" > "$WORKDIR/librewolf-${VERSION}/browser/locales/shipped-locales"
 
-      - name: Package
+      - name: Package (tar.xz — the must-have artifact)
         working-directory: bsys6
         run: |
           export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
-          if [ "$TARGET" = "windows" ]; then
-            ./bsys6 package setup portable
-          else
-            ./bsys6 package package_linux
-          fi
+          ./bsys6 package
+
+      - name: Linux extras (AppImage/deb/rpm — best effort, never blocks the tar.xz)
+        if: inputs.target == 'linux'
+        working-directory: bsys6
+        continue-on-error: true
+        run: |
+          export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
+          ./bsys6 package_linux
+
+      - name: Package Windows extras (setup + portable)
+        if: inputs.target == 'windows'
+        working-directory: bsys6
+        continue-on-error: true
+        run: |
+          export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
+          ./bsys6 setup portable
 
       - name: Size report
         run: |
-          cd "$WORKDIR/artifacts"
-          sha256sum * | tee SHA256SUMS
-          du -h * | tee size-report.txt
           echo "--- WolfLite artifact sizes ---"
-          cat size-report.txt
+          ls -la bsys6/librewolf-* 2>/dev/null || true
+          du -h bsys6/librewolf-* 2>/dev/null | tee size-report.txt
+          cat bsys6/*.sha256sum 2>/dev/null || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wolflite-${{ inputs.target }}-x86_64-${{ inputs.version }}
-          path: /opt/bsys6-work/artifacts/*
+          path: |
+            bsys6/librewolf-*.tar.xz
+            bsys6/librewolf-*.zip
+            bsys6/librewolf-*.sha256sum
+            size-report.txt
           if-no-files-found: error
