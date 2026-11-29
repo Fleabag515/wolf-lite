@@ -87,6 +87,7 @@ L4 UX                search-first new tab; blocking & SB settings UI
 | 4 | 42 min in: `StaticPrefs_wolf.h` not found | generated headers emitted per group, but groups must be **declared** in the hardcoded sorted `pref_groups` list in modules/libpref/moz.build | workflow step declares `wolf` between `widget`/`zoom` |
 | 5 | 35 min in: content-classifier cpp errors ×11 | patch 0001 was incomplete — no `.h` hunks (struct member `mHTTPListSource`, two member declarations) + `GetCString` takes `const char*` on 161 | `patches/wl-native-blocking/161-fixes.patch`, applied in CI; fold into 0001 at next tarball regen |
 | 6 | 100 min in: packaging | `SIGNING_KEY` unbound (upstream script, set -u); artifact moved to bsys6 clone dir not WORKDIR/artifacts | SIGNING_KEY defined; tar.xz separated from best-effort extras; paths corrected |
+| 7 (windows) | 36 s in: `wine: socket : Function not implemented` (fxc2.exe shader compile) | GHA-hosted containers restrict the syscalls wine needs (seccomp); upstream uses self-hosted runners | follow-up: run the windows build via docker-in-docker with `--security-opt seccomp=unconfined` on the plain ubuntu runner (no `container:` job) |
 
 **Follow-up (next release prep):** regenerate patches 0001/0002 (order-correct
 pref insertions + fold 161-fixes into 0001), then re-release the tarball and
