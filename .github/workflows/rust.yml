@@ -1,0 +1,30 @@
+name: rust
+# Fast CI for the WolfLite Rust workspace. Runnable as soon as this repo
+# has a remote — no external prerequisites.
+on:
+  push:
+    branches: [main]
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Blocking-engine benchmark (regression visibility)
+        run: cargo run --release -p wl-adblock --example bench

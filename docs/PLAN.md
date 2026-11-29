@@ -1,9 +1,10 @@
 # WolfLite — Project Plan
 
-Version: 1.1 (adds native blocking + SponsorBlock scope)
+Version: 1.2 (native-blocking integration path resolved: Mozilla's etp_engine)
 Date: 2026-11-29
 Research: docs/research/{search-browser-product, librewolf-internals,
-firefox-slimming-rust, ublock-native-blocking, sponsorblock}.md
+firefox-slimming-rust, ublock-native-blocking, sponsorblock, bsys6-ci}.md
+Design: docs/design/native-blocking-integration.md
 
 ## 1. Mission
 
@@ -11,12 +12,14 @@ Take LibreWolf and make it **tinier, lighter, faster** — without compromising
 privacy, quality, or performance — and build two things directly into the
 browser (no WebExtensions):
 
-1. **Native uBO-class content blocking** — network + cosmetic filtering via a
-   Rust engine (Brave's MPL-2.0 `adblock` crate) at the necko layer. Mozilla
-   already landed this exact blueprint in Firefox 149 (Bug 2013888,
-   `ContentClassifierService`).
-2. **Native SponsorBlock** — crowd-sourced segment skipping via a Rust
-   component with k-anonymity queries, aggressive caching, and offline mode.
+1. **Native uBO-class content blocking.** Path resolved: Firefox ≥158 ships
+   `etp_engine` — an in-tree fork of Brave's adblock-rust — with a complete
+   XPCOM stack (FFI → `ContentClassifierService` → channel cancellation via
+   AsyncUrlChannelClassifier), pref-gated off. We enable it, remap the lists
+   to EasyList/uBO sets, relax first-party, add the cosmetic-filter FFI, and
+   build the UI. See docs/design/native-blocking-integration.md.
+2. **Native SponsorBlock** — k-anonymity hash-prefix client (live-validated),
+   per-prefix cache, offline mode, privileged JS actor for skipping.
 
 Plus the original levers: build/packaging trimming, and a search-first UX
 (unified local search field à la searchbrowser.app).
@@ -24,12 +27,12 @@ Plus the original levers: build/packaging trimming, and a search-first UX
 ## 2. Reference points
 
 - **Search (searchbrowser.app)**: minimalist macOS WebKit browser (14.9 MB
-  disk, ~42 MB RAM, no AI/telemetry by default). Borrow: unified local-first
-  search field, deferred-keystroke suggestions, local !bang keywords.
-- **uBlock Origin**: the feature bar for blocking (lists, per-site toggles,
-  element picker/zapper, logger). We reimplement the *capabilities* clean —
-  uBO's GPLv3 code is not MPL-compatible and never enters our tree.
-- **SponsorBlock**: the feature bar for video segment skipping.
+  disk, ~42 MB RAM, no AI/telemetry). Borrow: unified local-first search
+  field, deferred-keystroke suggestions, local !bang keywords.
+- **uBlock Origin**: the feature bar for blocking. Reimplemented clean —
+  uBO's GPLv3 code never enters the MPL tree; engine is adblock-rust lineage
+  (MPL), lists are runtime data.
+- **SponsorBlock**: the feature bar for segment skipping.
 
 ## 3. Baseline (verified, LibreWolf 161.0-1 / Firefox 161.0, 2026-11-25)
 
@@ -40,24 +43,23 @@ Plus the original levers: build/packaging trimming, and a search-first UX
 | Linux tar.xz | 102.4 MB |
 
 LibreWolf already removes telemetry/reporting/crashreporter/updater/
-default-browser-agent/Pocket/OpenAI; bundles uBO (as an extension — we will
-replace it natively); ships **all ~100 locales** (biggest size lever).
-Their mozconfig has **no PGO/LTO** and explicitly supports a custom layer
-(`cat mozconfig.orig mozconfig.my > mozconfig`).
+default-browser-agent/Pocket/OpenAI; bundles uBO (extension — to be replaced
+natively); ships **all ~100 locales — 1.5–2 GB of packaged locale data**
+(pre-compression; bsys6 research confirmed the en-US-only override saves it).
+Their mozconfig: no PGO/LTO; explicit custom-layer hook (`mozconfig.my`).
 
 ## 4. Principles
 
 1. **Measure first.** No change without a before/after benchmark.
 2. **Trim safe.** Never cut accessibility, WebRTC, EME/DRM, StartupCache,
    security-update flow.
-3. **Rust where Rust wins.** No engine rewrite; components at bottleneck
-   points, integrated the way upstream ships Rust (UniFFI/XPCOM).
-4. **Stay mergeable.** Minimal patch layer on LibreWolf; rebase within 7
-   days of their releases.
-5. **Licensing hygiene.** No GPLv3 uBO code vendored into the MPL tree;
-   SponsorBlock data is CC BY-NC-SA 4.0 → read-only client + mandatory
-   attribution ("Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from
-   https://sponsor.ajay.app/"); revisit if the project ever monetizes.
+3. **Rust where Rust wins.** Components at bottleneck points, integrated the
+   way upstream ships Rust (UniFFI/XPCOM).
+4. **Stay mergeable.** Minimal patch layer; rebase within 7 days of
+   LibreWolf releases.
+5. **Licensing hygiene.** No GPLv3 uBO code vendored; SponsorBlock data CC
+   BY-NC-SA 4.0 → read-only client + mandatory attribution; revisit if the
+   project ever monetizes.
 6. **Trademark-clean.** Full rebrand per Mozilla policy; own artwork.
 
 ## 5. Architecture
@@ -65,10 +67,10 @@ Their mozconfig has **no PGO/LTO** and explicitly supports a custom layer
 ```
 WolfLite = LibreWolf + wolf-lite patch layer + trim mozconfig
                                         + Rust components
-L1 Build trimming    mozconfig, single-locale packaging, PGO/LTO
+L1 Build trimming    mozconfig (PGO, LTO, agent removals), en-US packaging
 L2 Runtime trimming  pref audit, about:home/startup path
-L3 Rust components   wl-adblock (native engine)   [replaces bundled uBO]
-                     wl-sponsorblock (segments)   [built in]
+L3 Rust components   wl-adblock (native engine + etp integration)
+                     wl-sponsorblock (k-anonymity client, cache, skip logic)
                      wl-session (fast sessions)
                      wl-search (local unified search)
 L4 UX                search-first new tab; blocking & SB settings UI
@@ -77,89 +79,100 @@ L4 UX                search-first new tab; blocking & SB settings UI
 ## 6. Phases
 
 ### Phase 0 — Foundation (now)
-- [x] Scaffold, plan, five research reports; Rust workspace green (11 tests)
-- [x] Clone upstream (codeberg librewolf/source + bsys6)
-- [ ] Verify Bug 2013888 machinery in the Firefox 161 tree (does
-      `ContentClassifierService` exist? pref state? what's missing?)
-- [ ] CI build (Linux first): stock LibreWolf via bsys6 → baseline metrics
-- **Exit:** benchmark harness + blocking-integration assessment done.
+- [x] Scaffold, plan, six research reports; integration design doc
+- [x] Rust workspace green: 34 tests across 3 crates
+- [x] `wl-adblock` engine validated: p50 300 ns / p95 500 ns / p99 700 ns,
+      ~2.77M req/s (1800 synthetic rules, release build)
+- [x] `wl-sponsorblock` client live-validated against the real
+      k-anonymity endpoint (only a 4-char hash prefix transmitted)
+- [x] etp_engine verified in-tree (Fx158+) with channel-cancel wiring
+- [ ] Push repo to a remote → `rust.yml` CI runs immediately
+- [ ] GHCR bsys6 images + wolflite-source tarball release → baseline build
+- **Exit:** first baseline artifact + size report from CI.
 
 ### Phase 1 — Trim pass 1 (build/packaging)
 - [ ] mozconfig layer (verified flags): MOZ_PGO=1, --enable-lto=cross,
       --disable-update-agent/-notification-server/-push-notification-helper,
       --disable-parental-controls, --disable-necko-wifi,
       --disable-debug-symbols, --enable-strip
-- [ ] **Single-locale packaging** (en-US + langpack .xpi path)
-- **Target:** −15% install size (Windows setup.exe ≤ ~143 MB).
+- [ ] **en-US-only packaging** (bsys6 shipped-locales override)
+- **Target:** −15% install size (Windows setup.exe ≤ ~143 MB); locale data
+  suggests headroom beyond that.
 
 ### Phase 2 — Runtime trim pass
 - [ ] Pref audit; about:home → lightweight start page (feeds Phase 5)
 - **Target:** −10% cold start vs Phase 1.
 
-### Phase 3 — Native content blocking (`wl-adblock`)
-- [ ] **Stage 1:** engine crate wrapping `adblock` v0.13.x (MPL-2.0): list
-      management, serialization, update scheduler; XPCOM service on the
-      Bug 2013888 pattern hooked into AsyncUrlChannelClassifier
-- [ ] **Stage 2:** cosmetic filtering → nsIStyleSheetService user sheets;
-      settings UI (default lists: EasyList, EasyPrivacy, uBO quick fixes);
-      clean-room element picker/zapper; logger via network monitor
-- [ ] **Stage 3 (parity gate):** adblock-rust-compat harness over EasyList +
-      uBO lists; breakage matrix; dynamic filtering last
-- [ ] Only after the gate: remove bundled uBO (user-re-enableable)
-- **Target:** URL match p95 < 50 µs (bench vs uBO); list coverage measured.
+### Phase 3 — Native content blocking (etp_engine enablement)
+- [ ] **Enable**: prefs `privacy.trackingprotection.content.protection.
+      enabled=true` + engines list (exceptions last)
+- [ ] **Lists**: extend `kFeatures[]` with easylist/easyprivacy features on
+      HTTPS list URLs (mirror `test_list_urls` path; SHA-verify fetches)
+- [ ] **First-party**: relax `ShouldClassifyForETP` in
+      ContentClassifierFeatureUtils.cpp
+- [ ] **Cosmetic FFI**: add `content_classifier_engine_check_cosmetic`
+      (etp_engine already ships the cosmetic modules); inject via user
+      sheets at document load
+- [ ] **UI**: list management, per-site toggles, blocked-request log
+- [ ] **Parity gate**: adblock-rust-compat over EasyList + uBO lists;
+      top-500-site breakage matrix → only then remove bundled uBO
+- **Target:** match p95 < 50 µs (bench: 0.5 µs — re-verify vs real lists
+  and the in-tree 0.12.1 fork), coverage ≥ gate threshold.
 
 ### Phase 4 — Native SponsorBlock (`wl-sponsorblock`)
-- [ ] Rust component: hash-prefix k-anonymity client (`/api/skipSegments/
-      :sha256HashPrefix`, 4-char prefixes), per-video cache, offline mode
-      via sb-mirror CSVs; read-only (no userID, no telemetry calls)
+- [x] Client: k-anonymity hash-prefix queries; video-grouped response
+      parsing (envelope verified live); 10 s timeout; polite UA
+- [x] Cache: per-prefix TTL JSON store (24 h), atomic persistence
+- [x] Offline: sb-mirror CSV ingestion (tolerant header-indexed parser)
 - [ ] Privileged JS actor on media pages: event-driven `<video>` observation,
-      skip via `currentTime`, mute actions; supported: YouTube + Invidious
+      skip via `currentTime`, mute actions; YouTube + Invidious
 - [ ] UX: opt-in at first run; category toggles (filler/poi/chapter off by
-      default); attribution in About
-- **Target:** skip latency < 100 ms from segments-in-cache; zero plaintext
-  videoID transmissions.
+      default per wiki); CC BY-NC-SA attribution in About
+- **Target:** skip latency < 100 ms from cache; zero plaintext videoID
+  transmissions (verified by design + tests).
 
 ### Phase 5 — Search-first UX + sessions (`wl-search`, `wl-session`)
-- [ ] Local unified search index (history, bookmarks, tabs, downloads,
-      engines, keywords) → lightweight new tab + unified field
+- [ ] Local unified search index → lightweight new tab + unified field
 - [ ] `wl-session`: in-tree Rust component (UniFFI, kvstore pattern)
 - **Target:** 50-tab restore −30%; search p95 < 50 ms.
 
 ### Phase 6 — Packaging & release
-- [ ] Portable + installer (Win/Linux), size report in CI
+- [ ] Portable + installer (Win/Linux) via browser-build.yml workflow
 - [ ] Public benchmark table: WolfLite vs LibreWolf vs Firefox
 
 ## 7. Metrics & targets
 
-| Metric | Baseline | Target | Phase |
+| Metric | Baseline | Current | Target |
 |---|---|---|---|
-| Windows setup.exe | 168.2 MB | ≤ ~143 MB (−15%), stretch ~134 MB | 1 |
-| Linux tar.xz | 102.4 MB | −10% / −15% | 1/3+ |
-| Cold start → first paint | TBD (Phase 0) | −5% / −15% | 2 |
-| Idle RSS / 10-tab RSS | TBD | −5% / −10% | 2/3+ |
-| 50-tab session restore | TBD | −30% | 5 |
-| URL filter match p95 | TBD | < 50 µs | 3 |
-| List coverage (compat harness) | TBD | ≥ parity gate threshold | 3 |
-| SB skip latency (cached) | n/a | < 100 ms | 4 |
-| Unified search p95 | n/a | < 50 ms | 5 |
+| Windows setup.exe | 168.2 MB | — | ≤ ~143 MB (−15%) |
+| Linux tar.xz | 102.4 MB | — | −10% / −15% |
+| Cold start → first paint | TBD (CI baseline) | — | −5% / −15% |
+| Idle RSS / 10-tab RSS | TBD | — | −5% / −10% |
+| 50-tab session restore | TBD | — | −30% |
+| URL filter match p95 | plan: <50 µs | **0.5 µs** (bench) | hold in-tree |
+| SB skip latency (cached) | plan: <100 ms | client ready | wire-up |
+| Unified search p95 | n/a | — | < 50 ms |
 
 ## 8. Risks
 
 | Risk | Mitigation |
 |---|---|
 | Rebase burden vs 3-day upstream cadence | Minimal patch layer; monthly train + security fast-follows |
-| No local Windows browser builds | CI-first; local dev = Rust crates only |
-| Trimming breaks quality | Hard "never remove" list (§4); a11y/compat smoke tests in CI |
-| Engine gaps vs uBO ($popup, HTML filters, dynamic rules) | Parity gate before uBO removal; uBO stays re-enableable |
-| GPLv3 contamination | Zero uBO code/resources in-tree; engine is MPL `adblock` crate |
+| etp_engine is adblock-rust 0.12.1 fork (our bench: 0.13.x) | Re-bench in-tree during Phase 3 |
+| Engine gaps vs uBO ($popup, HTML filters, dynamic rules) | Parity gate before uBO removal; uBO re-enableable |
+| GPLv3 contamination | Zero uBO code/resources in-tree |
 | CC BY-NC-SA (SponsorBlock data) | Read-only client, attribution, opt-in; contact Ajay if commercial |
-| SB privacy (queries reveal viewing) | k-anonymity hash prefixes only, cache, offline mode, no telemetry |
+| SB privacy | k-anonymity prefixes only, cache, offline mode, no telemetry (tests enforce) |
+| CI: 6 h GHA cap / 32 GB LTO RAM | Larger runners; LTO off for CI-only builds if needed |
+| GHCR images + source-tarball releases needed for browser CI | Documented prerequisites in browser-build.yml |
 | Trademark | Full rebrand; MPL attribution; no LibreWolf branding reuse |
 
 ## 9. Open questions
 
-1. Bug 2013888 in Firefox 161: how complete is `ContentClassifierService` in
-   our base tree — usable as-is or blueprint-only? (Phase 0 verify)
-2. Exact size delta of single-locale packaging — measure in Phase 0/1.
-3. SponsorBlock default state: recommend opt-in at first run (conservative,
-   LibreWolf-consistent); revisit once attribution + consent UX exists.
+1. ~~etp_engine present in our base?~~ **Resolved: yes (Fx158 landing,
+   expanded under meta bug 2053148).** Remaining unknown: whether Firefox 161
+   (not trunk) contains any follow-up fixes — diff during Phase 3.
+2. SponsorBlock default state: opt-in at first run (current lean);
+   revisit once consent + attribution UX exists.
+3. GHCR org name + wolflite-source fork location — needed before browser CI
+   can run (user decision).

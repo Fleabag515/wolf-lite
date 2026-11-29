@@ -1,0 +1,61 @@
+name: browser-build
+# Full WolfLite browser build via bsys6 (LibreWolf build system).
+#
+# PREREQUISITES before this workflow can run (see docs/research/bsys6-ci.md):
+#   1. Publish bsys6 toolchain images to GHCR from assets/Dockerfile.{linux,windows}
+#      (the upstream librewolf.dev registry requires auth — bake our own).
+#   2. Fork librewolf/source → wolflite-source; publish a source tarball
+#      release whose top dir is librewolf-$VERSION/ (bsys6 contract), carrying
+#      our mozconfig layer (see firefox/mozconfig.lite).
+# Until then this is a manual-dispatch template.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "LibreWolf VERSION tag (e.g. 161.0-1)"
+        required: true
+      target:
+        description: "linux | windows"
+        required: true
+        default: "linux"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # TODO: replace org + verify image builds from bsys6 assets/Dockerfile.$TARGET
+    container: ghcr.io/YOURORG/bsys6:${{ inputs.target }}
+    env:
+      TARGET: ${{ inputs.target }}
+      ARCH: x86_64
+      VERSION: ${{ inputs.version }}
+      # Our fork of librewolf/source (patches + settings + our mozconfig layer)
+      SOURCE_URL: https://github.com/YOURORG/wolflite-source/releases/download/v${{ inputs.version }}/librewolf-${{ inputs.version }}.source.tar.gz
+      WORKDIR: /opt/bsys6-work
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (source step runs inside build)
+        run: ./bsys6 build
+
+      - name: Single-locale packaging override (en-US only)
+        run: echo "en-US" > "$WORKDIR/librewolf-${VERSION}/browser/locales/shipped-locales"
+
+      - name: Package
+        run: |
+          if [ "$TARGET" = "windows" ]; then
+            ./bsys6 package setup portable
+          else
+            ./bsys6 package package_linux
+          fi
+
+      - name: Size report
+        run: |
+          cd "$WORKDIR/artifacts"
+          sha256sum * | tee SHA256SUMS
+          du -h * | tee size-report.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wolflite-${{ inputs.target }}-x86_64-${{ inputs.version }}
+          path: |
+            /opt/bsys6-work/artifacts/*

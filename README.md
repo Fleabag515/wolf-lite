@@ -1,41 +1,50 @@
 # WolfLite
 
 **LibreWolf, minus the weight.** A tinier, lighter, faster build of the
-privacy-hardened Firefox fork — with selected subsystems rebuilt in Rust —
-without compromising privacy, quality, or performance.
-
-Inspired by [Search](https://searchbrowser.app/): a small, fast, quiet
-browser. We can't shrink Gecko down to 15 MB, but we can get meaningfully
-closer than LibreWolf, and we can match its *local-first unified search* UX.
+privacy-hardened Firefox fork — with uBlock-Origin-class blocking and
+SponsorBlock **built directly into the browser** (no WebExtensions) — without
+compromising privacy, quality, or performance.
 
 ## Status
 
-Phase 0 — scaffold + research. See [docs/PLAN.md](docs/PLAN.md).
+Phase 0 nearly complete — see [docs/PLAN.md](docs/PLAN.md).
+
+- Rust workspace: **34 tests green** across 3 crates
+- Native blocking engine benchmarked: **p95 500 ns** per URL match (~2.8M req/s)
+- SponsorBlock client **live-validated** against the real k-anonymity API
+- Integration path verified: Firefox ≥158 ships `etp_engine` (in-tree fork of
+  adblock-rust) with channel-cancel wiring, pref-gated off — we enable it
+  (see [docs/design/native-blocking-integration.md](docs/design/native-blocking-integration.md))
 
 ## Layout
 
 ```
-docs/PLAN.md          Project plan: strategy, phases, metrics, risks
-docs/research/        Research notes (Search product, LibreWolf internals, build slimming)
-firefox/mozconfig.lite  Draft trim-first mozconfig (verify before first build)
-rust/                 Rust workspace for WolfLite components
-  wl-session/         Fast, crash-safe session persistence (first component)
-scripts/              Baseline measurement + build helpers
+docs/PLAN.md            Phases 0–6, metrics, risks
+docs/design/            Native-blocking integration spec (etp_engine TODO)
+docs/research/          Search product · LibreWolf internals · build slimming +
+                        Rust · native blocking · SponsorBlock · bsys6 CI
+firefox/mozconfig.lite  Verified trim layer over LibreWolf's mozconfig
+rust/
+  wl-adblock/           Engine wrapper (adblock crate), settings, list policy
+  wl-sponsorblock/      K-anonymity client, TTL cache, offline CSV, skip logic
+  wl-session/           Fast, crash-safe session persistence
+.github/workflows/      rust.yml (ready) · browser-build.yml (needs GHCR images)
+scripts/                Baseline measurement helpers
+upstream/               LibreWolf source + bsys6 clones (gitignored)
 ```
 
 ## Principles
 
-1. **Measure everything.** Size, cold start, memory, session-restore time.
-   No change lands without a benchmark delta.
-2. **Trim safe, keep quality.** Never remove accessibility, security updates,
-   or WebCompat. Aggressive elsewhere.
-3. **Rust where Rust wins.** Small, self-contained, hot subsystems — not a
-   rewrite of the engine.
-4. **Stay mergeable.** Minimal patches on top of LibreWolf so security
-   updates keep flowing.
+1. **Measure everything.** No change lands without a benchmark delta.
+2. **Trim safe.** Never remove accessibility, WebRTC, DRM, StartupCache,
+   or security updates.
+3. **Rust where Rust wins.** Integrated the way upstream ships Rust.
+4. **Stay mergeable.** Minimal patches; rebase within 7 days of upstream.
+5. **Licensing hygiene.** No GPLv3 uBO code in the MPL tree; SponsorBlock
+   data used read-only with attribution (CC BY-NC-SA 4.0).
 
-## Toolchain note
+## Toolchain
 
-Local machine currently has **git ✓, Python ✓, Rust ✗**. Install rustup to
-build the `rust/` workspace. Full Firefox builds are not practical on this
-Windows box — they will run in CI (Linux + Windows runners) once Phase 1 starts.
+git ✓ · Python ✓ · Rust 1.100 (cargo at `~/.cargo/bin`) · MSVC Build Tools ✓.
+Full browser builds run in CI (Linux runners cross-compile Windows too) —
+see `.github/workflows/browser-build.yml` prerequisites.
