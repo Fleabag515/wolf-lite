@@ -50,6 +50,8 @@
         align-items: center; justify-content: center; flex: 0 0 auto; }
   .tb:hover { background: var(--panel2); color: var(--ink); }
   .tb.starred { color: var(--warn); }
+  .tb.on { color: var(--accent); background: #16233a; }
+  .tab.split .fav { background: var(--accent); box-shadow: 0 0 0 2px #16233a; }
   .urlwrap { flex: 1; position: relative; }
   .urlwrap .sec { position: absolute; left: 12px; top: 9px; width: 14px; height: 14px;
                   border-radius: 50%; display: flex; align-items: center; justify-content: center;
@@ -96,6 +98,7 @@
     <button class="tb" id="fwd" title="Forward">→</button>
     <button class="tb" id="reload" title="Reload">⟳</button>
     <button class="tb" id="home" title="Start page">⌂</button>
+    <button class="tb" id="splitbtn" title="Split view — show two tabs side by side">⬓</button>
     <div class="urlwrap">
       <span id="sec" class="sec internal">W</span>
       <input id="url" spellcheck="false" placeholder="Search WolfLite or enter address">
@@ -130,7 +133,7 @@ function renderTabs(force) {
   lastTabsJson = j;
   const el = $('tabs');
   el.innerHTML = tabs.map(t => `
-    <div class="tab ${t.active ? 'active' : ''}" data-id="${t.id}" title="${esc(t.url)}">
+    <div class="tab ${t.active ? 'active' : ''} ${t.split ? 'split' : ''}" data-id="${t.id}" title="${esc(t.url)}${t.split ? '  ·  split pane' : ''}">
       <span class="fav"></span><span class="t">${esc(t.title || t.url)}</span>
       <span class="x" data-x="${t.id}" title="Close tab">✕</span>
     </div>`).join('');
@@ -159,7 +162,18 @@ setInterval(async () => {
     setSecurity(a.url);
     updateStar(a.url);
   }
+  const sp = tabs.find(t => t.split);
+  $('splitbtn').classList.toggle('on', !!sp);
+  $('splitbtn').title = sp ? 'Split view on — click to restore single view'
+                           : 'Split view — show two tabs side by side';
 }, 400);
+
+/* ---------- split view (SearchBrowser parity) ---------- */
+$('splitbtn').onclick = () => {
+  const sp = tabs.find(t => t.split);
+  const target = sp ? sp.id : (tabs.find(t => !t.active) || {}).id;
+  if (target) api('/api/tabs/split?id=' + target);
+};
 
 /* ---------- window controls + drag ---------- */
 $('wmin').onclick = () => api('/api/window/minimize');

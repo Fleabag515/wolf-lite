@@ -101,21 +101,26 @@ fn main() {
     let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
     tabs.insert(1, TabEntry { id: 1, webview: content });
 
+    let mut state = ShellState {
+        split_right: None,
+        active: 1,
+    };
+
     let initial = window.inner_size();
-    layout(&chrome, &tabs, initial);
+    apply_layout(&chrome, &tabs, &state, initial);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
             Event::UserEvent(cmd) => {
-                handle_command(cmd, &window, &chrome, &mut tabs, control_flow);
+                handle_command(cmd, &window, &chrome, &mut tabs, &mut state, control_flow);
             }
             Event::NewEvents(StartCause::Init) => {}
             Event::WindowEvent {
                 event: WindowEvent::Resized(size),
                 ..
-            } => layout(&chrome, &tabs, size),
+            } => apply_layout(&chrome, &tabs, &state, size),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -125,11 +130,20 @@ fn main() {
     });
 }
 
+/// Native-shell view state the web server doesn't own.
+struct ShellState {
+    /// Tab id shown in the right split pane, if split view is on.
+    split_right: Option<u64>,
+    /// The active (left pane / single-view) tab.
+    active: u64,
+}
+
 fn handle_command(
     cmd: wl_demo::ShellCommand,
     window: &tao::window::Window,
     chrome: &wry::WebView,
     tabs: &mut HashMap<u64, TabEntry>,
+    state: &mut ShellState,
     control_flow: &mut ControlFlow,
 ) {
     match cmd {
@@ -151,28 +165,34 @@ fn handle_command(
                 })
                 .build_as_child(window)
                 .expect("tab webview");
-            // hide every other tab, show the new one
+            // hide every other tab, show the new one — then, if split view is
+            // active, the server's follow-up SplitLayout re-asserts the panes
             for e in tabs.values() {
                 let _ = e.webview.set_visible(false);
             }
             let _ = webview.set_visible(true);
             tabs.insert(tab_id, TabEntry { id: tab_id, webview });
-            layout(chrome, tabs, window.inner_size());
+            state.active = tab_id;
+            apply_layout(chrome, tabs, state, window.inner_size());
         }
 
         wl_demo::ShellCommand::ActivateTab { tab_id } => {
+            state.active = tab_id;
             for e in tabs.values() {
-                let _ = e.webview.set_visible(e.id == tab_id);
+                let visible = e.id == tab_id || state.split_right == Some(e.id);
+                let _ = e.webview.set_visible(visible);
             }
         }
 
         wl_demo::ShellCommand::CloseTab { tab_id } => {
-            if let Some(mut entry) = tabs.remove(&tab_id) {
+            if let Some(entry) = tabs.remove(&tab_id) {
                 let _ = entry.webview.set_visible(false);
                 // dropping the WebView destroys the child view
                 drop(entry.webview);
             }
-            layout(chrome, tabs, window.inner_size());
+            // If the split pane itself closed, the server follows up with a
+            // SplitLayout{right: None}; geometry otherwise unchanged.
+            apply_layout(chrome, tabs, state, window.inner_size());
         }
 
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
@@ -180,6 +200,16 @@ fn handle_command(
                 let js = format!("location.href = {};", js_str(&url));
                 let _ = entry.webview.evaluate_script(&js);
             }
+        }
+
+        wl_demo::ShellCommand::SplitLayout { left, right } => {
+            state.split_right = right;
+            state.active = left;
+            for e in tabs.values() {
+                let visible = Some(e.id) == right || e.id == left;
+                let _ = e.webview.set_visible(visible);
+            }
+            apply_layout(chrome, tabs, state, window.inner_size());
         }
 
         wl_demo::ShellCommand::WindowMinimize => {
@@ -204,25 +234,34 @@ fn handle_command(
     }
 }
 
-fn layout(
+fn apply_layout(
     chrome: &wry::WebView,
     tabs: &HashMap<u64, TabEntry>,
+    state: &ShellState,
     size: tao::dpi::PhysicalSize<u32>,
 ) {
     let _ = chrome.set_bounds(wry::Rect {
         position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(0, 0)),
         size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(size.width, CHROME_HEIGHT)),
     });
+    let height = size.height.saturating_sub(CHROME_HEIGHT);
+    let (left_w, right_w) = match state.split_right {
+        Some(_) => (size.width / 2, size.width - size.width / 2),
+        None => (size.width, 0),
+    };
     for e in tabs.values() {
+        let (x, w) = if state.split_right == Some(e.id) {
+            (left_w as i32, right_w)
+        } else {
+            // the active tab takes the left pane; hidden tabs park there too
+            (0, left_w)
+        };
         let _ = e.webview.set_bounds(wry::Rect {
             position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(
-                0,
+                x,
                 CHROME_HEIGHT as i32,
             )),
-            size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(
-                size.width,
-                size.height.saturating_sub(CHROME_HEIGHT),
-            )),
+            size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(w, height)),
         });
     }
 }

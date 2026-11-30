@@ -152,6 +152,9 @@ pub enum ShellCommand {
     CloseTab { tab_id: u64 },
     /// Navigate `tab_id`'s webview to `url`.
     NavigateTab { tab_id: u64, url: String },
+    /// Split view: show `left` and `right` side-by-side; `right: None`
+    /// returns to a single visible tab (SearchBrowser-parity feature).
+    SplitLayout { left: u64, right: Option<u64> },
     WindowMinimize,
     WindowMaximizeToggle,
     WindowClose,
@@ -165,6 +168,9 @@ pub struct TabInfo {
     pub url: String,
     pub title: String,
     pub active: bool,
+    /// True while this tab occupies the right split pane.
+    #[serde(default)]
+    pub split: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -343,6 +349,8 @@ pub struct Components {
     /// Open tabs (chrome UI state); the native shell owns the webviews.
     pub tabs: Mutex<Vec<TabInfo>>,
     pub next_tab_id: Mutex<u64>,
+    /// The tab shown in the right split pane, if split view is on.
+    pub split_with: Mutex<Option<u64>>,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
     pub bookmarks: Mutex<Vec<Bookmark>>,
     /// Channel to the native shell — None in the standalone demo server.
@@ -382,8 +390,10 @@ impl Components {
                 url: start_url.to_string(),
                 title: "New Tab".to_string(),
                 active: true,
+                split: false,
             }]),
             next_tab_id: Mutex::new(1),
+            split_with: Mutex::new(None),
             bookmarks: Mutex::new(bookmarks),
             shell_tx,
         })
@@ -863,10 +873,19 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     url: url.clone(),
                     title: "New Tab".to_string(),
                     active: !background,
+                    split: false,
                 });
             }
             if let Some(tx) = &comps.shell_tx {
                 let _ = tx.send(ShellCommand::NewTab { tab_id, url: url.clone() });
+                // In split view the new tab takes the left pane; re-assert the
+                // layout so the right pane stays visible (FIFO after NewTab).
+                let split = *comps.split_with.lock().unwrap();
+                if !background {
+                    if let Some(right) = split {
+                        let _ = tx.send(ShellCommand::SplitLayout { left: tab_id, right: Some(right) });
+                    }
+                }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": tab_id }));
         }
@@ -888,6 +907,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         "/api/tabs/close" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             let mut activate: Option<u64> = None;
+            let mut split_ended = false;
             {
                 let mut tabs = comps.tabs.lock().unwrap();
                 let was_active = tabs.iter().find(|t| t.id == id).map(|t| t.active).unwrap_or(false);
@@ -901,13 +921,73 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     }
                 }
             }
+            {
+                let mut sp = comps.split_with.lock().unwrap();
+                if *sp == Some(id) {
+                    *sp = None;
+                    split_ended = true;
+                }
+            }
+            // clear .split flags for any stale references
+            {
+                let sp = *comps.split_with.lock().unwrap();
+                let mut tabs = comps.tabs.lock().unwrap();
+                for t in tabs.iter_mut() {
+                    t.split = sp == Some(t.id);
+                }
+            }
             if let Some(tx) = &comps.shell_tx {
                 let _ = tx.send(ShellCommand::CloseTab { tab_id: id });
                 if let Some(a) = activate {
                     let _ = tx.send(ShellCommand::ActivateTab { tab_id: a });
                 }
+                if split_ended {
+                    let left = activate.or_else(|| {
+                        comps.tabs.lock().unwrap().iter().find(|t| t.active).map(|t| t.id)
+                    });
+                    if let Some(left) = left {
+                        let _ = tx.send(ShellCommand::SplitLayout { left, right: None });
+                    }
+                }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true, "activate": activate }));
+        }
+
+        // Split view toggle (SearchBrowser parity): ?tab_id=N splits the
+        // window with N in the right pane; calling again with the split tab
+        // (or any tab already split) returns to single view.
+        "/api/tabs/split" => {
+            let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let mut result = serde_json::json!({ "ok": false });
+            let mut layout: Option<ShellCommand> = None;
+            {
+                let tabs = comps.tabs.lock().unwrap();
+                let active = tabs.iter().find(|t| t.active).map(|t| t.id);
+                let mut sp = comps.split_with.lock().unwrap();
+                if tabs.len() >= 2 && tabs.iter().any(|t| t.id == id) {
+                    if *sp == Some(id) {
+                        // turning split off
+                        *sp = None;
+                    } else if Some(id) != active {
+                        *sp = Some(id);
+                    }
+                    if let Some(left) = active {
+                        layout = Some(ShellCommand::SplitLayout { left, right: *sp });
+                    }
+                    result = serde_json::json!({ "ok": true, "split_with": *sp });
+                }
+            }
+            {
+                let sp = *comps.split_with.lock().unwrap();
+                let mut tabs = comps.tabs.lock().unwrap();
+                for t in tabs.iter_mut() {
+                    t.split = sp == Some(t.id);
+                }
+            }
+            if let (Some(tx), Some(cmd)) = (&comps.shell_tx, layout) {
+                let _ = tx.send(cmd);
+            }
+            json_ok(&mut stream, result);
         }
 
         "/api/tabs/navigate" => {
