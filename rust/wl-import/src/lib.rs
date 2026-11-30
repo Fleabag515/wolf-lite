@@ -21,8 +21,8 @@ pub struct Profile {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Source {
-    pub id: &'static str,
-    pub name: &'static str,
+    pub id: String,
+    pub name: String,
     #[serde(skip)]
     pub firefox: bool,
     pub profiles: Vec<Profile>,
@@ -41,44 +41,92 @@ pub struct Imported {
     pub history: Vec<Item>,
 }
 
+/// One place a browser's data may live on this OS.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub id: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub firefox: bool,
+    /// Chromium only: the dir itself is the single profile (Opera).
+    pub single: bool,
+}
+
+fn cand(id: &str, name: &str, dir: PathBuf, firefox: bool, single: bool) -> Candidate {
+    Candidate { id: id.into(), name: name.into(), dir, firefox, single }
+}
+
+/// Windows locations (user-data roots come from %LOCALAPPDATA% / %APPDATA%).
+pub fn windows_candidates(local: &Path, roaming: &Path) -> Vec<Candidate> {
+    vec![
+        cand("chrome", "Google Chrome", local.join("Google/Chrome/User Data"), false, false),
+        cand("edge", "Microsoft Edge", local.join("Microsoft/Edge/User Data"), false, false),
+        cand("brave", "Brave", local.join("BraveSoftware/Brave-Browser/User Data"), false, false),
+        cand("vivaldi", "Vivaldi", local.join("Vivaldi/User Data"), false, false),
+        cand("chromium", "Chromium", local.join("Chromium/User Data"), false, false),
+        cand("opera", "Opera", roaming.join("Opera Software/Opera Stable"), false, true),
+        cand("operagx", "Opera GX", roaming.join("Opera Software/Opera GX Stable"), false, true),
+        cand("firefox", "Firefox", roaming.join("Mozilla/Firefox"), true, false),
+        cand("librewolf", "LibreWolf", roaming.join("librewolf"), true, false),
+    ]
+}
+
+/// Linux locations: native installs plus Flatpak and Snap sandboxes.
+/// `config` is $XDG_CONFIG_HOME (default ~/.config).
+pub fn linux_candidates(home: &Path, config: &Path) -> Vec<Candidate> {
+    let flat = |app: &str, rel: &str| home.join(".var/app").join(app).join(rel);
+    let snap = |app: &str, rel: &str| home.join("snap").join(app).join("common").join(rel);
+    vec![
+        cand("chrome", "Google Chrome", config.join("google-chrome"), false, false),
+        cand("chrome-flatpak", "Google Chrome (Flatpak)", flat("com.google.Chrome", "config/google-chrome"), false, false),
+        cand("chromium", "Chromium", config.join("chromium"), false, false),
+        cand("chromium-flatpak", "Chromium (Flatpak)", flat("org.chromium.Chromium", "config/chromium"), false, false),
+        cand("chromium-snap", "Chromium (Snap)", snap("chromium", "chromium"), false, false),
+        cand("edge", "Microsoft Edge", config.join("microsoft-edge"), false, false),
+        cand("brave", "Brave", config.join("BraveSoftware/Brave-Browser"), false, false),
+        cand("brave-flatpak", "Brave (Flatpak)", flat("com.brave.Browser", "config/BraveSoftware/Brave-Browser"), false, false),
+        cand("vivaldi", "Vivaldi", config.join("vivaldi"), false, false),
+        cand("opera", "Opera", config.join("opera"), false, true),
+        cand("firefox", "Firefox", home.join(".mozilla/firefox"), true, false),
+        cand("firefox-snap", "Firefox (Snap)", snap("firefox", ".mozilla/firefox"), true, false),
+        cand("firefox-flatpak", "Firefox (Flatpak)", flat("org.mozilla.firefox", ".mozilla/firefox"), true, false),
+        cand("librewolf", "LibreWolf", home.join(".librewolf"), true, false),
+        cand("librewolf-flatpak", "LibreWolf (Flatpak)", flat("io.gitlab.librewolf-community", ".librewolf"), true, false),
+    ]
+}
+
 fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from)
 }
 
-/// (id, display name, env var root, relative user-data dir, single-profile)
-const CHROMIUM: &[(&str, &str, &str, &str, bool)] = &[
-    ("chrome", "Google Chrome", "LOCALAPPDATA", "Google/Chrome/User Data", false),
-    ("edge", "Microsoft Edge", "LOCALAPPDATA", "Microsoft/Edge/User Data", false),
-    ("brave", "Brave", "LOCALAPPDATA", "BraveSoftware/Brave-Browser/User Data", false),
-    ("vivaldi", "Vivaldi", "LOCALAPPDATA", "Vivaldi/User Data", false),
-    ("chromium", "Chromium", "LOCALAPPDATA", "Chromium/User Data", false),
-    ("opera", "Opera", "APPDATA", "Opera Software/Opera Stable", true),
-    ("operagx", "Opera GX", "APPDATA", "Opera Software/Opera GX Stable", true),
-];
-
-const FIREFOX: &[(&str, &str, &str, &str)] = &[
-    ("firefox", "Firefox", "APPDATA", "Mozilla/Firefox"),
-    ("librewolf", "LibreWolf", "APPDATA", "librewolf"),
-];
+/// Every candidate location for the OS we are running on.
+fn os_candidates() -> Vec<Candidate> {
+    if cfg!(windows) {
+        match (env_dir("LOCALAPPDATA"), env_dir("APPDATA")) {
+            (Some(l), Some(r)) => windows_candidates(&l, &r),
+            _ => vec![],
+        }
+    } else {
+        let Some(home) = env_dir("HOME") else { return vec![] };
+        let config = env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        linux_candidates(&home, &config)
+    }
+}
 
 /// Find every supported browser that has at least one readable profile.
 pub fn scan() -> Vec<Source> {
-    let mut out = Vec::new();
-    for &(id, name, root, rel, single) in CHROMIUM {
-        let Some(base) = env_dir(root).map(|r| r.join(rel)) else { continue };
-        let profiles = chromium_profiles(&base, single);
-        if !profiles.is_empty() {
-            out.push(Source { id, name, firefox: false, profiles });
-        }
-    }
-    for &(id, name, root, rel) in FIREFOX {
-        let Some(base) = env_dir(root).map(|r| r.join(rel)) else { continue };
-        let profiles = firefox_profiles(&base);
-        if !profiles.is_empty() {
-            out.push(Source { id, name, firefox: true, profiles });
-        }
-    }
-    out
+    scan_candidates(&os_candidates())
+}
+
+/// Scan the given locations (separate from `scan` so it can be tested anywhere).
+pub fn scan_candidates(cands: &[Candidate]) -> Vec<Source> {
+    cands
+        .iter()
+        .filter_map(|c| {
+            let profiles = if c.firefox { firefox_profiles(&c.dir) } else { chromium_profiles(&c.dir, c.single) };
+            (!profiles.is_empty()).then(|| Source { id: c.id.clone(), name: c.name.clone(), firefox: c.firefox, profiles })
+        })
+        .collect()
 }
 
 fn chromium_profiles(base: &Path, single: bool) -> Vec<Profile> {
@@ -363,5 +411,44 @@ mod tests {
         assert_eq!(query_history(&dir, true, 10).unwrap()[0].ts, 1_700_000_000);
         assert_eq!(firefox_bookmarks(&dir).unwrap()[0].title, "Fav");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detects_linux_native_and_flatpak_layouts() {
+        let home = std::env::temp_dir().join(format!("wl-import-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let bm = r#"{"roots":{"bookmark_bar":{"type":"folder","children":[{"type":"url","name":"A","url":"https://a.test"}]}}}"#;
+        // native Chrome with two profiles + friendly name from Local State
+        let chrome = home.join(".config/google-chrome");
+        std::fs::create_dir_all(chrome.join("Default")).unwrap();
+        std::fs::create_dir_all(chrome.join("Profile 1")).unwrap();
+        std::fs::write(chrome.join("Default/Bookmarks"), bm).unwrap();
+        std::fs::write(chrome.join("Profile 1/Bookmarks"), bm).unwrap();
+        std::fs::write(chrome.join("Local State"), r#"{"profile":{"info_cache":{"Profile 1":{"name":"Work"}}}}"#).unwrap();
+        // Flatpak Chromium (single Default profile)
+        let fc = home.join(".var/app/org.chromium.Chromium/config/chromium/Default");
+        std::fs::create_dir_all(&fc).unwrap();
+        std::fs::write(fc.join("Bookmarks"), bm).unwrap();
+        // Snap Firefox with profiles.ini
+        let ff = home.join("snap/firefox/common/.mozilla/firefox");
+        std::fs::create_dir_all(ff.join("abc.default")).unwrap();
+        std::fs::write(ff.join("profiles.ini"), "[Profile0]
+Name=default
+IsRelative=1
+Path=abc.default
+").unwrap();
+        let c = Connection::open(ff.join("abc.default/places.sqlite")).unwrap();
+        c.execute_batch("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);
+            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER);").unwrap();
+        drop(c);
+
+        let found = scan_candidates(&linux_candidates(&home, &home.join(".config")));
+        let ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["chrome", "chromium-flatpak", "firefox-snap"], "{ids:?}");
+        let names: Vec<&str> = found[0].profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Default", "Work"]);
+        assert_eq!(found[1].name, "Chromium (Flatpak)");
+        assert!(found[2].firefox && found[2].profiles[0].has_history);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

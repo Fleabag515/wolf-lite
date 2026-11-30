@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=WolfLite
+GenericName=Web Browser
+Comment=A tiny, private, fast browser
+Exec=wolf-shell
+Icon=wolflite
+Terminal=false
+Categories=Network;WebBrowser;
+StartupWMClass=wolf-shell

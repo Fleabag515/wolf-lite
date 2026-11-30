@@ -714,9 +714,11 @@ fn run_update_check(comps: &Components) {
 
 /// Download, verify and install `u` over the running exe, then relaunch.
 fn apply_update(u: &wl_update::Update) -> Result<(), String> {
+    let cur = wl_update::running_binary().map_err(|e| e.to_string())?;
+    // Fail before downloading anything if this install can't be replaced in place.
+    wl_update::can_self_update(&cur)?;
     let tmp = std::env::temp_dir().join(format!("wolflite-update-{}.bin", u.version));
     wl_update::download_verified(u, &tmp)?;
-    let cur = std::env::current_exe().map_err(|e| e.to_string())?;
     let r = wl_update::swap_exe(&tmp, &cur);
     let _ = std::fs::remove_file(&tmp);
     r?;
@@ -726,6 +728,11 @@ fn apply_update(u: &wl_update::Update) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0); // survive the old instance (and its terminal) exiting
     }
     cmd.spawn().map_err(|e| format!("installed, but could not relaunch: {e}"))?;
     Ok(())

@@ -3308,6 +3308,7 @@ dependencies = [
 name = "wolf-shell"
 version = "0.1.0"
 dependencies = [
+ "gtk",
  "serde_json",
  "tao",
  "ureq",

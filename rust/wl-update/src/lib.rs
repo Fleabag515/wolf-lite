@@ -190,6 +190,36 @@ pub fn download_verified(u: &Update, dest: &Path) -> Result<(), String> {
     res
 }
 
+/// The file that should be replaced to update this install. Normally the
+/// running exe; for an AppImage the exe lives inside a read-only mount, and the
+/// real file is named by `$APPIMAGE`.
+pub fn running_binary() -> std::io::Result<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    std::env::current_exe()
+}
+
+/// Can we replace `binary` in place? False for system-wide installs (for
+/// example /usr/bin from a .deb), which must be updated by the package manager.
+pub fn can_self_update(binary: &Path) -> Result<(), String> {
+    let dir = binary.parent().ok_or("cannot find the install folder")?;
+    let probe = dir.join(format!(".wl-write-test-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err(format!(
+            "WolfLite is installed in {} which you cannot write to. Update it with your package manager or reinstall.",
+            dir.display()
+        )),
+    }
+}
+
 /// Replace the running executable with `new`. Windows lets a running exe be
 /// renamed but not overwritten, so: current -> current.old, new -> current.
 /// Rolls back if the copy fails. The `.old` file is removed on next start
@@ -334,6 +364,15 @@ mod tests {
         let dest2 = std::env::temp_dir().join(format!("wl-update-test-{}-b", std::process::id()));
         assert!(download_verified(&u2, &dest2).is_err());
         assert!(!dest2.exists(), "failed download must not leave a file");
+    }
+
+    #[test]
+    fn self_update_needs_a_writable_folder() {
+        let dir = std::env::temp_dir().join(format!("wl-update-w-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(can_self_update(&dir.join("app")).is_ok());
+        assert!(can_self_update(&dir.join("missing-dir/app")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -29,6 +29,46 @@ const PORT: u16 = 8090;
 /// runtime via /api/window/chrome?h=N.
 const CHROME_HEIGHT: u32 = 84;
 
+/// Where child webviews live.
+/// Windows/macOS: native children of the window (no container needed).
+/// Linux: a gtk::Fixed inside the window's box. wry's plain child-window mode is
+/// X11-only there; the GTK container works on both X11 and Wayland.
+#[cfg(target_os = "linux")]
+type Container = gtk::Fixed;
+#[cfg(not(target_os = "linux"))]
+type Container = ();
+
+#[cfg(target_os = "linux")]
+fn make_container(window: &tao::window::Window) -> Container {
+    use gtk::prelude::*;
+    use tao::platform::unix::WindowExtUnix;
+    let fixed = gtk::Fixed::new();
+    let vbox = window.default_vbox().expect("tao window has no gtk box");
+    vbox.pack_start(&fixed, true, true, 0);
+    fixed.show_all();
+    fixed
+}
+#[cfg(not(target_os = "linux"))]
+fn make_container(_window: &tao::window::Window) -> Container {}
+
+fn attach<'a>(
+    builder: WebViewBuilder<'a>,
+    window: &'a tao::window::Window,
+    container: &'a Container,
+) -> wry::Result<wry::WebView> {
+    #[cfg(target_os = "linux")]
+    {
+        use wry::WebViewBuilderExtUnix;
+        let _ = window;
+        builder.build_gtk(container)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = container;
+        builder.build_as_child(window)
+    }
+}
+
 struct TabEntry {
     id: u64,
     webview: wry::WebView,
@@ -54,7 +94,7 @@ fn percent_encode_url(url: &str) -> String {
 fn main() {
     // Tidy up after a previous update, and if we were just relaunched by one,
     // wait for the old instance to release the port before starting our server.
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = wl_update::running_binary() {
         wl_update::cleanup_old(&exe);
     }
     if std::env::args().any(|a| a == "--after-update") {
@@ -100,14 +140,19 @@ fn main() {
         .and_then(|v| v["level"].as_u64())
         .unwrap_or(0) as u8;
 
-    let chrome = WebViewBuilder::new()
-        .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
-        .with_initialization_script(&format!("window.WL_PORT={PORT};"))
-        .build_as_child(&window)
-        .expect("chrome webview");
+    let container = make_container(&window);
+    let chrome = attach(
+        WebViewBuilder::new()
+            .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
+            .with_initialization_script(&format!("window.WL_PORT={PORT};")),
+        &window,
+        &container,
+    )
+    .expect("chrome webview");
 
     // Tab 1 — seeded by the server's tab state.
-    let content = WebViewBuilder::new()
+    let content = attach(
+        WebViewBuilder::new()
         .with_url(&start_url)
         .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_DIM={dim0};"))
         .with_initialization_script(include_str!("../assets/defense.js"))
@@ -122,7 +167,7 @@ fn main() {
                 .call();
             }
         })
-        .build_as_child(&window)
+        , &window, &container)
         .expect("content webview");
 
     let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
@@ -133,6 +178,7 @@ fn main() {
         active: 1,
         chrome_h: CHROME_HEIGHT,
         dim: dim0,
+        container,
     };
 
     let initial = window.inner_size();
@@ -169,6 +215,8 @@ struct ShellState {
     chrome_h: u32,
     /// Page dimming level in percent (0 = off), applied to every tab.
     dim: u8,
+    /// Parent for new tab webviews (see [`Container`]).
+    container: Container,
 }
 
 fn handle_command(
@@ -182,7 +230,8 @@ fn handle_command(
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url } => {
             let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_DIM={};", state.dim);
-            let webview = WebViewBuilder::new()
+            let webview = attach(
+                WebViewBuilder::new()
                 .with_url(&url)
                 .with_initialization_script(&init)
                 .with_initialization_script(include_str!("../assets/defense.js"))
@@ -197,7 +246,7 @@ fn handle_command(
                         .call();
                     }
                 })
-                .build_as_child(window)
+                , window, &state.container)
                 .expect("tab webview");
             // hide every other tab, show the new one — then, if split view is
             // active, the server's follow-up SplitLayout re-asserts the panes

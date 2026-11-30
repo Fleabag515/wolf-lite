@@ -1,0 +1,80 @@
+name: shell-linux
+# Build, smoke-test and package the WolfLite shell on Linux (WebKitGTK).
+# The shell uses the system web engine, so the binary stays tiny and links the
+# distro's libwebkit2gtk. Artifacts: .tar.gz (user install), .deb, smoke screenshot.
+on:
+  push:
+    branches: [main, linux-support]
+    paths: ["rust/**", "packaging/linux/**", ".github/workflows/shell-linux.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: System libraries (WebKitGTK, GTK) + headless display tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev xvfb dbus-x11 imagemagick curl
+
+      - name: Build
+        working-directory: rust
+        run: cargo build --release -p wolf-shell
+
+      - name: Size
+        run: ls -l rust/target/release/wolf-shell && strip -s rust/target/release/wolf-shell -o /tmp/wolf-shell.stripped && ls -l /tmp/wolf-shell.stripped
+
+      - name: Smoke test (xvfb + session bus)
+        run: |
+          mkdir -p out
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            bash packaging/linux/smoke.sh "$PWD/rust/target/release/wolf-shell" "$PWD/out/smoke.png"
+
+      - name: Package (.tar.gz + .deb)
+        run: |
+          VER=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          ROOT=wolflite-linux-x86_64
+          mkdir -p $ROOT/bin $ROOT/share/applications $ROOT/share/icons/hicolor/scalable/apps
+          install -m 755 /tmp/wolf-shell.stripped $ROOT/bin/wolf-shell
+          install -m 644 packaging/linux/wolflite.desktop $ROOT/share/applications/
+          install -m 644 docs/brand/wolf-mark.svg $ROOT/share/icons/hicolor/scalable/apps/wolflite.svg
+          install -m 755 packaging/linux/install.sh $ROOT/install.sh
+          tar -czf out/$ROOT-$VER.tar.gz $ROOT
+
+          D=deb/wolflite-shell_${VER}_amd64
+          mkdir -p $D/DEBIAN $D/usr/bin $D/usr/share/applications $D/usr/share/icons/hicolor/scalable/apps
+          install -m 755 /tmp/wolf-shell.stripped $D/usr/bin/wolf-shell
+          install -m 644 packaging/linux/wolflite.desktop $D/usr/share/applications/
+          install -m 644 docs/brand/wolf-mark.svg $D/usr/share/icons/hicolor/scalable/apps/wolflite.svg
+          cat > $D/DEBIAN/control <<EOF
+          Package: wolflite-shell
+          Version: $VER
+          Section: web
+          Priority: optional
+          Architecture: amd64
+          Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+          Maintainer: WolfLite <wolflite@localhost>
+          Description: WolfLite - a tiny, private, fast browser
+           Uses the system WebKitGTK engine. Built-in content blocking, SponsorBlock,
+           local-first search. No telemetry.
+          EOF
+          sed -i 's/^          //' $D/DEBIAN/control
+          dpkg-deb --build --root-owner-group $D out/wolflite-shell_${VER}_amd64.deb
+          ls -l out; sha256sum out/*.tar.gz out/*.deb | tee out/SHA256SUMS
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolflite-shell-linux
+          path: |
+            out/*
+            shell.log
+          if-no-files-found: warn
