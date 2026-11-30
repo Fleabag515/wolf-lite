@@ -86,6 +86,25 @@
     <a class="btn secondary btn-sm" href="/start"><svg class="icon icon-sm"><use href="/icons.svg#home"/></svg>Start</a>
   </header>
 
+  <h2 class="overline">Display</h2>
+  <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Images, video and text colors are not changed. You can also toggle it from the toolbar.</p>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Dim bright pages</div>
+        <div class="list-row-meta">Gentler on the eyes, especially at night</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="dim-on"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Strength</div>
+        <div class="list-row-meta"><span id="dim-val" class="num"></span></div>
+      </div>
+      <input type="range" id="dim-strength" min="5" max="40" step="1" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Dim strength">
+    </div>
+  </div>
+
   <h2 class="overline">Content blocking</h2>
   <p class="page-note">The shell filters at the app layer (engine selectors and request filtering). The Firefox product enforces the same lists at the network layer via etp_engine.</p>
   <div class="list">
@@ -170,6 +189,15 @@ $('save').onclick = async () => {
 (async () => {
   settings = await api('/api/settings');
   render();
+})();
+
+(async () => {
+  const on = document.getElementById('dim-on'), rng = document.getElementById('dim-strength'), val = document.getElementById('dim-val');
+  const show = d => { on.checked = d.on; rng.value = d.strength; val.textContent = d.strength + '%'; };
+  show(await api('/api/dim'));
+  on.onchange = async () => show(await api('/api/dim/set?on=' + (on.checked ? 1 : 0)));
+  rng.oninput = () => { val.textContent = rng.value + '%'; };
+  rng.onchange = async () => show(await api('/api/dim/set?strength=' + rng.value));
 })();
 </script>
 </body>

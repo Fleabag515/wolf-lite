@@ -141,6 +141,7 @@
       </div>
       <button class="btn-icon" id="star" title="Bookmark this page" aria-label="Bookmark this page"><svg class="icon"><use id="staricon" href="/icons.svg#star"/></svg></button>
     </div>
+    <button class="btn-icon" id="dimbtn" title="Dim bright pages" aria-label="Dim bright pages" aria-pressed="false"><svg class="icon"><use href="/icons.svg#contrast"/></svg></button>
     <button class="btn-icon" id="splitbtn" title="Split view" aria-label="Split view" aria-pressed="false"><svg class="icon"><use href="/icons.svg#split"/></svg></button>
     <button class="btn-icon" id="historybtn" title="History" aria-label="History"><svg class="icon"><use href="/icons.svg#history"/></svg></button>
     <button class="btn-icon" id="extbtn" title="Extensions" aria-label="Extensions" aria-expanded="false" aria-controls="shelf"><svg class="icon"><use href="/icons.svg#extensions"/></svg></button>
@@ -271,11 +272,24 @@ async function poll() {
     const sp = tabs.some(t => t.split);
     $('splitbtn').classList.toggle('is-on', sp);
     $('splitbtn').setAttribute('aria-pressed', sp);
+    api('/api/dim').then(showDim).catch(() => {});
     $('splitbtn').title = sp ? 'Exit split view' : (tabs.length > 1 ? 'Split view' : 'Split view (open a second tab first)');
   } catch {}
 }
 setInterval(poll, 400);
 poll();
+
+/* ------------------------------------------------------------- dim bright pages */
+function showDim(d) {
+  $('dimbtn').classList.toggle('is-on', !!d.on);
+  $('dimbtn').setAttribute('aria-pressed', !!d.on);
+  $('dimbtn').title = d.on ? 'Dimming on: click to turn off' : 'Dim bright pages';
+}
+api('/api/dim').then(showDim).catch(() => {});
+$('dimbtn').onclick = async () => {
+  const cur = $('dimbtn').getAttribute('aria-pressed') === 'true';
+  showDim(await api('/api/dim/set?on=' + (cur ? 0 : 1)));
+};
 
 /* ------------------------------------------------------------- address */
 let shownUrl = null;

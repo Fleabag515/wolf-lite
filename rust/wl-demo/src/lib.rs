@@ -72,6 +72,16 @@ pub struct Settings {
     /// SponsorBlock categories that auto-skip (wire names).
     #[serde(default = "default_sb_categories")]
     pub sb_skip_categories: Vec<String>,
+    /// Dim bright pages (background-only; media untouched).
+    #[serde(default)]
+    pub dim_on: bool,
+    /// Dim strength in percent (applied to the whitest backgrounds).
+    #[serde(default = "default_dim_strength")]
+    pub dim_strength: u8,
+}
+
+fn default_dim_strength() -> u8 {
+    16
 }
 
 fn default_sb_categories() -> Vec<String> {
@@ -87,6 +97,8 @@ impl Default for Settings {
         Settings {
             exceptions: Vec::new(),
             sb_skip_categories: default_sb_categories(),
+            dim_on: false,
+            dim_strength: default_dim_strength(),
         }
     }
 }
@@ -164,6 +176,8 @@ pub enum ShellCommand {
     /// Resize the chrome webview to `height` logical px (tab strip + toolbar
     /// + optional extensions shelf); content panes shift below it.
     ChromeHeight { height: u32 },
+    /// Page dimming level in percent for every tab (0 = off).
+    Dim { level: u8 },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1260,10 +1274,43 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 .map(|s| wl_sponsorblock::Category::parse(s))
                 .collect();
             *comps.sb.config.lock().unwrap() = SkipConfig { enabled };
+            let mut incoming = incoming;
+            {
+                // The settings form doesn't own display options: keep them.
+                let cur = comps.settings.lock().unwrap();
+                incoming.dim_on = cur.dim_on;
+                incoming.dim_strength = cur.dim_strength;
+            }
             let persisted = incoming.clone();
             *comps.settings.lock().unwrap() = incoming;
             let _ = persisted.save();
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        // Page dimming: GET state, or ?on=0|1 and/or ?strength=5..40 to change.
+        "/api/dim" | "/api/dim/set" => {
+            let snapshot = {
+                let mut st = comps.settings.lock().unwrap();
+                if route == "/api/dim/set" {
+                    if let Some(v) = query_get(&params, "on") {
+                        st.dim_on = v == "1";
+                    }
+                    if let Some(n) = query_get(&params, "strength").and_then(|v| v.parse::<u8>().ok()) {
+                        st.dim_strength = n.clamp(5, 40);
+                    }
+                    let _ = st.save();
+                }
+                st.clone()
+            };
+            let level = if snapshot.dim_on { snapshot.dim_strength } else { 0 };
+            if route == "/api/dim/set" {
+                if let Some(tx) = &comps.shell_tx {
+                    let _ = tx.send(ShellCommand::Dim { level });
+                }
+            }
+            json_ok(&mut stream, serde_json::json!({
+                "on": snapshot.dim_on, "strength": snapshot.dim_strength, "level": level
+            }));
         }
 
         "/api/history" => {

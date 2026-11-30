@@ -77,6 +77,15 @@ fn main() {
         .expect("window");
 
     let start_url = format!("http://127.0.0.1:{PORT}/start");
+    // Page-dim level (0 = off) from saved settings, so new pages dim from first paint.
+    let dim0 = ureq::get(&format!("http://127.0.0.1:{PORT}/api/dim"))
+        .timeout(std::time::Duration::from_secs(2))
+        .call()
+        .ok()
+        .and_then(|r| r.into_string().ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["level"].as_u64())
+        .unwrap_or(0) as u8;
 
     let chrome = WebViewBuilder::new()
         .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
@@ -87,8 +96,9 @@ fn main() {
     // Tab 1 — seeded by the server's tab state.
     let content = WebViewBuilder::new()
         .with_url(&start_url)
-        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;"))
+        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_DIM={dim0};"))
         .with_initialization_script(include_str!("../assets/defense.js"))
+        .with_initialization_script(include_str!("../assets/dim.js"))
         .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
             if matches!(ev, wry::PageLoadEvent::Finished) {
                 let _ = ureq::get(&format!(
@@ -109,6 +119,7 @@ fn main() {
         split_right: None,
         active: 1,
         chrome_h: CHROME_HEIGHT,
+        dim: dim0,
     };
 
     let initial = window.inner_size();
@@ -143,6 +154,8 @@ struct ShellState {
     active: u64,
     /// Chrome webview height in logical px.
     chrome_h: u32,
+    /// Page dimming level in percent (0 = off), applied to every tab.
+    dim: u8,
 }
 
 fn handle_command(
@@ -155,11 +168,12 @@ fn handle_command(
 ) {
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url } => {
-            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};");
+            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_DIM={};", state.dim);
             let webview = WebViewBuilder::new()
                 .with_url(&url)
                 .with_initialization_script(&init)
                 .with_initialization_script(include_str!("../assets/defense.js"))
+                .with_initialization_script(include_str!("../assets/dim.js"))
                 .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
                     if matches!(ev, wry::PageLoadEvent::Finished) {
                         let _ = ureq::get(&format!(
@@ -217,6 +231,13 @@ fn handle_command(
                 let _ = e.webview.set_visible(visible);
             }
             apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
+        }
+
+        wl_demo::ShellCommand::Dim { level } => {
+            state.dim = level;
+            for e in tabs.values() {
+                let _ = e.webview.evaluate_script(&format!("window.__wlDim&&window.__wlDim({level})"));
+            }
         }
 
         wl_demo::ShellCommand::WindowMinimize => {
