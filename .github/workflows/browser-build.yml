@@ -129,7 +129,8 @@ jobs:
       ARCH: x86_64
       VERSION: ${{ inputs.version }}
       SOURCE_URL: https://github.com/Fleabag515/wolflite-source/releases/download/v${{ inputs.version }}/librewolf-${{ inputs.version }}.source.tar.gz
-      WORKDIR: /opt/bsys6-work
+      # NOT under /o*: clang-cl reads '/opt/...' source paths as its /o option ("no input files")
+      WORKDIR: /builds/bsys6-work
       IMAGE: ghcr.io/fleabag515/bsys6:windows
     steps:
       - uses: actions/checkout@v4
@@ -167,7 +168,7 @@ jobs:
             -e SIGNING_KEY= \
             -e VERBOSE \
             -v bsys6-home:/root \
-            -v bsys6-work:/opt/bsys6-work \
+            -v bsys6-work:"$WORKDIR" \
             -v "$GITHUB_WORKSPACE":/job -w /job/bsys6 \
             "$IMAGE" "$@"
           EOF
