@@ -11,6 +11,32 @@ Source-pipeline repo: **github.com/Fleabag515/wolflite-source**
 
 ---
 
+## 0. Live state at handoff (read this if resuming mid-flight)
+
+- **Source tarball v161.0-2**: building/compressing at
+  `E:\wolf-work\build\librewolf-161.0-2.source.tar.gz` (background task).
+  When it completes: run the staged script `/tmp/release-and-dispatch.sh`
+  (recreates sha256 if missing → creates release **v161.0-2** on
+  wolflite-source → uploads tarball + sha256sum → dispatches browser-build
+  for **windows** and **linux** at version=161.0-2). Then arm a background
+  watcher on the runs (5-min API polls; pattern: poll
+  `/actions/runs?event=workflow_dispatch`, on failure pull job logs via
+  `/actions/jobs/<id>/logs`).
+- **Windows dind fix**: implemented (workflow `build-windows` job). First
+  dispatch failed on the `./bsys6` argument bug (debug trail #8) — already
+  fixed in the workflow; v161.0-2 is its first real test.
+- **Split view shipped uncommitted→committed (c0ebece), compile-clean but
+  RUNTIME-UNVERIFIED**: `/api/tabs/split` toggle, `ShellCommand::SplitLayout`,
+  split-aware `apply_layout` in wolf-shell, chrome ⬓ button + tab badge.
+  On resume: `cargo test --workspace` (full suite was interrupted), then
+  launch `wolf-shell` and verify side-by-side panes via screenshot; check
+  toggle-off, activate-while-split, and close-split-pane paths.
+- First dind run (46409655507) failed pre-build on the argument bug — no
+  signal yet on whether seccomp=unconfined fixes wine; that's what the
+  v161.0-2 dispatch answers.
+
+---
+
 ## 1. The vision (read this first)
 
 WolfLite is a **frontier browser** — a commercial-quality, high-end product
