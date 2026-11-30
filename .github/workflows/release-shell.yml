@@ -1,0 +1,106 @@
+name: release-shell
+# Build the shell for Windows and Linux and put the files in a DRAFT release.
+# Draft + (for tags containing '-', e.g. v0.1.0-rc1) prerelease: not public and not
+# offered to anyone by the updater. Publish it from the GitHub UI when it is ready.
+# Update manifests (latest.json) are signed locally, never in CI: the private key
+# stays off the runners. See docs/UPDATES.md.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v0.1.0-rc1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    uses: ./.github/workflows/shell-linux.yml
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Test
+        working-directory: rust
+        run: cargo test --workspace
+      - name: Build
+        working-directory: rust
+        run: cargo build --release -p wolf-shell
+      - name: Smoke test (starts the app, drives its local API, screenshots the desktop)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $env:WOLFLITE_DATA_DIR = "$PWD\smoke-data"
+          $p = Start-Process -PassThru "$PWD\rust\target\release\wolf-shell.exe"
+          $api = "http://127.0.0.1:8090"; $fails = 0
+          function Check($name, $ok) { if ($ok) { "PASS: $name" } else { "FAIL: $name"; $script:fails++ } }
+          $up = $false
+          foreach ($i in 1..40) { try { Invoke-RestMethod "$api/api/tabs" | Out-Null; $up = $true; break } catch { Start-Sleep -Milliseconds 500 } }
+          Check "component server up" $up
+          if ($up) {
+            Invoke-RestMethod "$api/api/tabs/new?url=https://example.com" | Out-Null
+            $title = $false
+            foreach ($i in 1..30) { if ((Invoke-RestMethod "$api/api/tabs").tabs.title -contains "Example Domain") { $title = $true; break }; Start-Sleep 1 }
+            Check "external https page loaded and reported its title" $title
+            Check "split view" ((Invoke-RestMethod "$api/api/tabs/split?id=1").ok)
+            Check "dim api" ((Invoke-RestMethod "$api/api/dim/set?on=1&strength=20").level -eq 20)
+            Check "import scan" ($null -ne (Invoke-RestMethod "$api/api/import/scan"))
+            Check "update api" ($null -ne (Invoke-RestMethod "$api/api/update").current)
+            # a web page must not be able to read the app's data
+            try { Invoke-WebRequest "$api/api/history" -Headers @{ "Sec-Fetch-Site" = "cross-site"; "Origin" = "https://evil.example" } -UseBasicParsing | Out-Null; Check "cross-site request blocked" $false }
+            catch { Check "cross-site request blocked" ($_.Exception.Response.StatusCode.value__ -eq 403) }
+            Check "data written to the data dir" (Test-Path "$PWD\smoke-data\settings.json")
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\out\smoke-windows.png")
+          Check "shell still running" (-not $p.HasExited)
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if ($fails -gt 0) { "SMOKE FAILED ($fails)"; exit 1 } else { "SMOKE OK" }
+      - name: Package
+        run: |
+          VER=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          cp rust/target/release/wolf-shell.exe out/wolf-shell-windows-x86_64.exe
+          mkdir -p wolflite-windows-x86_64
+          cp rust/target/release/wolf-shell.exe wolflite-windows-x86_64/WolfLite.exe
+          cp docs/brand/wolf-mark.svg wolflite-windows-x86_64/
+          7z a -tzip "out/wolflite-windows-x86_64-$VER.zip" wolflite-windows-x86_64 > /dev/null
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wolflite-shell-windows
+          path: out/*
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p files
+          find assets -type f ! -name 'smoke*.png' ! -name 'shell.log' ! -name SHA256SUMS -exec cp {} files/ \;
+          (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          PRE=""; case "$TAG" in *-*) PRE="--prerelease";; esac
+          gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --draft $PRE \
+            --title "WolfLite $TAG" \
+            --notes "Draft build from CI. Windows (.zip, bare .exe) and Linux (.tar.gz, .deb, bare binary). Verify with SHA256SUMS."

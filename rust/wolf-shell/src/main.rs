@@ -187,8 +187,11 @@ fn main() {
         .unwrap_or(0) as u8;
 
     let container = make_container(&window);
+    // The web engine's profile (cookies, site storage) lives in WolfLite's data
+    // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
+    let mut web_context = wry::WebContext::new(Some(wl_demo::data_dir().join("webview")));
     let chrome = attach(
-        WebViewBuilder::new()
+        WebViewBuilder::with_web_context(&mut web_context)
             .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
             .with_initialization_script(&format!("window.WL_PORT={PORT};")),
         &window,
@@ -198,7 +201,7 @@ fn main() {
 
     // Tab 1 — seeded by the server's tab state.
     let content = attach(
-        with_bridge(WebViewBuilder::new(), 1, event_loop.create_proxy())
+        with_bridge(WebViewBuilder::with_web_context(&mut web_context), 1, event_loop.create_proxy())
         .with_url(&start_url)
         .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_DIM={dim0};{}", ipc_flag()))
         .with_initialization_script(include_str!("../assets/defense.js"))
@@ -226,6 +229,7 @@ fn main() {
         dim: dim0,
         container,
         proxy: event_loop.create_proxy(),
+        web_context,
     };
 
     let initial = window.inner_size();
@@ -266,6 +270,8 @@ struct ShellState {
     container: Container,
     /// Lets per-tab bridges (Linux) send results back into the event loop.
     proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+    /// Shared engine profile for every webview.
+    web_context: wry::WebContext,
 }
 
 fn handle_command(
@@ -280,7 +286,7 @@ fn handle_command(
         wl_demo::ShellCommand::NewTab { tab_id, url } => {
             let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_DIM={};{}", state.dim, ipc_flag());
             let webview = attach(
-                with_bridge(WebViewBuilder::new(), tab_id, state.proxy.clone())
+                with_bridge(WebViewBuilder::with_web_context(&mut state.web_context), tab_id, state.proxy.clone())
                 .with_url(&url)
                 .with_initialization_script(&init)
                 .with_initialization_script(include_str!("../assets/defense.js"))

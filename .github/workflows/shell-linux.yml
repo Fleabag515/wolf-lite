@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths: ["rust/**", "packaging/linux/**", ".github/workflows/shell-linux.yml"]
   workflow_dispatch:
+  workflow_call:   # reused by release-shell.yml
 
 jobs:
   build:
@@ -47,6 +48,8 @@ jobs:
           install -m 644 docs/brand/wolf-mark.svg $ROOT/share/icons/hicolor/scalable/apps/wolflite.svg
           install -m 755 packaging/linux/install.sh $ROOT/install.sh
           tar -czf out/$ROOT-$VER.tar.gz $ROOT
+          # the bare binary is what the in-app updater downloads
+          install -m 755 /tmp/wolf-shell.stripped out/wolf-shell-linux-x86_64
 
           D=deb/wolflite-shell_${VER}_amd64
           mkdir -p $D/DEBIAN $D/usr/bin $D/usr/share/applications $D/usr/share/icons/hicolor/scalable/apps

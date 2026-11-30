@@ -113,7 +113,7 @@ impl Default for Settings {
 
 impl Settings {
     fn path() -> std::path::PathBuf {
-        std::env::temp_dir().join("wl-demo").join("settings.json")
+        data_dir().join("settings.json")
     }
 
     pub fn load() -> Self {
@@ -124,11 +124,7 @@ impl Settings {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, serde_json::to_vec_pretty(self)?)
+        write_atomic(&Self::path(), &serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -308,7 +304,7 @@ impl Default for SbState {
 }
 
 fn cache_path() -> std::path::PathBuf {
-    std::env::temp_dir().join("wl-demo").join("sb-cache.json")
+    data_dir().join("sb-cache.json")
 }
 
 // ---------------------------------------------------------------------------
@@ -719,7 +715,7 @@ pub struct BookmarksStore;
 
 impl BookmarksStore {
     fn path() -> std::path::PathBuf {
-        std::env::temp_dir().join("wl-demo").join("bookmarks.json")
+        data_dir().join("bookmarks.json")
     }
 
     pub fn load() -> Vec<Bookmark> {
@@ -730,12 +726,66 @@ impl BookmarksStore {
     }
 
     pub fn save(v: &[Bookmark]) -> std::io::Result<()> {
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, serde_json::to_vec_pretty(v)?)
+        write_atomic(&Self::path(), &serde_json::to_vec_pretty(v)?)
     }
+}
+
+/// The per-user folder that holds WolfLite's data: settings, bookmarks, imported
+/// history, caches and the web engine's profile (cookies, site storage).
+///   Windows  %APPDATA%\WolfLite
+///   macOS    ~/Library/Application Support/WolfLite
+///   Linux    $XDG_DATA_HOME/wolflite  (default ~/.local/share/wolflite)
+/// `WOLFLITE_DATA_DIR` overrides it (tests, portable installs). The first call
+/// creates the folder (owner-only on Unix) and copies over data that earlier
+/// builds kept in the temp folder.
+pub fn data_dir() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        let overridden = env("WOLFLITE_DATA_DIR");
+        let dir = overridden.clone().unwrap_or_else(|| {
+            if cfg!(windows) {
+                env("APPDATA").map(|p| p.join("WolfLite"))
+            } else if cfg!(target_os = "macos") {
+                env("HOME").map(|p| p.join("Library/Application Support/WolfLite"))
+            } else {
+                env("XDG_DATA_HOME")
+                    .or_else(|| env("HOME").map(|h| h.join(".local/share")))
+                    .map(|p| p.join("wolflite"))
+            }
+            .unwrap_or_else(|| std::env::temp_dir().join("wolflite"))
+        });
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        if overridden.is_none() {
+            let legacy = std::env::temp_dir().join("wl-demo");
+            for name in ["settings.json", "bookmarks.json", "imported-history.json", "sb-cache.json"] {
+                let (from, to) = (legacy.join(name), dir.join(name));
+                if from.is_file() && !to.exists() {
+                    let _ = std::fs::copy(&from, &to);
+                }
+            }
+        }
+        dir
+    })
+    .clone()
+}
+
+/// Write a file so a crash or power loss can never leave it half-written:
+/// write a sibling temp file, then rename it over the target.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
 }
 
 /// This build's version (workspace version).
@@ -805,7 +855,7 @@ pub struct ImportedHistoryStore;
 
 impl ImportedHistoryStore {
     fn path() -> std::path::PathBuf {
-        std::env::temp_dir().join("wl-demo").join("imported-history.json")
+        data_dir().join("imported-history.json")
     }
     pub fn load() -> Vec<HistoryEntry> {
         #[derive(serde::Deserialize)]
@@ -819,12 +869,8 @@ impl ImportedHistoryStore {
             .collect()
     }
     pub fn save(v: &[HistoryEntry]) {
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(b) = serde_json::to_vec(v) {
-            let _ = std::fs::write(path, b);
+            let _ = write_atomic(&Self::path(), &b);
         }
     }
     pub fn clear() {
@@ -1717,6 +1763,34 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
 
+    /// Keep tests away from the real user data folder.
+    fn isolate() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let d = std::env::temp_dir().join(format!("wolflite-test-data-{}", std::process::id()));
+            std::env::set_var("WOLFLITE_DATA_DIR", d);
+        });
+    }
+
+    #[test]
+    fn data_dir_is_per_user_and_writes_are_atomic() {
+        isolate();
+        let d = data_dir();
+        assert!(d.is_dir());
+        assert!(d.starts_with(std::env::temp_dir()), "test override in effect");
+        let f = d.join("atomic.json");
+        write_atomic(&f, b"one").unwrap();
+        write_atomic(&f, b"two").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"two");
+        assert!(!d.join("atomic.json.tmp").exists(), "no temp file left behind");
+        // settings and bookmarks round-trip through the new location
+        let b = vec![Bookmark { title: "t".into(), url: "https://a.test".into(), ts: 1 }];
+        BookmarksStore::save(&b).unwrap();
+        assert_eq!(BookmarksStore::load().len(), 1);
+        assert!(d.join("bookmarks.json").is_file());
+        let _ = std::fs::remove_file(&f);
+    }
+
     #[test]
     fn gate_rules() {
         let (h, local, site) = (Some("127.0.0.1:8090"), Some("http://127.0.0.1:8090"), Some("cross-site"));
@@ -1752,6 +1826,7 @@ mod tests {
 
     #[test]
     fn server_blocks_cross_site_api_but_serves_pages_and_page_endpoints() {
+        isolate();
         let port = {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
