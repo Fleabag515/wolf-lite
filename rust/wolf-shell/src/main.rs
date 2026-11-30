@@ -23,7 +23,11 @@ use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
 
 const PORT: u16 = 8090;
-const CHROME_HEIGHT: u32 = 84; // tab strip (44) + toolbar (40)
+/// Default chrome webview height in logical px: tab strip (40) + toolbar (44).
+/// Must match --strip-h + --bar-h in assets/chrome.html. Scaled by the
+/// window DPI factor in apply_layout; the extensions shelf can grow it at
+/// runtime via /api/window/chrome?h=N.
+const CHROME_HEIGHT: u32 = 84;
 
 struct TabEntry {
     id: u64,
@@ -104,10 +108,11 @@ fn main() {
     let mut state = ShellState {
         split_right: None,
         active: 1,
+        chrome_h: CHROME_HEIGHT,
     };
 
     let initial = window.inner_size();
-    apply_layout(&chrome, &tabs, &state, initial);
+    apply_layout(&chrome, &tabs, &state, initial, window.scale_factor());
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -120,7 +125,7 @@ fn main() {
             Event::WindowEvent {
                 event: WindowEvent::Resized(size),
                 ..
-            } => apply_layout(&chrome, &tabs, &state, size),
+            } => apply_layout(&chrome, &tabs, &state, size, window.scale_factor()),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -136,6 +141,8 @@ struct ShellState {
     split_right: Option<u64>,
     /// The active (left pane / single-view) tab.
     active: u64,
+    /// Chrome webview height in logical px.
+    chrome_h: u32,
 }
 
 fn handle_command(
@@ -173,7 +180,7 @@ fn handle_command(
             let _ = webview.set_visible(true);
             tabs.insert(tab_id, TabEntry { id: tab_id, webview });
             state.active = tab_id;
-            apply_layout(chrome, tabs, state, window.inner_size());
+            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
         }
 
         wl_demo::ShellCommand::ActivateTab { tab_id } => {
@@ -192,7 +199,7 @@ fn handle_command(
             }
             // If the split pane itself closed, the server follows up with a
             // SplitLayout{right: None}; geometry otherwise unchanged.
-            apply_layout(chrome, tabs, state, window.inner_size());
+            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
         }
 
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
@@ -209,7 +216,7 @@ fn handle_command(
                 let visible = Some(e.id) == right || e.id == left;
                 let _ = e.webview.set_visible(visible);
             }
-            apply_layout(chrome, tabs, state, window.inner_size());
+            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
         }
 
         wl_demo::ShellCommand::WindowMinimize => {
@@ -231,6 +238,11 @@ fn handle_command(
         wl_demo::ShellCommand::WindowDrag => {
             let _ = window.drag_window();
         }
+
+        wl_demo::ShellCommand::ChromeHeight { height } => {
+            state.chrome_h = height;
+            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
+        }
     }
 }
 
@@ -239,12 +251,14 @@ fn apply_layout(
     tabs: &HashMap<u64, TabEntry>,
     state: &ShellState,
     size: tao::dpi::PhysicalSize<u32>,
+    scale: f64,
 ) {
+    let chrome_px = (state.chrome_h as f64 * scale).round() as u32;
     let _ = chrome.set_bounds(wry::Rect {
         position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(0, 0)),
-        size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(size.width, CHROME_HEIGHT)),
+        size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(size.width, chrome_px)),
     });
-    let height = size.height.saturating_sub(CHROME_HEIGHT);
+    let height = size.height.saturating_sub(chrome_px);
     let (left_w, right_w) = match state.split_right {
         Some(_) => (size.width / 2, size.width - size.width / 2),
         None => (size.width, 0),
@@ -259,7 +273,7 @@ fn apply_layout(
         let _ = e.webview.set_bounds(wry::Rect {
             position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(
                 x,
-                CHROME_HEIGHT as i32,
+                chrome_px as i32,
             )),
             size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(w, height)),
         });

@@ -2,61 +2,93 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WolfLite — about</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
-  body { max-width: 760px; margin: 0 auto; padding: 26px 18px 40px; }
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }
-  header img { width: 46px; height: 46px; }
-  h1 { font-size: 22px; margin: 0; }
-  h1 span { color: var(--accent); }
-  .tagline { color: var(--dim); margin: 2px 0 24px; }
-  h2 { font-size: 14px; color: var(--accent); margin: 26px 0 8px; }
-  .stat { display: flex; justify-content: space-between; padding: 8px 4px; border-bottom: 1px solid var(--edge); font-size: 13px; }
-  .stat b { font-family: ui-monospace, monospace; font-weight: 600; color: var(--accent2); }
-  .legal { color: var(--dim); font-size: 12px; line-height: 1.7; }
-  .legal b { color: var(--ink); }
+  body { max-width: 720px; margin: 0 auto; padding: var(--space-10) var(--space-6) var(--space-16); }
+  header { display: flex; align-items: center; gap: var(--space-3); }
+  header img { width: 32px; height: 32px; flex: 0 0 auto; }
+  h1 { margin: 0; }
+  .version { margin-top: 2px; }
+  .tagline { margin: var(--space-6) 0 0; color: var(--text-2); }
+  .section { margin: var(--space-10) 0 0; }
+  .list-row-meta { white-space: normal; line-height: var(--lh-sm); margin-top: 2px; }
+  .stat {
+    display: flex; justify-content: space-between; align-items: center; gap: var(--space-4);
+    min-height: 44px; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border);
+    font-size: var(--fs-base); color: var(--text-2);
+  }
+  .stat:first-child { border-top: 0; }
+  .stat b {
+    font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: var(--fw-medium);
+    color: var(--text); font-variant-numeric: tabular-nums; text-align: right;
+  }
+  .legal { color: var(--text-3); font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  .legal p { margin: 0 0 var(--space-3); }
+  .legal p:last-child { margin-bottom: 0; }
+  .legal b { color: var(--text-2); font-weight: var(--fw-medium); }
+  .back { margin-top: var(--space-10); }
 </style>
 </head>
 <body>
   <header>
     <img src="/wolf-mark.svg" alt="WolfLite">
-    <h1>🐺 <span>WolfLite</span> shell</h1>
+    <div>
+      <h1 class="title">WolfLite</h1>
+      <div class="small faint version">Version 0.1.0</div>
+    </div>
   </header>
-  <div class="tagline">LibreWolf, minus the weight — component demo shell</div>
+  <p class="lead tagline">LibreWolf, minus the weight. Component demo shell.</p>
 
-  <h2>Live components</h2>
-  <div class="card" id="stats"></div>
+  <section class="section" aria-labelledby="principles-title">
+    <h2 class="section-title" id="principles-title">Principles</h2>
+    <div class="list">
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title">No telemetry</div>
+          <div class="list-row-meta">No usage data, view counts or user IDs leave this machine.</div>
+        </div>
+      </div>
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title">Built-in blocking</div>
+          <div class="list-row-meta">Network and cosmetic filtering run natively, with no extension to install.</div>
+        </div>
+      </div>
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title">SponsorBlock</div>
+          <div class="list-row-meta">Sponsor segments are skipped using a 4-character hash prefix, so the video ID stays on this machine.</div>
+        </div>
+      </div>
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title">Local-first search</div>
+          <div class="list-row-meta">History, bookmarks, tabs and downloads are searched on this machine. Suggestions are never sent until you press Enter.</div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-  <h2>Engine benchmarks</h2>
-  <div class="card">
-    <div class="stat"><span>URL match p95 — real EasyList + EasyPrivacy (137,607 lines)</span><b>4.1 µs</b></div>
-    <div class="stat"><span>URL match p50</span><b>2.5 µs</b></div>
-    <div class="stat"><span>Engine build from production lists</span><b>103 ms</b></div>
-    <div class="stat"><span>Cosmetic selectors on a typical page</span><b>431</b></div>
-    <div class="stat"><span>50-tab session restore (file pipeline)</span><b>74–122 µs</b></div>
-    <div class="stat"><span>Unified search p95 @ 10k docs (budget 50 ms)</span><b>&lt; 50 ms ✓</b></div>
+  <section class="section" aria-labelledby="status-title">
+    <h2 class="section-title" id="status-title">Live status</h2>
+    <div class="list" id="stats"></div>
+  </section>
+
+  <section class="section" aria-labelledby="legal-title">
+    <h2 class="section-title" id="legal-title">Licenses and attribution</h2>
+    <div class="legal">
+      <p><b>WolfLite</b> code: Mozilla Public License 2.0.</p>
+      <p><b>Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from <a href="https://sponsor.ajay.app/">https://sponsor.ajay.app/</a></b></p>
+      <p>Engine lineage: <b>adblock</b> crate (Brave adblock-rust, MPL-2.0) — the same lineage Firefox ships in-tree as etp_engine. Build tooling base: LibreWolf (MPL-2.0). Filter lists are runtime data under their own licenses.</p>
+      <p><b>WolfLite is not affiliated with Mozilla or the LibreWolf project.</b></p>
+    </div>
+  </section>
+
+  <div class="back">
+    <a class="btn secondary" href="/start"><svg class="icon" aria-hidden="true"><use href="/icons.svg#home"/></svg>Back to start</a>
   </div>
-
-  <h2>Privacy</h2>
-  <div class="card legal">
-    Everything in this shell runs locally. Suggestions are computed from your data and
-    <b>never sent anywhere until Enter</b>. SponsorBlock lookups use a 4-character
-    SHA-256 hash prefix (k-anonymity) — the video ID never leaves the machine — and the
-    client is read-only: no userID, no submissions, no view telemetry.
-  </div>
-
-  <h2>Licenses &amp; attribution</h2>
-  <div class="card legal">
-    <b>WolfLite</b> code: Mozilla Public License 2.0.<br><br>
-    <b>Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/</b><br><br>
-    Engine lineage: <b>adblock</b> crate (Brave adblock-rust, MPL-2.0) — the same lineage
-    Firefox ships in-tree as etp_engine. Build tooling base: LibreWolf (MPL-2.0).
-    Filter lists are runtime data under their own licenses.<br><br>
-    <b>WolfLite is not affiliated with Mozilla or the LibreWolf project.</b>
-  </div>
-
-  <div style="margin-top:18px"><a class="btn secondary" href="/start">⌂ back to start</a></div>
 <script>
 (async () => {
   const s = await fetch('http://127.0.0.1:' + window.WL_PORT + '/api/stats').then(r => r.json());

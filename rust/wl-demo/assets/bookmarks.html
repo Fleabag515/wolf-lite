@@ -2,31 +2,50 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WolfLite — bookmarks</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
-  body { max-width: 760px; margin: 0 auto; padding: 26px 18px 40px; }
-  header { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
-  header img { width: 30px; height: 30px; }
-  h1 { font-size: 20px; margin: 0; flex: 1; }
-  .meta { color: var(--dim); font-size: 12.5px; margin-bottom: 14px; }
-  .item { display: flex; align-items: center; gap: 10px; padding: 9px 12px;
-          border-bottom: 1px solid var(--edge); }
-  .item:hover { background: var(--panel); }
-  .item a { font-weight: 600; }
-  .item .u { color: var(--dim); font-size: 12px; font-family: ui-monospace, monospace; flex: 1; }
-  .item button { padding: 3px 10px; }
-  .empty { color: var(--dim); padding: 30px; text-align: center; border: 1px dashed var(--edge);
-           border-radius: 12px; margin-top: 12px; }
+  body { max-width: 720px; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-16); }
+
+  .page-head { display: flex; align-items: center; gap: var(--space-3); }
+  .page-head img { width: 28px; height: 28px; flex: 0 0 auto; }
+  .page-head .title { margin: 0; flex: 1; min-width: 0; }
+  .page-head nav { display: flex; gap: var(--space-1); }
+
+  .meta { margin: var(--space-1) 0 0; font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-3); }
+
+  .toolbar { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-6) 0 var(--space-3); }
+  .search { position: relative; flex: 1; min-width: 0; }
+  .search .icon { position: absolute; left: var(--space-3); top: 50%; transform: translateY(-50%); color: var(--text-3); }
+  .search input { padding-left: calc(var(--space-3) + 16px + var(--space-2)); background: var(--surface); }
+
+  .btn-icon.danger:hover { color: var(--danger); background: var(--danger-soft); }
+
+  .list-row:hover { background: var(--surface-2); }
+  .row-icon { color: var(--text-3); }
+  a.list-row-title { display: block; color: var(--text); }
+  a.list-row-title:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+  .empty { margin-top: 0; padding: var(--space-10) var(--space-6); font-size: var(--fs-base); }
+  .empty .icon { display: block; margin: 0 auto var(--space-3); color: var(--text-3); }
 </style>
 </head>
 <body>
-  <header>
+  <header class="page-head">
     <img src="/wolf-mark.svg" alt="">
-    <h1>Bookmarks</h1>
-    <a class="btn secondary" href="/start">⌂ start</a>
+    <h1 class="title">Bookmarks</h1>
+    <nav>
+      <a class="btn btn-ghost btn-sm" href="/start"><svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#home"/></svg>Start</a>
+    </nav>
   </header>
-  <div class="meta">Bookmarks feed the unified search index — press ★ in the toolbar on any page to add it here.</div>
+  <div class="meta">Bookmarks feed the unified search index. Use the star in the address bar to save a page.</div>
+  <div class="toolbar">
+    <label class="search">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#search"/></svg>
+      <input type="search" placeholder="Filter bookmarks" aria-label="Filter bookmarks">
+    </label>
+  </div>
   <div id="list"></div>
 <script>
 const api = (p) => fetch('http://127.0.0.1:' + window.WL_PORT + p).then(r => r.json());
@@ -36,16 +55,31 @@ async function load() {
   const d = await api('/api/bookmarks');
   const list = document.getElementById('list');
   list.innerHTML = d.bookmarks.length
-    ? d.bookmarks.map(b => `<div class="item"><a href="${esc(b.url)}">${esc(b.title.length > 60 ? b.title.slice(0, 60) + '…' : b.title)}</a>
-        <span class="u">${esc(b.url)}</span>
-        <button class="secondary" data-url="${esc(b.url)}">remove</button></div>`).join('')
-    : '<div class="empty">No bookmarks yet — hit ★ in the toolbar on any page. Bookmarks are searchable from the unified field.</div>';
+    ? '<div class="list">' + d.bookmarks.map(b => `<div class="list-row">
+        <svg class="icon row-icon" aria-hidden="true"><use href="/icons.svg#globe"/></svg>
+        <div class="list-row-main"><a class="list-row-title" href="${esc(b.url)}">${esc(b.title.length > 60 ? b.title.slice(0, 60) + '…' : b.title)}</a>
+        <div class="list-row-meta">${esc(b.url)}</div></div>
+        <button class="btn-icon danger" data-url="${esc(b.url)}" title="Remove bookmark" aria-label="Remove bookmark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#trash"/></svg></button></div>`).join('') + '</div>'
+    : '<div class="empty"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#bookmark"/></svg>No bookmarks yet. Use the star in the address bar to save a page.</div>';
   list.querySelectorAll('[data-url]').forEach(b => b.onclick = async () => {
     await api('/api/bookmarks/toggle?url=' + encodeURIComponent(b.dataset.url));
     load();
   });
 }
-load();
+load().then(applyFilter);
+
+function applyFilter() {
+  const q = (document.querySelector('input[type=search],input[type=text]') || {value: ''}).value.trim().toLowerCase();
+  const rows = document.querySelectorAll('#list .list-row');
+  let shown = 0;
+  rows.forEach(r => { const hit = !q || r.textContent.toLowerCase().includes(q); r.hidden = !hit; if (hit) shown++; });
+  let n = document.getElementById('nomatch');
+  if (rows.length && !shown) {
+    if (!n) { n = document.createElement('div'); n.id = 'nomatch'; n.className = 'empty'; document.getElementById('list').appendChild(n); }
+    n.textContent = 'No matches.';
+  } else if (n) n.remove();
+}
+document.addEventListener('input', e => { if (e.target.matches('input')) applyFilter(); });
 </script>
 </body>
 </html>

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WolfLite — import</title>
+<link rel="stylesheet" href="/ui.css">
+<style>
+  body { max-width: 720px; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-16); }
+
+  .page-head { display: flex; align-items: center; gap: var(--space-3); }
+  .page-head img { width: 28px; height: 28px; flex: 0 0 auto; }
+  .page-head .title { margin: 0; flex: 1; min-width: 0; }
+  .lead-text { margin: var(--space-2) 0 var(--space-6); color: var(--text-2); font-size: var(--fs-base); line-height: var(--lh-base); }
+
+  .pick { display: flex; align-items: center; gap: var(--space-3); cursor: pointer; }
+  .pick input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; accent-color: var(--accent-solid); }
+  .mono-tile { width: 28px; height: 28px; flex: 0 0 auto; display: grid; place-items: center; border-radius: var(--radius-sm);
+               background: var(--surface-3); color: var(--text-2); font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
+
+  .what { display: flex; align-items: center; gap: var(--space-6); margin: var(--space-6) 0 var(--space-4); }
+  .what label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-base); cursor: pointer; }
+  .what input { accent-color: var(--accent-solid); width: 16px; height: 16px; margin: 0; }
+
+  .actions { display: flex; align-items: center; gap: var(--space-3); }
+  .status { color: var(--text-2); font-size: var(--fs-base); }
+  .done { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+  .done .icon { color: var(--success); margin-top: 2px; }
+  .done p { margin: 0; }
+  .done .next { margin-top: var(--space-2); display: flex; gap: var(--space-2); }
+  .fine { margin-top: var(--space-8); color: var(--text-3); font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  .err { color: var(--danger); }
+  .empty { padding: var(--space-10) var(--space-6); font-size: var(--fs-base); }
+  .empty .icon { display: block; margin: 0 auto var(--space-3); color: var(--text-3); }
+</style>
+</head>
+<body>
+  <header class="page-head">
+    <img src="/wolf-mark.svg" alt="">
+    <h1 class="title">Import from another browser</h1>
+    <a class="btn btn-ghost btn-sm" href="/start">Start</a>
+  </header>
+  <p class="lead-text">We looked for browsers on this computer. Pick what to bring over. Everything is read locally and nothing leaves this machine.</p>
+
+  <div id="found"><div class="empty dim">Scanning…</div></div>
+
+  <div id="controls" hidden>
+    <div class="what">
+      <label><input type="checkbox" id="w-bookmarks" checked> Bookmarks</label>
+      <label><input type="checkbox" id="w-history" checked> History</label>
+    </div>
+    <div class="actions">
+      <button class="btn" id="go">Import</button>
+      <span class="status" id="status" role="status"></span>
+    </div>
+  </div>
+
+  <p class="fine">Saved passwords are not imported. Your old browser stays untouched: we only read copies of its bookmark and history files. Close the old browser first if an import reports a locked file.</p>
+
+<script>
+const api = (p) => fetch('http://127.0.0.1:' + window.WL_PORT + p).then(r => r.json());
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $ = (id) => document.getElementById(id);
+let sources = [];
+
+function rowFor(s, p, multi) {
+  const label = multi ? `${esc(s.name)} <span class="dim">· ${esc(p.name)}</span>` : esc(s.name);
+  const bits = [];
+  if (p.bookmarks) bits.push(`${p.bookmarks.toLocaleString()} bookmark${p.bookmarks === 1 ? '' : 's'}`);
+  if (p.has_history) bits.push('history');
+  return `<label class="list-row pick">
+    <input type="checkbox" checked data-src="${esc(s.id)}" data-profile="${esc(p.id)}">
+    <span class="mono-tile" aria-hidden="true">${esc(s.name[0])}</span>
+    <span class="list-row-main"><span class="list-row-title">${label}</span>
+    <span class="list-row-meta">${bits.join(' · ') || 'no data found'}</span></span>
+  </label>`;
+}
+
+async function scan() {
+  const d = await api('/api/import/scan');
+  sources = d.sources || [];
+  if (!sources.length) {
+    $('found').innerHTML = '<div class="empty dim"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#download"/></svg>No other browsers found on this computer.</div>';
+    return;
+  }
+  $('found').innerHTML = '<div class="list">' + sources.map(s =>
+    s.profiles.map(p => rowFor(s, p, s.profiles.length > 1)).join('')).join('') + '</div>';
+  $('controls').hidden = false;
+}
+
+$('go').onclick = async () => {
+  const picks = [...document.querySelectorAll('#found input[type=checkbox]:checked')];
+  const wb = $('w-bookmarks').checked, wh = $('w-history').checked;
+  if (!picks.length || (!wb && !wh)) { $('status').textContent = 'Choose a browser and what to import.'; return; }
+  $('go').disabled = true;
+  let b = 0, h = 0, errors = [];
+  for (const [i, el] of picks.entries()) {
+    $('status').textContent = `Importing ${i + 1} of ${picks.length}…`;
+    try {
+      const r = await api(`/api/import/run?id=${encodeURIComponent(el.dataset.src)}&profile=${encodeURIComponent(el.dataset.profile)}&bookmarks=${wb ? 1 : 0}&history=${wh ? 1 : 0}`);
+      if (r.error) errors.push(r.error); else { b += r.bookmarks_added; h += r.history_added; }
+    } catch (e) { errors.push(String(e)); }
+  }
+  $('go').disabled = false;
+  $('status').textContent = '';
+  const parts = [];
+  if (wb) parts.push(`${b.toLocaleString()} bookmark${b === 1 ? '' : 's'}`);
+  if (wh) parts.push(`${h.toLocaleString()} history entr${h === 1 ? 'y' : 'ies'}`);
+  $('controls').innerHTML = `<div class="done"><svg class="icon" aria-hidden="true"><use href="/icons.svg#check"/></svg>
+    <div><p>Imported ${parts.join(' and ')}.</p>
+    ${errors.length ? `<p class="err">${errors.map(esc).join('<br>')}</p>` : ''}
+    <div class="next"><a class="btn btn-sm" href="/start">Start browsing</a><a class="btn btn-secondary btn-sm" href="/bookmarks">View bookmarks</a></div></div></div>`;
+};
+
+scan();
+</script>
+</body>
+</html>

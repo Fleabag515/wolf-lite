@@ -33,6 +33,7 @@ pub mod pages {
     pub const SETTINGS: &str = include_str!("../assets/settings.html");
     pub const ABOUT: &str = include_str!("../assets/about.html");
     pub const BOOKMARKS: &str = include_str!("../assets/bookmarks.html");
+    pub const IMPORT: &str = include_str!("../assets/import.html");
 }
 
 const DEMO_RULES: &str = "\
@@ -160,6 +161,9 @@ pub enum ShellCommand {
     WindowClose,
     /// Begin an OS drag of the (undecorated) window.
     WindowDrag,
+    /// Resize the chrome webview to `height` logical px (tab strip + toolbar
+    /// + optional extensions shelf); content panes shift below it.
+    ChromeHeight { height: u32 },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -375,12 +379,12 @@ impl Components {
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
         let bookmarks = BookmarksStore::load();
-        Arc::new(Components {
+        let comps = Arc::new(Components {
             engine_tx: spawn_engine(),
             sb,
             index: Mutex::new(seeded_index()),
             next_doc_id: Mutex::new(10_000),
-            history: Mutex::new(Vec::new()),
+            history: Mutex::new(ImportedHistoryStore::load()),
             nav: Mutex::new(Nav::default()),
             current: Mutex::new((0, String::new())),
             settings: Mutex::new(settings),
@@ -396,7 +400,9 @@ impl Components {
             split_with: Mutex::new(None),
             bookmarks: Mutex::new(bookmarks),
             shell_tx,
-        })
+        });
+        comps.rebuild_index();
+        comps
     }
 
     /// Rebuild the search index from seeds + bookmarks + session history.
@@ -454,7 +460,7 @@ impl Components {
                 ts: now,
             },
         );
-        history.truncate(500);
+        history.truncate(20_000);
     }
 
     /// Is blocking disabled for this site (settings exceptions, suffix match)?
@@ -634,6 +640,40 @@ impl BookmarksStore {
     }
 }
 
+/// History brought in from other browsers (temp/wl-demo/imported-history.json).
+/// Session history is in-memory by design; imports persist so switching
+/// browsers is a one-time action.
+pub struct ImportedHistoryStore;
+
+impl ImportedHistoryStore {
+    fn path() -> std::path::PathBuf {
+        std::env::temp_dir().join("wl-demo").join("imported-history.json")
+    }
+    pub fn load() -> Vec<HistoryEntry> {
+        #[derive(serde::Deserialize)]
+        struct E { title: String, url: String, ts: u64 }
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<E>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| HistoryEntry { title: e.title, url: e.url, ts: e.ts })
+            .collect()
+    }
+    pub fn save(v: &[HistoryEntry]) {
+        let path = Self::path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(b) = serde_json::to_vec(v) {
+            let _ = std::fs::write(path, b);
+        }
+    }
+    pub fn clear() {
+        let _ = std::fs::remove_file(Self::path());
+    }
+}
+
 fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     let mut stream = stream;
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
@@ -710,6 +750,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             "text/html; charset=utf-8",
             pages::ABOUT,
         ),
+        "/import" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::IMPORT,
+        ),
         "/bookmarks" => respond(
             &mut stream,
             "200 OK",
@@ -721,6 +767,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             "200 OK",
             "image/svg+xml",
             include_str!("../../../docs/brand/wolf-mark.svg"),
+        ),
+        "/icons.svg" => respond(
+            &mut stream,
+            "200 OK",
+            "image/svg+xml",
+            include_str!("../assets/icons.svg"),
         ),
         "/ui.css" => respond(
             &mut stream,
@@ -892,14 +944,32 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
 
         "/api/tabs/activate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            // Activating the split tab swaps panes: the previous active tab
+            // takes the right pane so one tab never fills both.
+            let mut swap: Option<ShellCommand> = None;
             {
                 let mut tabs = comps.tabs.lock().unwrap();
+                let prev = tabs.iter().find(|t| t.active).map(|t| t.id);
+                let mut sp = comps.split_with.lock().unwrap();
+                if *sp == Some(id) {
+                    if let Some(p) = prev.filter(|p| *p != id) {
+                        *sp = Some(p);
+                        swap = Some(ShellCommand::SplitLayout { left: id, right: Some(p) });
+                    } else {
+                        *sp = None;
+                        swap = Some(ShellCommand::SplitLayout { left: id, right: None });
+                    }
+                }
                 for t in tabs.iter_mut() {
                     t.active = t.id == id;
+                    t.split = *sp == Some(t.id);
                 }
             }
             if let Some(tx) = &comps.shell_tx {
                 let _ = tx.send(ShellCommand::ActivateTab { tab_id: id });
+                if let Some(cmd) = swap {
+                    let _ = tx.send(cmd);
+                }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
@@ -923,7 +993,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             }
             {
                 let mut sp = comps.split_with.lock().unwrap();
-                if *sp == Some(id) {
+                // also end split if the auto-activated neighbor is the split tab
+                if *sp == Some(id) || (activate.is_some() && *sp == activate) {
                     *sp = None;
                     split_ended = true;
                 }
@@ -1028,6 +1099,15 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 let _ = tx.send(ShellCommand::WindowDrag);
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        // Chrome webview height in logical px (the extensions shelf grows it).
+        "/api/window/chrome" => {
+            let h: u32 = query_get(&params, "h").and_then(|v| v.parse().ok()).unwrap_or(84).clamp(40, 400);
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::ChromeHeight { height: h });
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "h": h }));
         }
 
         "/api/bookmarks" => {
@@ -1191,15 +1271,72 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100);
             let history = comps.history.lock().unwrap();
-            let items: Vec<_> = history.iter().take(limit.min(500)).cloned().collect();
+            let items: Vec<_> = history.iter().take(limit.min(2_000)).cloned().collect();
             json_ok(
                 &mut stream,
                 serde_json::json!({ "items": items, "total": history.len() }),
             );
         }
 
+        // Find other browsers on this machine (read-only, local).
+        "/api/import/scan" => {
+            let sources = wl_import::scan();
+            json_ok(&mut stream, serde_json::json!({ "sources": sources }));
+        }
+
+        // ?id=chrome&profile=Default&bookmarks=1&history=1
+        "/api/import/run" => {
+            let id = query_get(&params, "id").unwrap_or("").to_string();
+            let profile = query_get(&params, "profile").unwrap_or("").to_string();
+            let want_b = query_get(&params, "bookmarks").map(|v| v == "1").unwrap_or(false);
+            let want_h = query_get(&params, "history").map(|v| v == "1").unwrap_or(false);
+            let data = match wl_import::load(&id, &profile, want_b, want_h, 5_000) {
+                Ok(d) => d,
+                Err(e) => return json_err(&mut stream, &e),
+            };
+            let (mut b_added, mut h_added) = (0usize, 0usize);
+            if !data.bookmarks.is_empty() {
+                let snapshot = {
+                    let mut bs = comps.bookmarks.lock().unwrap();
+                    let known: std::collections::HashSet<String> = bs.iter().map(|b| b.url.clone()).collect();
+                    let mut seen = known;
+                    for it in &data.bookmarks {
+                        if seen.insert(it.url.clone()) {
+                            bs.push(Bookmark { title: it.title.clone(), url: it.url.clone(), ts: it.ts });
+                            b_added += 1;
+                        }
+                    }
+                    bs.clone()
+                };
+                let _ = BookmarksStore::save(&snapshot);
+            }
+            if !data.history.is_empty() {
+                let snapshot = {
+                    let mut hs = comps.history.lock().unwrap();
+                    let mut seen: std::collections::HashSet<String> = hs.iter().map(|h| h.url.clone()).collect();
+                    for it in &data.history {
+                        if seen.insert(it.url.clone()) {
+                            hs.push(HistoryEntry { title: it.title.clone(), url: it.url.clone(), ts: it.ts });
+                            h_added += 1;
+                        }
+                    }
+                    hs.sort_by(|a, b| b.ts.cmp(&a.ts));
+                    hs.truncate(20_000);
+                    hs.clone()
+                };
+                ImportedHistoryStore::save(&snapshot);
+            }
+            comps.rebuild_index();
+            json_ok(&mut stream, serde_json::json!({
+                "ok": true,
+                "bookmarks_seen": data.bookmarks.len(), "bookmarks_added": b_added,
+                "history_seen": data.history.len(), "history_added": h_added,
+            }));
+        }
+
         "/api/history/clear" => {
             comps.history.lock().unwrap().clear();
+            ImportedHistoryStore::clear();
             comps.rebuild_index();
             comps.next_doc_id.lock().unwrap().clone_from(&10_000);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
