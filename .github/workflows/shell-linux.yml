@@ -4,7 +4,7 @@ name: shell-linux
 # distro's libwebkit2gtk. Artifacts: .tar.gz (user install), .deb, smoke screenshot.
 on:
   push:
-    branches: [main, linux-support]
+    branches: [main]
     paths: ["rust/**", "packaging/linux/**", ".github/workflows/shell-linux.yml"]
   workflow_dispatch:
 
