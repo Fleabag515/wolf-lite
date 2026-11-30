@@ -113,6 +113,13 @@
   .chip .state { font-size: var(--fs-xs); color: var(--success); }
   .chip .state.later { color: var(--text-3); }
   .chip.quiet { background: transparent; box-shadow: inset 0 0 0 1px var(--border); cursor: default; }
+  /* update pill: only visible when a verified update is available */
+  #updbtn { display: none; align-items: center; gap: var(--space-1); height: 28px; padding: 0 var(--space-3);
+            border: 0; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent);
+            font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); cursor: pointer; flex: 0 0 auto; }
+  #updbtn.show { display: inline-flex; }
+  #updbtn:hover { background: var(--accent-soft-2); }
+  #updbtn:disabled { opacity: .6; cursor: default; }
 </style>
 </head>
 <body>
@@ -141,6 +148,7 @@
       </div>
       <button class="btn-icon" id="star" title="Bookmark this page" aria-label="Bookmark this page"><svg class="icon"><use id="staricon" href="/icons.svg#star"/></svg></button>
     </div>
+    <button id="updbtn" title="Update available" aria-label="Install update"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
     <button class="btn-icon" id="dimbtn" title="Dim bright pages" aria-label="Dim bright pages" aria-pressed="false"><svg class="icon"><use href="/icons.svg#contrast"/></svg></button>
     <button class="btn-icon" id="splitbtn" title="Split view" aria-label="Split view" aria-pressed="false"><svg class="icon"><use href="/icons.svg#split"/></svg></button>
     <button class="btn-icon" id="historybtn" title="History" aria-label="History"><svg class="icon"><use href="/icons.svg#history"/></svg></button>
@@ -273,6 +281,7 @@ async function poll() {
     $('splitbtn').classList.toggle('is-on', sp);
     $('splitbtn').setAttribute('aria-pressed', sp);
     api('/api/dim').then(showDim).catch(() => {});
+    api('/api/update').then(showUpd).catch(() => {});
     $('splitbtn').title = sp ? 'Exit split view' : (tabs.length > 1 ? 'Split view' : 'Split view (open a second tab first)');
   } catch {}
 }
@@ -285,6 +294,16 @@ function showDim(d) {
   $('dimbtn').setAttribute('aria-pressed', !!d.on);
   $('dimbtn').title = d.on ? 'Dimming on: click to turn off' : 'Dim bright pages';
 }
+function showUpd(d) {
+  const b = $('updbtn');
+  if (d.available && !d.busy) { b.classList.add('show'); $('updtxt').textContent = 'Update'; b.title = 'Update to ' + d.available.version; }
+  else if (d.busy) { b.classList.add('show'); b.disabled = true; $('updtxt').textContent = 'Updating'; }
+  else b.classList.remove('show');
+}
+$('updbtn').onclick = async () => {
+  $('updbtn').disabled = true; $('updtxt').textContent = 'Updating';
+  try { const r = await api('/api/update/apply'); if (r.error) { $('updbtn').disabled = false; $('updtxt').textContent = 'Retry'; $('updbtn').title = r.error; } } catch {}
+};
 api('/api/dim').then(showDim).catch(() => {});
 $('dimbtn').onclick = async () => {
   const cur = $('dimbtn').getAttribute('aria-pressed') === 'true';

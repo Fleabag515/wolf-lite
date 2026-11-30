@@ -52,6 +52,19 @@ fn percent_encode_url(url: &str) -> String {
 }
 
 fn main() {
+    // Tidy up after a previous update, and if we were just relaunched by one,
+    // wait for the old instance to release the port before starting our server.
+    if let Ok(exe) = std::env::current_exe() {
+        wl_update::cleanup_old(&exe);
+    }
+    if std::env::args().any(|a| a == "--after-update") {
+        for _ in 0..60 {
+            if std::net::TcpListener::bind(("127.0.0.1", PORT)).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
     let server = wl_demo::spawn_with_commands(PORT, Some(cmd_tx))
         .expect("component server failed to start");

@@ -86,6 +86,26 @@
     <a class="btn secondary btn-sm" href="/start"><svg class="icon icon-sm"><use href="/icons.svg#home"/></svg>Start</a>
   </header>
 
+  <h2 class="overline">Updates</h2>
+  <p class="page-note">Checking fetches one small signed file from GitHub, at most once a day. Nothing about you or your browsing is sent. Updates are verified against a built-in key before they are installed.</p>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title" id="upd-title">WolfLite</div>
+        <div class="list-row-meta" id="upd-meta">Checking status</div>
+      </div>
+      <button class="btn secondary btn-sm" id="upd-check">Check now</button>
+      <button class="btn btn-sm" id="upd-install" hidden>Install</button>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Check for updates automatically</div>
+        <div class="list-row-meta">Turn off to only check when you press the button</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="upd-auto"><span class="slider"></span></label>
+    </div>
+  </div>
+
   <h2 class="overline">Display</h2>
   <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Images, video and text colors are not changed. You can also toggle it from the toolbar.</p>
   <div class="list">
@@ -198,6 +218,24 @@ $('save').onclick = async () => {
   on.onchange = async () => show(await api('/api/dim/set?on=' + (on.checked ? 1 : 0)));
   rng.oninput = () => { val.textContent = rng.value + '%'; };
   rng.onchange = async () => show(await api('/api/dim/set?strength=' + rng.value));
+})();
+
+(async () => {
+  const $ = id => document.getElementById(id);
+  const when = ts => ts ? new Date(ts * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : 'never';
+  const show = d => {
+    $('upd-title').textContent = 'WolfLite ' + d.current;
+    $('upd-auto').checked = d.enabled;
+    const inst = $('upd-install');
+    if (d.busy) { $('upd-meta').textContent = 'Installing the update, the app will restart'; inst.hidden = true; return; }
+    if (d.available) { $('upd-meta').textContent = 'Version ' + d.available.version + ' is available' + (d.available.notes ? ': ' + d.available.notes : ''); inst.hidden = false; inst.textContent = 'Install ' + d.available.version; return; }
+    inst.hidden = true;
+    $('upd-meta').textContent = d.error ? 'Could not check: ' + d.error : 'Up to date. Last checked ' + when(d.checked_at);
+  };
+  show(await api('/api/update'));
+  $('upd-check').onclick = async () => { $('upd-check').disabled = true; $('upd-meta').textContent = 'Checking'; show(await api('/api/update/check')); $('upd-check').disabled = false; };
+  $('upd-install').onclick = async () => { $('upd-install').disabled = true; $('upd-meta').textContent = 'Downloading and verifying'; const r = await api('/api/update/apply'); if (r.error) { $('upd-meta').textContent = r.error; $('upd-install').disabled = false; } };
+  $('upd-auto').onchange = async () => show(await api('/api/update/set?enabled=' + ($('upd-auto').checked ? 1 : 0)));
 })();
 </script>
 </body>

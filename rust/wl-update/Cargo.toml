@@ -1,0 +1,13 @@
+[package]
+name = "wl-update"
+description = "WolfLite update check + one-click update: signed manifest, verified download, in-place swap. No telemetry."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "2"
+sha2 = "0.10"
+ed25519-compact = { version = "2", default-features = false, features = ["random", "std"] }

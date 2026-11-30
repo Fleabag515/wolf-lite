@@ -19,5 +19,6 @@ wl-sponsorblock = { path = "../wl-sponsorblock" }
 wl-search = { path = "../wl-search" }
 wl-session = { path = "../wl-session" }
 wl-import = { path = "../wl-import" }
+wl-update = { path = "../wl-update" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

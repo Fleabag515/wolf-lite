@@ -78,6 +78,13 @@ pub struct Settings {
     /// Dim strength in percent (applied to the whitest backgrounds).
     #[serde(default = "default_dim_strength")]
     pub dim_strength: u8,
+    /// Check for updates automatically (one plain GET of a static signed file).
+    #[serde(default = "default_true")]
+    pub update_check: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_dim_strength() -> u8 {
@@ -99,6 +106,7 @@ impl Default for Settings {
             sb_skip_categories: default_sb_categories(),
             dim_on: false,
             dim_strength: default_dim_strength(),
+            update_check: true,
         }
     }
 }
@@ -371,6 +379,7 @@ pub struct Components {
     pub split_with: Mutex<Option<u64>>,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
     pub bookmarks: Mutex<Vec<Bookmark>>,
+    pub update: Mutex<UpdateState>,
     /// Channel to the native shell — None in the standalone demo server.
     pub shell_tx: Option<Sender<ShellCommand>>,
 }
@@ -413,9 +422,24 @@ impl Components {
             next_tab_id: Mutex::new(1),
             split_with: Mutex::new(None),
             bookmarks: Mutex::new(bookmarks),
+            update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
         comps.rebuild_index();
+        if comps.shell_tx.is_some() {
+            // Background update check: shortly after start, then at most daily.
+            let c = Arc::clone(&comps);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(20));
+                loop {
+                    let due = now_secs().saturating_sub(c.update.lock().unwrap().checked_at) >= 86_400;
+                    if due && c.settings.lock().unwrap().update_check {
+                        run_update_check(&c);
+                    }
+                    std::thread::sleep(Duration::from_secs(3_600));
+                }
+            });
+        }
         comps
     }
 
@@ -652,6 +676,59 @@ impl BookmarksStore {
         }
         std::fs::write(&path, serde_json::to_vec_pretty(v)?)
     }
+}
+
+/// This build's version (workspace version).
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Update-check state shown in the UI (no network on read).
+#[derive(Default, Clone, serde::Serialize)]
+pub struct UpdateState {
+    pub checked_at: u64,
+    pub available: Option<wl_update::Update>,
+    pub error: Option<String>,
+    pub busy: bool,
+}
+
+fn manifest_url() -> String {
+    std::env::var("WOLF_UPDATE_URL").unwrap_or_else(|_| wl_update::DEFAULT_MANIFEST_URL.to_string())
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Run one update check and record the outcome.
+fn run_update_check(comps: &Components) {
+    let r = wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, wl_update::PUBLIC_KEY_HEX);
+    let mut st = comps.update.lock().unwrap();
+    st.checked_at = now_secs();
+    match r {
+        Ok(u) => {
+            st.available = u;
+            st.error = None;
+        }
+        Err(e) => st.error = Some(e),
+    }
+}
+
+/// Download, verify and install `u` over the running exe, then relaunch.
+fn apply_update(u: &wl_update::Update) -> Result<(), String> {
+    let tmp = std::env::temp_dir().join(format!("wolflite-update-{}.bin", u.version));
+    wl_update::download_verified(u, &tmp)?;
+    let cur = std::env::current_exe().map_err(|e| e.to_string())?;
+    let r = wl_update::swap_exe(&tmp, &cur);
+    let _ = std::fs::remove_file(&tmp);
+    r?;
+    let mut cmd = std::process::Command::new(&cur);
+    cmd.arg("--after-update");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    }
+    cmd.spawn().map_err(|e| format!("installed, but could not relaunch: {e}"))?;
+    Ok(())
 }
 
 /// History brought in from other browsers (temp/wl-demo/imported-history.json).
@@ -1280,6 +1357,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 let cur = comps.settings.lock().unwrap();
                 incoming.dim_on = cur.dim_on;
                 incoming.dim_strength = cur.dim_strength;
+                incoming.update_check = cur.update_check;
             }
             let persisted = incoming.clone();
             *comps.settings.lock().unwrap() = incoming;
@@ -1310,6 +1388,53 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             }
             json_ok(&mut stream, serde_json::json!({
                 "on": snapshot.dim_on, "strength": snapshot.dim_strength, "level": level
+            }));
+        }
+
+        // Updates: GET state (no network), /check runs a check now,
+        // /set?enabled=0|1 toggles auto-check, /apply installs the verified update.
+        "/api/update" | "/api/update/check" | "/api/update/set" | "/api/update/apply" => {
+            if route == "/api/update/set" {
+                if let Some(v) = query_get(&params, "enabled") {
+                    let mut st = comps.settings.lock().unwrap();
+                    st.update_check = v == "1";
+                    let _ = st.save();
+                }
+            }
+            if route == "/api/update/check" {
+                run_update_check(comps);
+            }
+            if route == "/api/update/apply" {
+                let Some(tx) = comps.shell_tx.clone() else {
+                    return json_err(&mut stream, "updates are applied by the desktop app");
+                };
+                let upd = {
+                    let mut st = comps.update.lock().unwrap();
+                    if st.busy {
+                        return json_err(&mut stream, "an update is already in progress");
+                    }
+                    let u = st.available.clone();
+                    st.busy = u.is_some();
+                    u
+                };
+                let Some(u) = upd else { return json_err(&mut stream, "no update available") };
+                return match apply_update(&u) {
+                    Ok(()) => {
+                        json_ok(&mut stream, serde_json::json!({ "ok": true, "restarting": true }));
+                        let _ = tx.send(ShellCommand::WindowClose);
+                    }
+                    Err(e) => {
+                        comps.update.lock().unwrap().busy = false;
+                        comps.update.lock().unwrap().error = Some(e.clone());
+                        json_err(&mut stream, &e);
+                    }
+                };
+            }
+            let enabled = comps.settings.lock().unwrap().update_check;
+            let st = comps.update.lock().unwrap().clone();
+            json_ok(&mut stream, serde_json::json!({
+                "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
+                "available": st.available, "error": st.error, "busy": st.busy,
             }));
         }
 

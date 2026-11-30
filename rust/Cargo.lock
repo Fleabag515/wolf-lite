@@ -491,6 +491,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "ed25519-compact"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
+dependencies = [
+ "getrandom 0.4.3",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3247,6 +3256,7 @@ dependencies = [
  "wl-search",
  "wl-session",
  "wl-sponsorblock",
+ "wl-update",
 ]
 
 [[package]]
@@ -3284,6 +3294,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wl-update"
+version = "0.1.0"
+dependencies = [
+ "ed25519-compact",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "wolf-shell"
 version = "0.1.0"
 dependencies = [
@@ -3291,6 +3312,7 @@ dependencies = [
  "tao",
  "ureq",
  "wl-demo",
+ "wl-update",
  "wry",
 ]
 
