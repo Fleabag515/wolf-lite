@@ -165,6 +165,7 @@ jobs:
             -e MOZBUILD_STATE_PATH=/root/.mozbuild -e MOZBUILD=/root/.mozbuild \
             -e CARGO_HOME=/root/.cargo -e RUSTUP_HOME=/root/.rustup \
             -e SIGNING_KEY= \
+            -e VERBOSE \
             -v bsys6-home:/root \
             -v bsys6-work:/opt/bsys6-work \
             -v "$GITHUB_WORKSPACE":/job -w /job/bsys6 \
@@ -179,7 +180,21 @@ jobs:
       # pref_groups declaration, 161 classifier fixes) — nothing to patch.
 
       - name: Build (cross-compile + wine; the long stage)
+        id: build
         run: /tmp/b6 ./bsys6 build
+
+      # The CI log tail can hide the real error (v161.0-2 failed silently right
+      # after gkrust.lib). Re-run the stage verbosely: it resumes at the failing
+      # target, so the failing command and its stderr get printed.
+      - name: Diagnose build failure (verbose resume + resource check)
+        if: failure() && steps.build.outcome == 'failure'
+        env:
+          VERBOSE: "true"
+        run: |
+          df -h / || true
+          free -m || true
+          sudo dmesg 2>/dev/null | grep -i -E "out of memory|oom|killed process" | tail -10 || true
+          /tmp/b6 ./bsys6 build 2>&1 | tail -n 250 || true
 
       - name: Single-locale packaging override (en-US only — saves ~1.5-2GB packaged locale data)
         run: /tmp/b6 bash -c 'echo en-US > "$WORKDIR/librewolf-$VERSION/browser/locales/shipped-locales"'
