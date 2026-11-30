@@ -9,9 +9,19 @@ name: browser-build
 #      bsys6 SOURCE_URL contract; tarball = Firefox + LibreWolf patches +
 #      WolfLite native-blocking patches + trim mozconfig + settings)
 #
+# Two jobs by target:
+# - linux: a plain `container:` job (proven green end-to-end).
+# - windows: docker-in-docker on the plain ubuntu runner. GHA `container:`
+#   jobs cannot run wine — their seccomp profile blocks the syscalls
+#   fxc2.exe needs during shader compilation ("wine: socket : Function not
+#   implemented", debug trail #7). We run the windows toolchain image via
+#   `docker run --security-opt seccomp=unconfined` instead, with named
+#   volumes for /root and WORKDIR so state persists across the per-stage
+#   docker runs.
+#
 # The checkout is wolf-lite (plans/docs); bsys6 itself is cloned from
 # codeberg inside the job — the bsys6 script resolves paths relative to its
-# own location, so every ./bsys6 invocation runs from that clone.
+# own location, so every stage runs from that clone (mounted at /job/bsys6).
 on:
   workflow_dispatch:
     inputs:
@@ -25,9 +35,12 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
-  build:
+  # ---------------------------------------------------------------- linux --
+  build-linux:
+    if: inputs.target == 'linux'
     runs-on: ubuntu-latest
     container: ghcr.io/fleabag515/bsys6:${{ inputs.target }}
     env:
@@ -61,7 +74,6 @@ jobs:
           ./bsys6 source
 
       - name: Strip Windows-only agent options (this tarball predates the TARGET-conditional mozconfig)
-        if: inputs.target == 'linux'
         run: |
           sed -i '/--disable-update-agent/d; /--disable-notification-server/d; /--disable-push-notification-helper/d; /--disable-parental-controls/d' \
             "$WORKDIR/librewolf-${VERSION}/mozconfig"
@@ -70,36 +82,8 @@ jobs:
           rm -f "$WORKDIR/librewolf-${VERSION}/mozconfig.backup"
           echo "update-agent occurrences left: $(grep -c 'disable-update-agent' "$WORKDIR/librewolf-${VERSION}/mozconfig" || true)"
 
-      - name: Reorder wolf.blocking pref + declare its generated headers (StaticPrefList groups must be non-decreasing; modules/libpref/moz.build declares header groups explicitly)
-        run: |
-          python3 - <<'EOF'
-          import os, re
-          tree = os.path.join(os.environ["WORKDIR"], "librewolf-" + os.environ["VERSION"])
-
-          # 1) relocate the wolf pref block before the zoom group
-          path = os.path.join(tree, "modules/libpref/init/StaticPrefList.yaml")
-          src = open(path, encoding="utf-8").read()
-          m = re.search(r"- name: wolf\.blocking\.first_party\n(?:[ \t].*\n?)+", src)
-          if m:
-              block = m.group(0)
-              src = src.replace(block, "")
-              anchor = src.find("- name: zoom.maxPercent")
-              assert anchor != -1, "zoom.maxPercent anchor missing"
-              src = src[:anchor] + "# WolfLite first-party blocking (group 'wolf' sorts between 'widget' and 'zoom')\n" + block + "\n" + src[anchor:]
-              open(path, "w", encoding="utf-8", newline="\n").write(src)
-              print("relocated wolf.blocking.first_party before the zoom group")
-
-          # 2) declare the wolf generated headers in modules/libpref/moz.build
-          mb = os.path.join(tree, "modules/libpref/moz.build")
-          s = open(mb, encoding="utf-8").read()
-          if '"wolf"' not in s:
-              assert '\n    "widget",\n    "zoom",' in s, "pref_groups anchor missing"
-              s = s.replace('\n    "widget",\n    "zoom",', '\n    "widget",\n    "wolf",\n    "zoom",')
-              open(mb, "w", encoding="utf-8", newline="\n").write(s)
-              print("declared wolf in pref_groups (StaticPrefs_wolf.h will be generated)")
-          else:
-              print("wolf already in pref_groups")
-          EOF
+      - name: Tree fixes (wolf pref group order + StaticPrefs_wolf.h declaration)
+        run: python3 ci/tree_fixes.py
 
       - name: Apply 161 bring-up fixes (trunk-drafted blocking patch vs Fx161 deltas)
         run: patch -p1 -d "$WORKDIR/librewolf-${VERSION}" < patches/wl-native-blocking/161-fixes.patch
@@ -120,20 +104,11 @@ jobs:
           ./bsys6 package
 
       - name: Linux extras (AppImage/deb/rpm — best effort, never blocks the tar.xz)
-        if: inputs.target == 'linux'
         working-directory: bsys6
         continue-on-error: true
         run: |
           export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
           ./bsys6 package_linux
-
-      - name: Package Windows extras (setup + portable)
-        if: inputs.target == 'windows'
-        working-directory: bsys6
-        continue-on-error: true
-        run: |
-          export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
-          ./bsys6 setup portable
 
       - name: Size report
         run: |
@@ -149,6 +124,98 @@ jobs:
           path: |
             bsys6/librewolf-*.tar.xz
             bsys6/librewolf-*.zip
+            bsys6/librewolf-*.sha256sum
+            size-report.txt
+          if-no-files-found: error
+
+  # -------------------------------------------------------------- windows --
+  build-windows:
+    if: inputs.target == 'windows'
+    runs-on: ubuntu-latest
+    env:
+      TARGET: windows
+      ARCH: x86_64
+      VERSION: ${{ inputs.version }}
+      SOURCE_URL: https://github.com/Fleabag515/wolflite-source/releases/download/v${{ inputs.version }}/librewolf-${{ inputs.version }}.source.tar.gz
+      WORKDIR: /opt/bsys6-work
+      IMAGE: ghcr.io/fleabag515/bsys6:windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk (build tree + wine image need the headroom)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghc /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Clone bsys6 from codeberg (the script runs from its own dir)
+        run: |
+          git clone --depth 1 https://codeberg.org/librewolf/bsys6.git bsys6
+          git -C bsys6 rev-parse HEAD
+
+      - name: Login to GHCR (docker daemon pull auth)
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Write the b6 wrapper (docker run, seccomp off for wine)
+        run: |
+          cat > /tmp/b6 <<'EOF'
+          #!/bin/bash
+          # Run a bsys6 stage inside the windows toolchain image.
+          # seccomp=unconfined is the fix for "wine: socket : Function not
+          # implemented" under GHA container seccomp (debug trail #7).
+          # /root and WORKDIR are named volumes: each stage is a fresh
+          # `docker run --rm`, so state (toolchain dirs written post-bake,
+          # extracted tree, built objects) persists via volume copy-up.
+          set -euo pipefail
+          docker run --rm --security-opt seccomp=unconfined \
+            -e TARGET -e ARCH -e VERSION -e SOURCE_URL \
+            -e WORKDIR -e HOME=/root \
+            -e MOZBUILD_STATE_PATH=/root/.mozbuild -e MOZBUILD=/root/.mozbuild \
+            -e CARGO_HOME=/root/.cargo -e RUSTUP_HOME=/root/.rustup \
+            -e SIGNING_KEY= \
+            -v bsys6-home:/root \
+            -v bsys6-work:/opt/bsys6-work \
+            -v "$GITHUB_WORKSPACE":/job -w /job/bsys6 \
+            "$IMAGE" "$@"
+          EOF
+          chmod +x /tmp/b6
+
+      - name: Source (fetch SOURCE_URL, extract, compose mozconfig)
+        run: /tmp/b6 source
+
+      - name: Tree fixes (wolf pref group order + StaticPrefs_wolf.h declaration)
+        run: /tmp/b6 python3 /job/ci/tree_fixes.py
+
+      - name: Apply 161 bring-up fixes (trunk-drafted blocking patch vs Fx161 deltas)
+        run: /tmp/b6 bash -c 'patch -p1 -d "$WORKDIR/librewolf-$VERSION" < /job/patches/wl-native-blocking/161-fixes.patch'
+
+      - name: Build (cross-compile + wine; the long stage)
+        run: /tmp/b6 build
+
+      - name: Single-locale packaging override (en-US only — saves ~1.5-2GB packaged locale data)
+        run: /tmp/b6 bash -c 'echo en-US > "$WORKDIR/librewolf-$VERSION/browser/locales/shipped-locales"'
+
+      - name: Package (zip — the must-have artifact)
+        run: /tmp/b6 package
+
+      - name: Installer (setup.exe — best effort, never blocks the zip)
+        continue-on-error: true
+        run: /tmp/b6 setup portable
+
+      - name: Size report
+        run: |
+          echo "--- WolfLite artifact sizes ---"
+          ls -la bsys6/librewolf-* 2>/dev/null || true
+          du -h bsys6/librewolf-* 2>/dev/null | tee size-report.txt
+          cat bsys6/*.sha256sum 2>/dev/null || true
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolflite-${{ inputs.target }}-x86_64-${{ inputs.version }}
+          path: |
+            bsys6/librewolf-*.zip
+            bsys6/librewolf-*.exe
             bsys6/librewolf-*.sha256sum
             size-report.txt
           if-no-files-found: error
