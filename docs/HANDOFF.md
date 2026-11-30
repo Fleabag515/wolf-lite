@@ -1,0 +1,277 @@
+# WolfLite — Full Project Handoff
+
+Written for the next engineer/agent picking this up cold. Everything needed to
+continue is here: the vision, the hard constraints, what exists, what's
+measured, what's broken, and what to do next. Companion docs: [PLAN.md](PLAN.md)
+(technical plan + CI debug trail), [BRAND.md](BRAND.md) (identity),
+[../README.md](../README.md) (public face).
+
+Date: 2026-11-30 · Repo: **github.com/Fleabag515/wolf-lite** (main, pushed) ·
+Source-pipeline repo: **github.com/Fleabag515/wolflite-source**
+
+---
+
+## 1. The vision (read this first)
+
+WolfLite is a **frontier browser** — a commercial-quality, high-end product
+that the user explicitly frames as a **multi-million-dollar venture**. Not a
+hobby fork. The bar:
+
+- **Insanely tiny.** WolfLite 161.0-1 already ships 84 MB tar.xz (−18%),
+  107 MB AppImage / 111 MB deb+rpm (−25%) vs LibreWolf 161.0-1. Keep pushing:
+  PGO+LTO, component trimming, en-US-only packaging, and eventually a Rust
+  component architecture that shrinks the Gecko footprint itself.
+- **Insanely fast.** Cold start, tab restore, search, and page-level latency
+  all have numeric targets in PLAN §7. Current engine headroom: URL filter
+  match p50 2.5 µs / p95 4.1 µs on real EasyList+EasyPrivacy (137,607 lines,
+  103 ms build). Session file pipeline 74–122 µs @ 50 tabs.
+- **Very private.** No telemetry anywhere, ever. uBO-class blocking built
+  **into the browser** (not an extension), SponsorBlock built in, k-anonymous
+  network reads only (4-char SHA-256 prefix, never a plaintext videoID).
+  Search suggestions are computed locally and **nothing leaves the machine
+  until Enter**.
+- **Commercial quality.** The chrome must look like Chrome/Firefox/Search —
+  tabs with the window controls in line, a real toolbar (URL pill, bookmarks,
+  history, extensions, settings), polished design system (`ui.css`). No
+  "demo with buttons". The user rejected exactly that once; the standard is
+  "a million dollar project", sleek, done — not a checkpoint.
+
+The brand is locked: **WolfLite** (docs/BRAND.md), own artwork
+(docs/brand/wolf-mark.svg), full Mozilla-trademark-clean rebrand, MPL-2.0,
+NOTICE file present.
+
+## 2. Inspirations / reference projects
+
+| Project | What we take from it |
+|---|---|
+| **Search** (searchbrowser.app) | The product bar: minimalist 14.9 MB WebKit browser, ~42 MB RAM, unified local-first search field, deferred-keystroke suggestions, !bang keywords, no AI/telemetry. PLAN §2a is the feature-parity table against it (shipped vs roadmap). |
+| **uBlock Origin** (gorhill/uBlock) | The blocking feature bar. Reimplemented clean — uBO's GPLv3 code **never** enters our MPL tree; the engine is adblock-rust lineage (MPL), lists are runtime data. |
+| **SponsorBlock** (sponsor.ajay.app) | Segment skipping, native. Data is CC BY-NC-SA 4.0 → read-only client + mandatory attribution (in About + start-page footer). |
+| **LibreWolf** | The base: telemetry/reporting/crashreporter/updater/Pocket already removed, privacy defaults. We go further. |
+| **Brave / adblock-rust** | Engine lineage. Firefox ≥158 ships an in-tree fork of it (`etp_engine`, adblock-rust 0.12.1) — this is the cornerstone of our native-blocking story. |
+
+## 3. The two-vehicle architecture (critical to understand)
+
+There are **two codepaths** and they are often confused:
+
+1. **The product** = LibreWolf (Firefox 161 ESR-line) + our patch layer +
+   trim mozconfig, built by **bsys6** (LibreWolf's build system) in CI,
+   packaged from our own source tarball. This is the real browser. Repo:
+   `patches/`, `.github/workflows/browser-build.yml`, source tarballs
+   released on wolflite-source.
+2. **The demo shell** = `rust/wolf-shell` + `rust/wl-demo`: a native tao/wry
+   (WebView2) window that hosts the **real Rust components** (engine,
+   SponsorBlock, search, session, bookmarks) and draws real browser chrome.
+   It exists because we cannot iterate on a 6-hour Firefox CI build; it is
+   honest about being WebView2 ("demo vehicle" is stated in its docs and
+   footers).
+
+The Rust components (`rust/wl-adblock`, `wl-sponsorblock`, `wl-search`,
+`wl-session`) are **shared by both vehicles** and are the intended product
+architecture (UniFFI/XPCOM integration, per PLAN phases 3–5).
+
+### Native blocking (the big bet)
+
+Firefox ≥158 ships **in-tree** `toolkit/components/content-classifier/`:
+an adblock-rust 0.12.1 fork with FFI → `ContentClassifierService` XPCOM →
+channel cancellation via `AsyncUrlChannelClassifier` — **pref-gated OFF**.
+So "build a uBO-class engine into Firefox" became "enable + extend the one
+Mozilla already ships":
+
+- `patches/wl-native-blocking/0001-add-http-list-features.patch` (385 lines):
+  feed EasyList-class lists via HTTP, build at Init() (ProcessListChanges is
+  the only other build trigger).
+- `0002-first-party-blocking.patch` (130 lines): `wolf.blocking.first_party`
+  static pref, mirror:always (classification runs off-main-thread).
+- `161-fixes.patch`: Fx161 deltas vs the trunk-drafted patches — adds the
+  `.h` hunks 0001 was missing (struct member `mHTTPListSource` + two method
+  declarations) and fixes `Preferences::GetCString` signature. **Follow-up:
+  fold 161-fixes into 0001 properly**, regenerate the tarball, drop the CI
+  tree-fix steps.
+- `PREFS.md`: settings + validation recipe (validation lane first:
+  `test_list_urls` + `test_block` engines prove channel cancellation before
+  real lists).
+- `DESIGN-cosmetic-ffi.md`: cosmetic filtering via the 0.12.1
+  `url_cosmetic_resources` API; **scriptlets are skipped** (uAssets = GPLv3,
+  same wall as upstream Bug 2069902).
+
+### SponsorBlock
+
+`wl-sponsorblock` is live-validated: k-anonymity `GET
+/api/skipSegments/:sha256HashPrefix` (4-char prefix), video-grouped response,
+24 h TTL cache, sb-mirror CSV offline mode, 10 s timeout, polite UA, opt-in
+by default. Browser-integration spec (UniFFI + WindowGlobal actor):
+docs/design/sponsorblock-integration.md. **Attribution is mandatory** (CC
+BY-NC-SA 4.0) and already appears in About + footers.
+
+## 4. What exists right now (state of the world, 2026-11-30)
+
+### Working and verified
+
+- **48 workspace tests green**; clippy clean; perf lane release-only in CI
+  (`.github/workflows/rust.yml`, wolf-shell excluded on Linux — GTK deps).
+- **First real WolfLite browser build measured** (CI run 46298366766,
+  Linux): tar.xz **84 MB (−18%)**, AppImage **107 MB (−25%)**, deb/rpm
+  **111 MB (−25%)** vs LibreWolf 161.0-1. When comparing publicly you MUST
+  label that the baseline bundles ~100 locales while WolfLite ships en-US
+  only — that packaging choice is itself a WolfLite feature.
+- **wolf-shell v3 = real browser chrome** (commit 4263395): undecorated
+  tao window; chrome webview draws tab strip (per-tab ✕, ＋ new-tab, live
+  titles), window controls **in line with the tabs**, toolbar (URL pill with
+  security dot, ★ bookmark toggle, 🕘 history, 🧩 extensions menu with the
+  four built-ins, ⚙ settings), one webview per tab in a
+  `HashMap<u64, TabEntry>`, per-tab defense.js (engine fetch/XHR/element-src
+  filtering + cosmetic CSS + SponsorBlock skip polling), bookmarks persisted
+  to `temp/wl-demo/bookmarks.json` feeding the unified search index.
+  Keyboard: Ctrl+T new tab, Ctrl+L focus URL, Esc closes menus. Window drag
+  via `/api/window/drag`.
+- **Full source pipeline replicated locally and released**: Firefox 161.0
+  (GPG-verified, E:\wolf-work) → 70 patches (69 LibreWolf + our two) applied
+  cleanly → layers → 1.18 GB tarball → release v161.0-1 on wolflite-source →
+  CI consumed it successfully.
+- **GHCR images pushed**: `ghcr.io/fleabag515/bsys6:{linux,windows}`
+  (build-images.yml SUCCESS).
+- Demo components live-verified: search cohesion boost, SponsorBlock skip
+  mid-play, per-site exceptions honored by the defense layer, settings
+  persistence, history/bookmarks feeding search.
+
+### Run it locally (Windows machine)
+
+```powershell
+cd wolf-lite\rust
+cargo run -p wl-demo --release      # component server, http://127.0.0.1:8080
+cargo run -p wolf-shell --release   # native window; component server on 8090
+cargo test --workspace              # 48 tests
+cargo run -p wl-adblock --example list_bench --release  # real-list bench
+```
+
+### Patched Firefox tree
+
+Kept at **E:\wolf-work\build\librewolf-161.0-1** (deletable after next
+tarball regen). Heavy work belongs on **E:** (~290 GB free; C: has ~7 GB —
+treat C: as tight).
+
+## 5. CI (the part that eats time — know before touching)
+
+- `rust.yml` — green. wolf-shell excluded on ubuntu (glib-sys); perf lane
+  release-only; bench lane.
+- `build-images.yml` — green; pushes the two bsys6 images.
+- `browser-build.yml` — dispatch-only; container
+  `ghcr.io/fleabag515/bsys6:$TARGET`; **env-pins `HOME=/root`,
+  `MOZBUILD_STATE_PATH`/`MOZBUILD`/`CARGO_HOME`/`RUSTUP_HOME` to /root paths**
+  (GHA forces `HOME=/github/home` in containers, which hides image-baked
+  toolchains); steps: source → strip Windows-only mozconfig options (linux)
+  → reorder wolf pref block + declare `wolf` in `pref_groups` (python
+  heredoc) → apply 161-fixes.patch → build → `echo en-US > shipped-locales`
+  override → package tar.xz → best-effort extras (`continue-on-error`) →
+  size report → upload `bsys6/librewolf-*`.
+
+### Debug trail (7 diagnosed failures — full table in PLAN §6)
+
+1. GHA container `HOME` override hiding /root toolchains → env pinning.
+2. Windows-only mozconfig options (`--disable-update-agent` etc.) invalid on
+   Linux → TARGET-conditional strip.
+3. Firefox **StaticPrefList generator enforces non-decreasing
+   first-dotted-segment groups** — `wolf.*` must sit between `widget` and
+   `zoom`, not mid-privacy.
+4. Generated per-group headers must be **declared** in the hardcoded sorted
+   `pref_groups` list in `modules/libpref/moz.build` — else
+   `StaticPrefs_wolf.h not found` 42 minutes into the build.
+5. Patch 0001 was missing its `.h` hunks (draft description claimed edits
+   that were not in the diff) — caught only by real compilation; lesson:
+   **dry-run apply AND diff-verify every patch against the target tree**.
+6. `SIGNING_KEY: unbound variable` (bsys6 `set -u`) + artifacts land in the
+   bsys6 clone dir, not `$WORKDIR/artifacts`.
+7. **Windows build blocker (OPEN)**: `wine: socket : Function not
+   implemented` — fxc2.exe shader compile needs syscalls GHA containers'
+   seccomp blocks; upstream uses self-hosted runners. **Designed fix, not
+   yet implemented**: drop the `container:` job; run the bsys6 windows image
+   via **docker-in-docker on a plain ubuntu runner** with
+   `docker run --security-opt seccomp=unconfined`. Baseline to beat:
+   **168.2 MB setup.exe**.
+
+### Operational lessons (user-mandated workflow)
+
+- **Long-running commands go in the background with notifications. Never
+  foreground-hang.** The user cancelled a hung foreground `patch.sh` and it
+  nearly killed the session; they then corrected explicitly. Multi-hour CI
+  builds: dispatch, then monitor async.
+- **Don't stop to ask.** Standing directive: "go absolutely hard core… do
+  not stop until you're Complete, not a checkpoint." Make judgment calls,
+  spawn subagents, keep moving.
+- **Names/blockers are not excuses.** When blocked on a choice, decide and
+  proceed ("you decide the names… don't let something like names be what
+  stops you").
+- GitHub auth = Git Credential Manager token (user Fleabag515, scopes
+  repo+workflow). Fetch per-command via `git credential fill`; **never print
+  it**.
+- Windows Defender re-scans freshly written files → bench code needs warmup
+  + split save/load loops.
+
+## 6. Immediate next steps (in order)
+
+1. **Windows setup.exe build** via docker-in-docker (debug-trail row 7).
+   This closes the Phase-0 checkbox "record real size vs 168.2 MB baseline".
+2. **Fold 161-fixes.patch into 0001** (order-correct pref insertions),
+   regenerate + re-release the source tarball, drop the CI
+   strip/reorder/161-fixes steps. Keep the tree at
+   E:\wolf-work\build\librewolf-161.0-1 for diffing.
+3. **Phase 3**: enable etp_engine for real — validation lane
+   (test_list_urls/test_block) first, then PREFS.md layer with EasyList/uBO
+   sets; cosmetic FFI; UI (list management, per-site toggles, blocked-log).
+   **Parity gate before removing bundled uBO**: adblock-rust-compat over
+   EasyList + uBO lists + top-500-site breakage matrix.
+4. **Phase 4**: SponsorBlock privileged JS actor (event-driven `<video>`
+   observation, `currentTime` skip, mute), opt-in first-run UX, category
+   toggles (filler/poi/chapter off per wiki).
+5. **Phase 5**: wl-search → places/bookmarks feed; wl-session UniFFI
+   component + in-browser 50-tab restore bench (target −30%).
+6. **Roadmap from the Search parity table (PLAN §2a)**: sleeping tabs
+   (discarded-tab lazy restore in wl-session), split view (two visible tab
+   webviews — trivial in the shell), reading mode, serverless sync
+   (file-based export/import first).
+7. Phase 1 continuation: PGO+LTO experiments (runner RAM permitting; LTO
+   needs ≥32 GB), runtime pref audit, cold-start bench.
+
+## 7. Non-negotiables (do not violate while "improving" anything)
+
+1. Never cut: **accessibility, WebRTC, EME/DRM, StartupCache,
+   security-update flow**.
+2. No GPLv3 uBO code or resources in-tree. Ever.
+3. SponsorBlock: read-only client, k-anonymity only, attribution present,
+   opt-in default. Contact Ajay before any commercial use of SB data.
+4. No telemetry, ever. Privacy claims must be enforced by design + tests.
+5. Trademark-clean: no Mozilla/LibreWolf branding reuse; own artwork only.
+6. Stay mergeable: minimal patch layer; rebase within 7 days of LibreWolf
+   releases.
+7. Measure first: every perf/size claim needs a before/after number, and
+   public size comparisons carry the locale-packaging label.
+
+## 8. Environment facts
+
+- Windows 11 machine, 86 GB RAM, cargo 1.100.1 at `~/.cargo/bin`, MSVC Build
+  Tools. C: ~7 GB free → heavy work on **E:** (`/e/wolf-work`).
+- Firefox upstream sources for diffing: `upstream/mozilla-files/` (trunk
+  46b47ff2) in the repo; full 161 tree on E:.
+- Ports: wl-demo standalone 8080; wolf-shell's embedded server 8090.
+- bsys6 env contract: `VERSION`, `TARGET`, `WORKDIR`, `SOURCE_URL` (tarball
+  with top dir `librewolf-$VERSION/`), `SIGNING_KEY` (empty string ok),
+  stage chain `source → build → package`.
+- Patches register in `assets/patches.txt` (bsys6 does **not** glob);
+  mozconfig layers append to `assets/mozconfig.new` (`mozconfig.my` layering
+  is unimplemented upstream).
+
+## 9. Honest limitations (say these out loud, don't hide them)
+
+- wolf-shell uses the OS WebView2, not Gecko. Network/request interception
+  does not exist in wry, so shell-level blocking is app-layer (fetch/XHR/
+  element-src + cosmetic CSS), labeled honestly everywhere. The pre-request
+  blocking claim rests on the Firefox product (etp_engine), not the shell.
+- Locale savings are packaging, not code. PGO/LTO not yet enabled. Engine is
+  adblock-rust 0.13.6 in the shell vs the in-tree 0.12.1 fork — re-bench
+  in-tree during Phase 3 (API difference: use `check_network_request(&Request)
+  .should_block()`, there is no `.matched` field; `Engine` is `!Send+!Sync`,
+  so it lives on its own thread behind an mpsc).
+- Scriptlets (uBO's most advanced cosmetics) are GPL-blocked; v1 cosmetic
+  support is selectors-only.
+- The Windows installer build is the one artifact pipeline not yet green.
