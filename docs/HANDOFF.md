@@ -78,16 +78,19 @@ channel cancellation via `AsyncUrlChannelClassifier` — **pref-gated OFF**.
 So "build a uBO-class engine into Firefox" became "enable + extend the one
 Mozilla already ships":
 
-- `patches/wl-native-blocking/0001-add-http-list-features.patch` (385 lines):
+- `patches/wl-native-blocking/0001-add-http-list-features.patch` (343 lines):
   feed EasyList-class lists via HTTP, build at Init() (ProcessListChanges is
-  the only other build trigger).
-- `0002-first-party-blocking.patch` (130 lines): `wolf.blocking.first_party`
-  static pref, mirror:always (classification runs off-main-thread).
-- `161-fixes.patch`: Fx161 deltas vs the trunk-drafted patches — adds the
-  `.h` hunks 0001 was missing (struct member `mHTTPListSource` + two method
-  declarations) and fixes `Preferences::GetCString` signature. **Follow-up:
-  fold 161-fixes into 0001 properly**, regenerate the tarball, drop the CI
-  tree-fix steps.
+  the only other build trigger), **plus the Fx161 classifier fixes folded in**
+  (struct member `mHTTPListSource`, `FetchEngineDataFor*` declarations,
+  `GetCString(const char*)`) — this exact content compiled green in CI.
+- `0002-first-party-blocking.patch` (72 lines): `wolf.blocking.first_party`
+  static pref, mirror:always (classification runs off-main-thread), inserted
+  **order-correct** before the `zoom.maxPercent` group with the generated
+  `StaticPrefs_wolf.h` declared in `modules/libpref/moz.build` pref_groups.
+  Round-trip byte-verified against a staged tree (PLAN debug trail #9).
+- Both are baked into source tarball **v161.0-2** (fork commit bbf1a3b);
+  the CI runtime tree-fix steps are deleted. The old `161-fixes.patch` is
+  gone — do not resurrect it.
 - `PREFS.md`: settings + validation recipe (validation lane first:
   `test_list_urls` + `test_block` engines prove channel cancellation before
   real lists).
@@ -147,9 +150,11 @@ cargo run -p wl-adblock --example list_bench --release  # real-list bench
 
 ### Patched Firefox tree
 
-Kept at **E:\wolf-work\build\librewolf-161.0-1** (deletable after next
-tarball regen). Heavy work belongs on **E:** (~290 GB free; C: has ~7 GB —
-treat C: as tight).
+Kept at **E:\wolf-work\build\librewolf-161.0-2** (current tarball state;
+deletable after the next release). Patch-regeneration staging workspace:
+E:\wolf-work\patchregen\ (stage1 baseline → stage2 → stage3 final, with the
+generation + round-trip recipe). Heavy work belongs on **E:** (~290 GB free;
+C: has ~7 GB — treat C: as tight).
 
 ## 5. CI (the part that eats time — know before touching)
 
@@ -182,13 +187,14 @@ treat C: as tight).
    **dry-run apply AND diff-verify every patch against the target tree**.
 6. `SIGNING_KEY: unbound variable` (bsys6 `set -u`) + artifacts land in the
    bsys6 clone dir, not `$WORKDIR/artifacts`.
-7. **Windows build blocker (OPEN)**: `wine: socket : Function not
-   implemented` — fxc2.exe shader compile needs syscalls GHA containers'
-   seccomp blocks; upstream uses self-hosted runners. **Designed fix, not
-   yet implemented**: drop the `container:` job; run the bsys6 windows image
-   via **docker-in-docker on a plain ubuntu runner** with
-   `docker run --security-opt seccomp=unconfined`. Baseline to beat:
-   **168.2 MB setup.exe**.
+7. **Windows build (dind fix implemented)**: GHA `container:` jobs block
+   wine's syscalls (`wine: socket : Function not implemented` during fxc2.exe
+   shader compile). Fix: windows job = plain ubuntu runner, bsys6 windows
+   image via `docker run --security-opt seccomp=unconfined`, named volumes
+   for `/root` + `WORKDIR`, GHCR docker login. First dispatch failed at
+   `exec: "source": executable file not found` — bsys6 stage names are
+   ARGUMENTS (`./bsys6 source`), not commands (debug trail #8). Baseline to
+   beat: **168.2 MB setup.exe**.
 
 ### Operational lessons (user-mandated workflow)
 
@@ -210,12 +216,11 @@ treat C: as tight).
 
 ## 6. Immediate next steps (in order)
 
-1. **Windows setup.exe build** via docker-in-docker (debug-trail row 7).
-   This closes the Phase-0 checkbox "record real size vs 168.2 MB baseline".
-2. **Fold 161-fixes.patch into 0001** (order-correct pref insertions),
-   regenerate + re-release the source tarball, drop the CI
-   strip/reorder/161-fixes steps. Keep the tree at
-   E:\wolf-work\build\librewolf-161.0-1 for diffing.
+1. **Windows setup.exe build** — dind fix implemented and dispatched on the
+   v161.0-2 tarball (closes the "record real size vs 168.2 MB baseline"
+   Phase-0 checkbox).
+2. ~~Fold 161-fixes + order-correct prefs into patches, regenerate the
+   tarball, drop CI tree-fix steps~~ — **DONE (v161.0-2, fork bbf1a3b)**.
 3. **Phase 3**: enable etp_engine for real — validation lane
    (test_list_urls/test_block) first, then PREFS.md layer with EasyList/uBO
    sets; cosmetic FFI; UI (list management, per-site toggles, blocked-log).

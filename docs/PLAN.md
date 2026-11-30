@@ -105,13 +105,17 @@ L4 UX                search-first new tab; blocking & SB settings UI
 | 2 | `--disable-update-agent is not available in this configuration` | Windows-only options on a Linux target | TARGET-conditional in fork mozconfig (permanent) + workflow strip (current tarball) |
 | 3 | StaticPrefList generator: `use_test_trackers_engines` must come before `wolf.blocking.first_party` | generator enforces non-decreasing **first-dotted-segment groups** (`privacy`…`wolf`…`zoom`); patch 0002 inserted mid-privacy-group | workflow reorder step (wolf block moved before zoom group) |
 | 4 | 42 min in: `StaticPrefs_wolf.h` not found | generated headers emitted per group, but groups must be **declared** in the hardcoded sorted `pref_groups` list in modules/libpref/moz.build | workflow step declares `wolf` between `widget`/`zoom` |
-| 5 | 35 min in: content-classifier cpp errors ×11 | patch 0001 was incomplete — no `.h` hunks (struct member `mHTTPListSource`, two member declarations) + `GetCString` takes `const char*` on 161 | `patches/wl-native-blocking/161-fixes.patch`, applied in CI; fold into 0001 at next tarball regen |
+| 5 | 35 min in: content-classifier cpp errors ×11 | patch 0001 was incomplete — no `.h` hunks (struct member `mHTTPListSource`, two member declarations) + `GetCString` takes `const char*` on 161 | `161-fixes.patch` applied in CI; **FOLDED into 0001** in v161.0-2 (161-fixes deleted) |
 | 6 | 100 min in: packaging | `SIGNING_KEY` unbound (upstream script, set -u); artifact moved to bsys6 clone dir not WORKDIR/artifacts | SIGNING_KEY defined; tar.xz separated from best-effort extras; paths corrected |
-| 7 (windows) | 36 s in: `wine: socket : Function not implemented` (fxc2.exe shader compile) | GHA-hosted containers restrict the syscalls wine needs (seccomp); upstream uses self-hosted runners | follow-up: run the windows build via docker-in-docker with `--security-opt seccomp=unconfined` on the plain ubuntu runner (no `container:` job) |
+| 7 (windows) | 36 s in: `wine: socket : Function not implemented` (fxc2.exe shader compile) | GHA-hosted containers restrict the syscalls wine needs (seccomp); upstream uses self-hosted runners | **IMPLEMENTED**: windows job = docker-in-docker, `docker run --security-opt seccomp=unconfined`, named volumes `/root`+`WORKDIR`, GHCR login |
+| 8 (windows dind) | 11:33Z: `exec: "source": executable file not found` (127) | stage names are ARGUMENTS to the bsys6 script — `docker run <image> source` exec'd a binary named `source` | `/tmp/b6 ./bsys6 <stage>` everywhere |
+| 9 (regen) | old 0002's yaml hunk applied at header-context 18753 but with offset −203 in the real tree, landing the wolf pref mid-privacy group (generator failure #3's root cause) | patch offset drift between draft-time and tree-time contexts | new 0002 inserts the pref directly before `zoom.maxPercent` (+ `pref_groups` hunk); regenerated against the staged tree (round-trip byte-verified) |
 
-**Follow-up (next release prep):** regenerate patches 0001/0002 (order-correct
-pref insertions + fold 161-fixes into 0001), then re-release the tarball and
-drop the workflow reorder/strip/fixes steps.
+**✅ Follow-up DONE (v161.0-2):** patches regenerated (0001 = old ∪ 161-fixes;
+0002 = order-correct pref + moz.build `pref_groups` hunk), round-trip
+byte-verified against a staged tree; tarball `librewolf-161.0-2.source.tar.gz`
+released on wolflite-source (fork bbf1a3b); CI strip/reorder/161-fixes steps
+deleted.
 
 ### ✅ FIRST WOLFLITE BUILD MEASURED (run 46298366766, linux)
 
@@ -123,8 +127,8 @@ drop the workflow reorder/strip/fixes steps.
 
 Labeling: baseline bundles ~100 locales, WolfLite ships en-US only (+ separate
 langpack path) — that packaging choice is itself a WolfLite feature, but any
-public comparison must carry this label. Windows build dispatched next
-(baseline: 168.2 MB setup.exe).
+public comparison must carry this label. Windows build (baseline: 168.2 MB
+setup.exe) running via docker-in-docker on the v161.0-2 tarball.
 
 ### Phase 0 — Foundation (COMPLETE except the build itself)
 - [x] Scaffold, plan, six research reports; integration design doc

@@ -17,7 +17,10 @@ name: browser-build
 #   implemented", debug trail #7). We run the windows toolchain image via
 #   `docker run --security-opt seccomp=unconfined` instead, with named
 #   volumes for /root and WORKDIR so state persists across the per-stage
-#   docker runs.
+#   docker runs. Stages are invoked as `/tmp/b6 ./bsys6 <stage>` — the
+#   stage name is an ARGUMENT to the bsys6 script, not a command (first
+#   dind dispatch failed: `exec: "source": executable file not found`,
+#   debug trail #8).
 #
 # The checkout is wolf-lite (plans/docs); bsys6 itself is cloned from
 # codeberg inside the job — the bsys6 script resolves paths relative to its
@@ -73,20 +76,9 @@ jobs:
           export PATH="/root/.cargo/bin:/root/.mozbuild/clang/bin:$PATH"
           ./bsys6 source
 
-      - name: Strip Windows-only agent options (this tarball predates the TARGET-conditional mozconfig)
-        run: |
-          sed -i '/--disable-update-agent/d; /--disable-notification-server/d; /--disable-push-notification-helper/d; /--disable-parental-controls/d' \
-            "$WORKDIR/librewolf-${VERSION}/mozconfig"
-          # bsys6 recomposes mozconfig from mozconfig.backup on the next run;
-          # removing the backup makes it re-adopt the stripped mozconfig.
-          rm -f "$WORKDIR/librewolf-${VERSION}/mozconfig.backup"
-          echo "update-agent occurrences left: $(grep -c 'disable-update-agent' "$WORKDIR/librewolf-${VERSION}/mozconfig" || true)"
-
-      - name: Tree fixes (wolf pref group order + StaticPrefs_wolf.h declaration)
-        run: python3 ci/tree_fixes.py
-
-      - name: Apply 161 bring-up fixes (trunk-drafted blocking patch vs Fx161 deltas)
-        run: patch -p1 -d "$WORKDIR/librewolf-${VERSION}" < patches/wl-native-blocking/161-fixes.patch
+      # Tarball v161.0-2+ bakes everything the runtime steps used to fix:
+      # TARGET-conditional mozconfig, order-correct wolf pref + pref_groups
+      # declaration, and the Fx161 classifier fixes (folded into patch 0001).
 
       - name: Build
         working-directory: bsys6
@@ -181,26 +173,23 @@ jobs:
           chmod +x /tmp/b6
 
       - name: Source (fetch SOURCE_URL, extract, compose mozconfig)
-        run: /tmp/b6 source
+        run: /tmp/b6 ./bsys6 source
 
-      - name: Tree fixes (wolf pref group order + StaticPrefs_wolf.h declaration)
-        run: /tmp/b6 python3 /job/ci/tree_fixes.py
-
-      - name: Apply 161 bring-up fixes (trunk-drafted blocking patch vs Fx161 deltas)
-        run: /tmp/b6 bash -c 'patch -p1 -d "$WORKDIR/librewolf-$VERSION" < /job/patches/wl-native-blocking/161-fixes.patch'
+      # Tarball v161.0-2+ bakes the old runtime tree fixes (pref order,
+      # pref_groups declaration, 161 classifier fixes) — nothing to patch.
 
       - name: Build (cross-compile + wine; the long stage)
-        run: /tmp/b6 build
+        run: /tmp/b6 ./bsys6 build
 
       - name: Single-locale packaging override (en-US only — saves ~1.5-2GB packaged locale data)
         run: /tmp/b6 bash -c 'echo en-US > "$WORKDIR/librewolf-$VERSION/browser/locales/shipped-locales"'
 
       - name: Package (zip — the must-have artifact)
-        run: /tmp/b6 package
+        run: /tmp/b6 ./bsys6 package
 
       - name: Installer (setup.exe — best effort, never blocks the zip)
         continue-on-error: true
-        run: /tmp/b6 setup portable
+        run: /tmp/b6 ./bsys6 setup portable
 
       - name: Size report
         run: |
