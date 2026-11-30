@@ -186,6 +186,8 @@ pub enum ShellCommand {
     ChromeHeight { height: u32 },
     /// Page dimming level in percent for every tab (0 = off).
     Dim { level: u8 },
+    /// Run JavaScript in one tab's webview (used by the page-to-app bridge).
+    EvalScript { tab_id: u64, js: String },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -637,9 +639,67 @@ fn query_get<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+thread_local! {
+    /// Whether the response being written may be read cross-origin (only the few
+    /// endpoints that scripts injected into web pages use). Set per request.
+    static CORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Endpoints the scripts injected into *web pages* call. Everything else under
+/// /api/ is for WolfLite's own pages and the shell, and is never reachable from
+/// a web page.
+const PAGE_API: &[&str] = &["/api/page-defense", "/api/sb/decision", "/api/next-nav", "/api/report-title"];
+
+pub fn is_page_api(route: &str) -> bool {
+    PAGE_API.contains(&route)
+}
+
+fn host_only(h: &str) -> &str {
+    let h = h.trim();
+    if let Some(rest) = h.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest); // [::1]:8090
+    }
+    h.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(a, _)| a).unwrap_or(h)
+}
+
+fn is_local_host(h: &str) -> bool {
+    matches!(host_only(h), "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_local_origin(o: &str) -> bool {
+    o.split_once("://").map(|(_, rest)| is_local_host(rest.split('/').next().unwrap_or(rest))).unwrap_or(false)
+}
+
+/// Decide whether a request may be served. `Ok(cors)` = serve it (and, if
+/// `cors`, let any origin read the reply); `Err` = reject with 403.
+///
+/// - A non-local Host header is refused (DNS-rebinding defence).
+/// - Page-facing endpoints are open cross-origin, nothing else is.
+/// - Any other /api/ request that a browser marks cross-site (Sec-Fetch-Site),
+///   or that carries a non-local Origin, is refused: this stops a web page from
+///   reading your history or triggering actions via <img>, fetch or redirects.
+/// Requests with none of these headers (the shell, curl) are allowed.
+pub fn gate(route: &str, host: Option<&str>, origin: Option<&str>, site: Option<&str>) -> Result<bool, &'static str> {
+    if host.is_some_and(|h| !is_local_host(h)) {
+        return Err("bad host");
+    }
+    if is_page_api(route) {
+        return Ok(true);
+    }
+    if route.starts_with("/api/") {
+        let cross_site = matches!(site, Some("cross-site") | Some("same-site"));
+        let foreign_origin = origin.is_some_and(|o| o != "null" && !is_local_origin(o)) || origin == Some("null");
+        if cross_site || foreign_origin {
+            return Err("cross-site request blocked");
+        }
+    }
+    Ok(false)
+}
+
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
+    let cors = if CORS.with(|c| c.get()) { "Access-Control-Allow-Origin: *\r\n" } else { "" };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -785,14 +845,18 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     }
     // Capture Content-Length (POST bodies) and drain the rest of the headers.
     let mut content_length = 0usize;
+    let (mut host, mut origin, mut site) = (None::<String>, None::<String>, None::<String>);
     let mut line = String::new();
     while reader.read_line(&mut line).is_ok() && line != "\r\n" && !line.is_empty() {
-        if let Some(v) = line
-            .to_ascii_lowercase()
-            .strip_prefix("content-length:")
-            .and_then(|v| v.trim().parse::<usize>().ok())
-        {
-            content_length = v;
+        if let Some((k, v)) = line.split_once(':') {
+            let v = v.trim().to_string();
+            match k.trim().to_ascii_lowercase().as_str() {
+                "content-length" => content_length = v.parse().unwrap_or(0),
+                "host" => host = Some(v),
+                "origin" => origin = Some(v),
+                "sec-fetch-site" => site = Some(v),
+                _ => {}
+            }
         }
         line.clear();
     }
@@ -810,6 +874,14 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     let path = parts.next().unwrap_or("/");
     let (route, query_raw) = path.split_once('?').unwrap_or((path, ""));
     let params = parse_query(query_raw);
+
+    match gate(route, host.as_deref(), origin.as_deref(), site.as_deref()) {
+        Ok(cors) => CORS.with(|c| c.set(cors)),
+        Err(why) => {
+            CORS.with(|c| c.set(false));
+            return respond(&mut stream, "403 Forbidden", "text/plain; charset=utf-8", why);
+        }
+    }
 
     match route {
         "/" => respond(
@@ -1638,4 +1710,72 @@ pub fn spawn_with_commands(
         }
     });
     Ok(ServerHandle { port })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn gate_rules() {
+        let (h, local, site) = (Some("127.0.0.1:8090"), Some("http://127.0.0.1:8090"), Some("cross-site"));
+        // page-facing endpoints: open cross-origin
+        assert_eq!(gate("/api/page-defense", h, Some("https://evil.example"), site), Ok(true));
+        assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
+        // everything else under /api/: closed to web pages
+        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings"] {
+            assert!(gate(r, h, Some("https://evil.example"), site).is_err(), "{r}");
+            assert!(gate(r, h, None, Some("cross-site")).is_err(), "{r} cross-site no origin");
+            assert!(gate(r, h, None, Some("same-site")).is_err(), "{r} same-site");
+            assert!(gate(r, h, Some("null"), None).is_err(), "{r} opaque origin");
+        }
+        // our own pages and the shell still work
+        assert_eq!(gate("/api/history", h, local, Some("same-origin")), Ok(false));
+        assert_eq!(gate("/api/history", h, None, None), Ok(false)); // shell / curl
+        assert_eq!(gate("/api/history", h, None, Some("none")), Ok(false));
+        assert_eq!(gate("/settings", h, None, Some("cross-site")), Ok(false)); // page navigations
+        // DNS rebinding: attacker hostname pointing at 127.0.0.1
+        assert!(gate("/api/history", Some("evil.example:8090"), None, None).is_err());
+        assert!(gate("/start", Some("evil.example"), None, None).is_err());
+        assert!(gate("/api/history", Some("localhost:8090"), None, None).is_ok());
+        assert!(gate("/api/history", Some("[::1]:8090"), None, None).is_ok());
+    }
+
+    fn get(port: u16, path: &str, headers: &str) -> String {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}Connection: close\r\n\r\n").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn server_blocks_cross_site_api_but_serves_pages_and_page_endpoints() {
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        spawn_with_commands(port, None).unwrap();
+        // a web page cannot read history, with or without Origin
+        let r = get(port, "/api/history", "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n");
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        assert!(!r.to_lowercase().contains("access-control-allow-origin"));
+        let r = get(port, "/api/history/clear", "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n");
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        // our own page reads it fine, and gets no wildcard CORS
+        let r = get(port, "/api/history", &format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n"));
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert!(!r.to_lowercase().contains("access-control-allow-origin"), "{r}");
+        // injected page scripts still work cross-origin on the page-facing endpoint
+        let r = get(port, "/api/page-defense?url=https%3A%2F%2Fexample.com", "Origin: https://example.com\r\nSec-Fetch-Site: cross-site\r\n");
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert!(r.to_lowercase().contains("access-control-allow-origin: *"), "{r}");
+        // DNS rebinding
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET /start HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    }
 }

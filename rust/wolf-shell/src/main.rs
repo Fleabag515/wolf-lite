@@ -51,6 +51,51 @@ fn make_container(window: &tao::window::Window) -> Container {
 #[cfg(not(target_os = "linux"))]
 fn make_container(_window: &tao::window::Window) -> Container {}
 
+/// Linux page-to-app bridge. WebKit blocks http://127.0.0.1 calls from https pages,
+/// so injected scripts post {i, p} over wry's IPC channel instead. We forward only
+/// the page-facing endpoints to the local server and send the reply back by
+/// evaluating `window.__wlReply(i, text)` in the page. Anything else gets `null`.
+#[cfg(target_os = "linux")]
+fn with_bridge<'a>(
+    builder: WebViewBuilder<'a>,
+    tab_id: u64,
+    proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+) -> WebViewBuilder<'a> {
+    builder.with_ipc_handler(move |req: wry::http::Request<String>| {
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
+        let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str().map(str::to_owned)) else { return };
+        let proxy = proxy.clone();
+        std::thread::spawn(move || {
+            let route = path.split('?').next().unwrap_or("");
+            let body = if wl_demo::is_page_api(route) && route != "/api/next-nav" {
+                ureq::get(&format!("http://127.0.0.1:{PORT}{path}"))
+                    .timeout(std::time::Duration::from_secs(5))
+                    .call()
+                    .ok()
+                    .and_then(|r| r.into_string().ok())
+                    .unwrap_or_else(|| "null".into())
+            } else {
+                "null".into()
+            };
+            let js = format!("window.__wlReply({i},{})", js_str(&body));
+            let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
+        });
+    })
+}
+#[cfg(not(target_os = "linux"))]
+fn with_bridge<'a>(
+    builder: WebViewBuilder<'a>,
+    _tab_id: u64,
+    _proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+) -> WebViewBuilder<'a> {
+    builder
+}
+
+/// Init-script flag telling defense.js to use the bridge.
+fn ipc_flag() -> &'static str {
+    if cfg!(target_os = "linux") { "window.WL_IPC=true;" } else { "" }
+}
+
 fn attach<'a>(
     builder: WebViewBuilder<'a>,
     window: &'a tao::window::Window,
@@ -152,9 +197,9 @@ fn main() {
 
     // Tab 1 — seeded by the server's tab state.
     let content = attach(
-        WebViewBuilder::new()
+        with_bridge(WebViewBuilder::new(), 1, event_loop.create_proxy())
         .with_url(&start_url)
-        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_DIM={dim0};"))
+        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_DIM={dim0};{}", ipc_flag()))
         .with_initialization_script(include_str!("../assets/defense.js"))
         .with_initialization_script(include_str!("../assets/dim.js"))
         .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
@@ -179,6 +224,7 @@ fn main() {
         chrome_h: CHROME_HEIGHT,
         dim: dim0,
         container,
+        proxy: event_loop.create_proxy(),
     };
 
     let initial = window.inner_size();
@@ -217,6 +263,8 @@ struct ShellState {
     dim: u8,
     /// Parent for new tab webviews (see [`Container`]).
     container: Container,
+    /// Lets per-tab bridges (Linux) send results back into the event loop.
+    proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
 }
 
 fn handle_command(
@@ -229,9 +277,9 @@ fn handle_command(
 ) {
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url } => {
-            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_DIM={};", state.dim);
+            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_DIM={};{}", state.dim, ipc_flag());
             let webview = attach(
-                WebViewBuilder::new()
+                with_bridge(WebViewBuilder::new(), tab_id, state.proxy.clone())
                 .with_url(&url)
                 .with_initialization_script(&init)
                 .with_initialization_script(include_str!("../assets/defense.js"))
@@ -299,6 +347,12 @@ fn handle_command(
             state.dim = level;
             for e in tabs.values() {
                 let _ = e.webview.evaluate_script(&format!("window.__wlDim&&window.__wlDim({level})"));
+            }
+        }
+
+        wl_demo::ShellCommand::EvalScript { tab_id, js } => {
+            if let Some(entry) = tabs.get(&tab_id) {
+                let _ = entry.webview.evaluate_script(&js);
             }
         }
 

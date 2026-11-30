@@ -5,7 +5,24 @@
 // the real product.
 (function () {
   var P = window.WL_PORT;
+  // Linux/WebKit refuses http://127.0.0.1 calls from https pages (mixed content), so
+  // there the shell sets WL_IPC and requests go over wry's message channel instead.
+  // The Rust side only forwards the few page-facing endpoints.
+  var IPC = !!(window.WL_IPC && window.ipc), pending = {}, seq = 0;
+  window.__wlReply = function (i, text) {
+    var cb = pending[i];
+    delete pending[i];
+    if (cb) { try { cb(JSON.parse(text)); } catch (e) { cb(null); } }
+  };
   function api(p) {
+    if (IPC) {
+      return new Promise(function (resolve) {
+        var i = ++seq;
+        pending[i] = resolve;
+        window.ipc.postMessage(JSON.stringify({ i: i, p: p }));
+        setTimeout(function () { if (pending[i]) { delete pending[i]; resolve(null); } }, 15000);
+      });
+    }
     return fetch("http://127.0.0.1:" + P + p).then(function (r) { return r.json(); }).catch(function () { return null; });
   }
 
@@ -75,7 +92,8 @@
     }, 300);
 
     // --- navigation plumbing: chrome bar -> server -> this webview ---
-    (function navLoop() {
+    // (the shell navigates natively over IPC mode, so the long-poll is not needed there)
+    if (!IPC) (function navLoop() {
       api("/api/next-nav").then(function (r) {
         if (!r) return setTimeout(navLoop, 300);
         if (r.url) location.href = r.url;
