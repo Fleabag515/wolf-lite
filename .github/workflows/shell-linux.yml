@@ -66,7 +66,7 @@ jobs:
            local-first search. No telemetry.
           EOF
           sed -i 's/^          //' $D/DEBIAN/control
-          dpkg-deb --build --root-owner-group $D out/wolflite-shell_${VER}_amd64.deb
+          dpkg-deb -Zxz --build --root-owner-group $D out/wolflite-shell_${VER}_amd64.deb
           ls -l out; sha256sum out/*.tar.gz out/*.deb | tee out/SHA256SUMS
 
       - name: Upload

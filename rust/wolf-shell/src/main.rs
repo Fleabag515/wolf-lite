@@ -31,10 +31,11 @@ const CHROME_HEIGHT: u32 = 84;
 
 /// Where child webviews live.
 /// Windows/macOS: native children of the window (no container needed).
-/// Linux: a gtk::Fixed inside the window's box. wry's plain child-window mode is
-/// X11-only there; the GTK container works on both X11 and Wayland.
+/// Linux: a gtk::Layout inside the window's box. wry's plain child-window mode is
+/// X11-only there; a GTK container works on both X11 and Wayland. A Layout (not a
+/// Fixed) so the window can still shrink: its size request ignores its children.
 #[cfg(target_os = "linux")]
-type Container = gtk::Fixed;
+type Container = gtk::Layout;
 #[cfg(not(target_os = "linux"))]
 type Container = ();
 
@@ -42,11 +43,11 @@ type Container = ();
 fn make_container(window: &tao::window::Window) -> Container {
     use gtk::prelude::*;
     use tao::platform::unix::WindowExtUnix;
-    let fixed = gtk::Fixed::new();
+    let layout = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     let vbox = window.default_vbox().expect("tao window has no gtk box");
-    vbox.pack_start(&fixed, true, true, 0);
-    fixed.show_all();
-    fixed
+    vbox.pack_start(&layout, true, true, 0);
+    layout.show_all();
+    layout
 }
 #[cfg(not(target_os = "linux"))]
 fn make_container(_window: &tao::window::Window) -> Container {}
@@ -383,6 +384,30 @@ fn handle_command(
     }
 }
 
+/// Position and size a webview (x/y/w/h in physical pixels).
+/// Windows/macOS: wry's set_bounds. Linux: wry 0.46 only size_allocates a webview
+/// inside a GTK container, which GTK undoes on its next layout pass, so we move
+/// the widget and set its size request ourselves (GTK units are logical pixels).
+fn place(container: &Container, wv: &wry::WebView, x: i32, y: i32, w: u32, h: u32, scale: f64) {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use wry::WebViewExtUnix;
+        let s = scale.max(1.0);
+        let widget = wv.webview();
+        container.move_(&widget, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32);
+        widget.set_size_request((w as f64 / s).ceil() as i32, (h as f64 / s).ceil() as i32);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (container, scale);
+        let _ = wv.set_bounds(wry::Rect {
+            position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(x, y)),
+            size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(w, h)),
+        });
+    }
+}
+
 fn apply_layout(
     chrome: &wry::WebView,
     tabs: &HashMap<u64, TabEntry>,
@@ -391,10 +416,7 @@ fn apply_layout(
     scale: f64,
 ) {
     let chrome_px = (state.chrome_h as f64 * scale).round() as u32;
-    let _ = chrome.set_bounds(wry::Rect {
-        position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(0, 0)),
-        size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(size.width, chrome_px)),
-    });
+    place(&state.container, chrome, 0, 0, size.width, chrome_px, scale);
     let height = size.height.saturating_sub(chrome_px);
     let (left_w, right_w) = match state.split_right {
         Some(_) => (size.width / 2, size.width - size.width / 2),
@@ -407,12 +429,6 @@ fn apply_layout(
             // the active tab takes the left pane; hidden tabs park there too
             (0, left_w)
         };
-        let _ = e.webview.set_bounds(wry::Rect {
-            position: wry::dpi::Position::Physical(tao::dpi::PhysicalPosition::new(
-                x,
-                chrome_px as i32,
-            )),
-            size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(w, height)),
-        });
+        place(&state.container, &e.webview, x, chrome_px as i32, w, height, scale);
     }
 }
