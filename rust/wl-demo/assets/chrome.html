@@ -170,7 +170,8 @@ const api = (p, o) => fetch(ORIGIN + p, o).then(r => r.json());
 const $ = (id) => document.getElementById(id);
 const ICONS = '/icons.svg#';
 const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}${n}"/></svg>`;
-const isInternal = (u) => !u || u.startsWith(ORIGIN);
+// Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
+const isInternal = (u) => { if (!u) return true; try { return new URL(u).origin === ORIGIN; } catch { return false; } };
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/': 'Components' };
 
@@ -321,7 +322,12 @@ function setAddress(url) {
     const q = new URLSearchParams(url.split('?')[1] || '').get('q');
     $('url').value = path === '/start' ? (q || '') : '';
     const name = path === '/start' ? '' : (PAGE_NAMES[path] ?? path);
-    view.innerHTML = name ? `<b>WolfLite</b>&nbsp;&nbsp;${name}` : '';
+    view.replaceChildren();
+    if (name) {
+      const b = document.createElement('b');
+      b.textContent = 'WolfLite';
+      view.append(b, document.createTextNode('  ' + name));   // text, never markup
+    }
     omni.classList.toggle('has-view', !!name);
     $('url').placeholder = 'Search or enter address';
     return;
@@ -368,9 +374,9 @@ $('url').addEventListener('blur', () => { shownUrl = null; });
 $('omni').addEventListener('mousedown', (e) => { if (e.target === $('omni')) { e.preventDefault(); $('url').focus(); } });
 
 /* ------------------------------------------------------------- toolbar */
-$('back').onclick = () => api('/api/goto?action=back');
-$('fwd').onclick = () => api('/api/goto?action=fwd');
-$('reload').onclick = () => api('/api/goto?action=reload');
+$('back').onclick = () => api('/api/tabs/action?action=back');
+$('fwd').onclick = () => api('/api/tabs/action?action=fwd');
+$('reload').onclick = () => api('/api/tabs/action?action=reload');
 $('home').onclick = () => openInActiveTab('/start');
 $('newtab').onclick = newTab;
 function openInActiveTab(path) {

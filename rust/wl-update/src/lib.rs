@@ -109,7 +109,21 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// https only; plain http is allowed solely for loopback (local testing).
 pub fn url_allowed(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")
+    if url.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    // plain http only for the loopback host itself: compare the whole host, not a prefix
+    // (http://127.0.0.1.evil.example/ and http://127.0.0.1@evil.example/ must not pass)
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(authority),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 pub fn parse_manifest(json: &str) -> Result<Manifest, String> {
@@ -160,7 +174,12 @@ pub fn download_verified(u: &Update, dest: &Path) -> Result<(), String> {
         .call()
         .map_err(|e| format!("download failed: {e}"))?;
     let mut reader = resp.into_reader().take(a.size + 1);
-    let mut f = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    // create_new: fail rather than truncate or follow a file/link someone pre-created.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|e| format!("cannot create the download file: {e}"))?;
     let (mut h, mut total, mut buf) = (Sha256::new(), 0u64, vec![0u8; 64 * 1024]);
     let res = (|| -> Result<(), String> {
         loop {
@@ -188,6 +207,14 @@ pub fn download_verified(u: &Update, dest: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(dest);
     }
     res
+}
+
+/// A fresh, unpredictable file name inside `dir` (which should be private to the
+/// user, not the shared temp folder).
+pub fn unique_path(dir: &Path, prefix: &str) -> std::path::PathBuf {
+    let mut b = [0u8; 12];
+    getrandom::getrandom(&mut b).expect("OS random source unavailable");
+    dir.join(format!("{prefix}-{}.bin", hex(&b)))
 }
 
 /// The file that should be replaced to update this install. Normally the
@@ -247,9 +274,97 @@ fn old_path(current: &Path) -> std::path::PathBuf {
     s.into()
 }
 
-/// Delete the leftover from a previous update. Call once at startup.
+/// Delete the leftover from a previous update. Only call this when no update is
+/// on probation (see [`startup_check`]).
 pub fn cleanup_old(current: &Path) {
     let _ = std::fs::remove_file(old_path(current));
+    let _ = std::fs::remove_file(bad_path(current));
+}
+
+fn bad_path(current: &Path) -> std::path::PathBuf {
+    let mut s = current.as_os_str().to_os_string();
+    s.push(".bad");
+    s.into()
+}
+
+const MARKER: &str = "update-pending";
+/// A new build that has not stayed up this many starts in a row is rolled back.
+pub const MAX_UNHEALTHY_STARTS: u32 = 3;
+
+/// Written just before relaunching into a freshly installed build. While it
+/// exists the previous build is kept (as `<exe>.old`) so we can go back.
+pub fn mark_pending(data_dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    std::fs::write(data_dir.join(MARKER), format!("starts=0\nfrom={from}\nto={to}\n"))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Startup {
+    /// No update on probation: normal start (call [`cleanup_old`]).
+    Normal,
+    /// First starts of a new build: keep the old copy, and call
+    /// [`confirm_healthy`] once the app has been running for a while.
+    Probation,
+    /// The new build kept failing to start: the old build has been restored at
+    /// the same path. Relaunch it and exit.
+    RolledBack,
+}
+
+/// Call first thing at startup. Counts this start, and if the freshly installed
+/// build has now failed to become healthy [`MAX_UNHEALTHY_STARTS`] times in a
+/// row, puts the previous build back.
+pub fn startup_check(data_dir: &Path, binary: &Path) -> Startup {
+    let marker = data_dir.join(MARKER);
+    let Ok(text) = std::fs::read_to_string(&marker) else { return Startup::Normal };
+    let starts: u32 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("starts="))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+        + 1;
+    if starts >= MAX_UNHEALTHY_STARTS {
+        let old = old_path(binary);
+        if old.is_file() {
+            let bad = bad_path(binary);
+            let _ = std::fs::remove_file(&bad);
+            // current (bad) -> .bad, .old -> current; undo if the second step fails
+            if std::fs::rename(binary, &bad).is_ok() {
+                if std::fs::rename(&old, binary).is_ok() {
+                    let _ = std::fs::remove_file(&marker);
+                    return Startup::RolledBack;
+                }
+                let _ = std::fs::rename(&bad, binary);
+            }
+        }
+        // nothing to go back to: stop counting so we do not keep retrying
+        let _ = std::fs::remove_file(&marker);
+        return Startup::Normal;
+    }
+    let rest: String = text.lines().filter(|l| !l.starts_with("starts=")).map(|l| format!("{l}\n")).collect();
+    let _ = std::fs::write(&marker, format!("starts={starts}\n{rest}"));
+    Startup::Probation
+}
+
+/// The new build has proven itself: forget the probation and delete the old copy.
+pub fn confirm_healthy(data_dir: &Path, binary: &Path) {
+    let _ = std::fs::remove_file(data_dir.join(MARKER));
+    cleanup_old(binary);
+}
+
+/// Start `binary` detached from this process (it survives us exiting).
+pub fn spawn_detached(binary: &Path, args: &[&str]) -> std::io::Result<()> {
+    let mut cmd = std::process::Command::new(binary);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map(|_| ())
 }
 
 #[cfg(test)]
@@ -292,6 +407,13 @@ mod tests {
         assert!(url_allowed("https://github.com/x"));
         assert!(url_allowed("http://127.0.0.1:9000/x"));
         assert!(!url_allowed("http://example.com/x"));
+        // prefix and userinfo tricks must not pass as loopback
+        assert!(!url_allowed("http://127.0.0.1.evil.example/x"));
+        assert!(!url_allowed("http://localhost.evil.example/x"));
+        assert!(!url_allowed("http://127.0.0.1@evil.example/x"));
+        assert!(!url_allowed("http://127.0.0.1:80@evil.example/x"));
+        assert!(url_allowed("http://localhost:9000/x"));
+        assert!(url_allowed("http://[::1]:9000/x"));
         assert!(!url_allowed("ftp://example.com/x"));
     }
 
@@ -364,6 +486,79 @@ mod tests {
         let dest2 = std::env::temp_dir().join(format!("wl-update-test-{}-b", std::process::id()));
         assert!(download_verified(&u2, &dest2).is_err());
         assert!(!dest2.exists(), "failed download must not leave a file");
+    }
+
+    fn rollback_sandbox(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("wl-update-rb-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("app.exe");
+        std::fs::write(&exe, b"NEW-BUGGY").unwrap();
+        std::fs::write(old_path(&exe), b"OLD-GOOD").unwrap();
+        (dir, exe)
+    }
+
+    #[test]
+    fn a_new_build_that_keeps_failing_is_rolled_back() {
+        let (dir, exe) = rollback_sandbox("fail");
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        // first starts are on probation and keep the old copy
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert!(old_path(&exe).is_file(), "old build kept while on probation");
+        // third failed start: the old build is put back
+        assert_eq!(startup_check(&dir, &exe), Startup::RolledBack);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"OLD-GOOD");
+        assert_eq!(std::fs::read(bad_path(&exe)).unwrap(), b"NEW-BUGGY");
+        assert!(!dir.join(MARKER).exists());
+        // next start is normal and tidies up
+        assert_eq!(startup_check(&dir, &exe), Startup::Normal);
+        cleanup_old(&exe);
+        assert!(!bad_path(&exe).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_healthy_new_build_clears_probation_and_the_old_copy() {
+        let (dir, exe) = rollback_sandbox("ok");
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        confirm_healthy(&dir, &exe);
+        assert!(!old_path(&exe).exists() && !dir.join(MARKER).exists());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"NEW-BUGGY", "the new build stays");
+        assert_eq!(startup_check(&dir, &exe), Startup::Normal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_with_nothing_to_restore_gives_up_cleanly() {
+        let (dir, exe) = rollback_sandbox("none");
+        std::fs::remove_file(old_path(&exe)).unwrap();
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        startup_check(&dir, &exe);
+        startup_check(&dir, &exe);
+        assert_eq!(startup_check(&dir, &exe), Startup::Normal);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"NEW-BUGGY");
+        assert!(!dir.join(MARKER).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_never_overwrite_or_follow_an_existing_file() {
+        let (_, kp) = keypair();
+        let body = b"payload".to_vec();
+        let url = serve(body.clone());
+        let m = signed(&kp, "0.2.0", &url, &body);
+        let u = Update { version: "0.2.0".into(), notes: String::new(), asset: m.assets[0].clone() };
+        let dir = std::env::temp_dir().join(format!("wl-update-excl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+        assert!(download_verified(&u, &victim).is_err(), "must refuse an existing target");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious", "target untouched");
+        // names are unpredictable and unique
+        assert_ne!(unique_path(&dir, "u"), unique_path(&dir, "u"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

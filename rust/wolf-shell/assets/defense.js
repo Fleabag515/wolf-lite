@@ -74,7 +74,7 @@
     };
 
     // --- SponsorBlock: poll playback time, ask the server for decisions ---
-    var sbVideo = null;
+    var sbVideo = null, sbMuted = false;
     setInterval(function () {
       if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(location.hostname)) return;
       var m = location.search.match(/[?&]v=([\w-]{6,})/) || location.pathname.match(/\/(?:shorts|embed)\/([\w-]{6,})/);
@@ -83,26 +83,16 @@
       var v = document.querySelector("video.html5-main-video") || document.querySelector("video");
       if (!v) return;
       if (vid !== sbVideo) { sbVideo = vid; }
-      api("/api/sb/decision?video=" + vid + "&t=" + v.currentTime).then(function (d) {
+      api("/api/sb/decision?video=" + vid + "&t=" + v.currentTime + "&tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "")).then(function (d) {
         if (!d) return;
         if (d.action === "skip" && d.jump_to) v.currentTime = d.jump_to + 0.05;
-        else if (d.action === "mute") v.muted = true;
-        else if (d.action === "none" && v.muted) v.muted = false;
+        else if (d.action === "mute") { if (!v.muted) { v.muted = true; sbMuted = true; } }
+        // only undo a mute WE applied: never override the viewer's own mute
+        else if (d.action === "none" && sbMuted) { v.muted = false; sbMuted = false; }
       });
     }, 300);
 
-    // --- navigation plumbing: chrome bar -> server -> this webview ---
-    // (the shell navigates natively over IPC mode, so the long-poll is not needed there)
-    if (!IPC) (function navLoop() {
-      api("/api/next-nav").then(function (r) {
-        if (!r) return setTimeout(navLoop, 300);
-        if (r.url) location.href = r.url;
-        else if (r.action === "back") { history.back(); setTimeout(navLoop, 300); }
-        else if (r.action === "fwd") { history.forward(); setTimeout(navLoop, 300); }
-        else if (r.action === "reload") location.reload();
-        else setTimeout(navLoop, 250);
-      });
-    })();
+    // (navigation, back/forward/reload are sent natively by the shell: nothing to poll here)
 
     var armed = false;
     var arm = function () {
@@ -112,7 +102,7 @@
       // report the document title so the tab strip stays current
       var reportTitle = function () {
         if (window.WL_TAB_ID && document.title) {
-          api("/api/report-title?tab_id=" + window.WL_TAB_ID +
+          api("/api/report-title?tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "") +
               "&title=" + encodeURIComponent(document.title));
         }
       };

@@ -3249,6 +3249,7 @@ dependencies = [
 name = "wl-demo"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.2.17",
  "serde",
  "serde_json",
  "wl-adblock",
@@ -3298,6 +3299,7 @@ name = "wl-update"
 version = "0.1.0"
 dependencies = [
  "ed25519-compact",
+ "getrandom 0.2.17",
  "serde",
  "serde_json",
  "sha2",
