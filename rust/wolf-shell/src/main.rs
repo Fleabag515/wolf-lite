@@ -66,10 +66,17 @@ fn with_bridge<'a>(
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
         let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str().map(str::to_owned)) else { return };
         let proxy = proxy.clone();
+        // The webview reports the real URL of the page that sent this message; the
+        // page cannot forge it. Pass it on as the Origin the server checks.
+        let origin = {
+            let u = req.uri().to_string();
+            u.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default()
+        };
         std::thread::spawn(move || {
             let route = path.split('?').next().unwrap_or("");
-            let body = if wl_demo::is_page_api(route) && route != "/api/next-nav" {
+            let body = if wl_demo::is_page_api(route) {
                 ureq::get(&format!("http://127.0.0.1:{PORT}{path}"))
+                    .set("Origin", &origin)
                     .timeout(std::time::Duration::from_secs(5))
                     .call()
                     .ok()
@@ -141,7 +148,24 @@ fn main() {
     // Tidy up after a previous update, and if we were just relaunched by one,
     // wait for the old instance to release the port before starting our server.
     if let Ok(exe) = wl_update::running_binary() {
-        wl_update::cleanup_old(&exe);
+        let data = wl_demo::data_dir();
+        match wl_update::startup_check(&data, &exe) {
+            // A freshly installed build is on probation: keep the previous build
+            // until we have stayed up for a while.
+            wl_update::Startup::Probation => {
+                let (d, e) = (data.clone(), exe.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    wl_update::confirm_healthy(&d, &e);
+                });
+            }
+            // The new build kept failing: the previous one is back in place. Start it.
+            wl_update::Startup::RolledBack => {
+                let _ = wl_update::spawn_detached(&exe, &["--after-update"]);
+                std::process::exit(0);
+            }
+            wl_update::Startup::Normal => wl_update::cleanup_old(&exe),
+        }
     }
     if std::env::args().any(|a| a == "--after-update") {
         for _ in 0..60 {
@@ -190,6 +214,15 @@ fn main() {
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
     let mut web_context = wry::WebContext::new(Some(wl_demo::data_dir().join("webview")));
+    // Each tab's page scripts get that tab's own secret (see /api/tab-token).
+    let tab1_token = ureq::get(&format!("http://127.0.0.1:{PORT}/api/tab-token?id=1"))
+        .timeout(std::time::Duration::from_secs(2))
+        .call()
+        .ok()
+        .and_then(|r| r.into_string().ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["token"].as_str().map(str::to_owned))
+        .unwrap_or_default();
     let chrome = attach(
         WebViewBuilder::with_web_context(&mut web_context)
             .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
@@ -203,7 +236,7 @@ fn main() {
     let content = attach(
         with_bridge(WebViewBuilder::with_web_context(&mut web_context), 1, event_loop.create_proxy())
         .with_url(&start_url)
-        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_DIM={dim0};{}", ipc_flag()))
+        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM={dim0};{}", js_str(&tab1_token), ipc_flag()))
         .with_initialization_script(include_str!("../assets/defense.js"))
         .with_initialization_script(include_str!("../assets/dim.js"))
         .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
@@ -283,8 +316,8 @@ fn handle_command(
     control_flow: &mut ControlFlow,
 ) {
     match cmd {
-        wl_demo::ShellCommand::NewTab { tab_id, url } => {
-            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_DIM={};{}", state.dim, ipc_flag());
+        wl_demo::ShellCommand::NewTab { tab_id, url, token } => {
+            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_TOKEN={};window.WL_DIM={};{}", js_str(&token), state.dim, ipc_flag());
             let webview = attach(
                 with_bridge(WebViewBuilder::with_web_context(&mut state.web_context), tab_id, state.proxy.clone())
                 .with_url(&url)
@@ -354,6 +387,18 @@ fn handle_command(
             state.dim = level;
             for e in tabs.values() {
                 let _ = e.webview.evaluate_script(&format!("window.__wlDim&&window.__wlDim({level})"));
+            }
+        }
+
+        wl_demo::ShellCommand::TabAction { tab_id, action } => {
+            if let Some(entry) = tabs.get(&tab_id) {
+                let js = match action.as_str() {
+                    "back" => "history.back()",
+                    "fwd" => "history.forward()",
+                    "reload" => "location.reload()",
+                    _ => return,
+                };
+                let _ = entry.webview.evaluate_script(js);
             }
         }
 

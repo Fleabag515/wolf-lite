@@ -170,8 +170,13 @@ function render() {
   const ul = $('exceptions');
   ul.innerHTML = '';
   settings.exceptions.forEach((ex, i) => {
+    // built with DOM calls (no HTML strings), so a hostile value can never become markup
     const li = document.createElement('li');
-    li.innerHTML = `<input type="text" value="${esc(ex)}" data-i="${i}"> <button class="secondary" data-del="${i}">✕</button>`;
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.value = ex; inp.dataset.i = i; inp.setAttribute('aria-label', 'Site exception ' + (i + 1));
+    const del = document.createElement('button');
+    del.className = 'secondary'; del.dataset.del = i; del.setAttribute('aria-label', 'Remove ' + ex); del.textContent = '✕';
+    li.append(inp, ' ', del);
     ul.appendChild(li);
   });
   ul.querySelectorAll('input').forEach(inp => inp.oninput = (e) => { settings.exceptions[+e.target.dataset.i] = e.target.value; });
@@ -200,10 +205,16 @@ $('add-exc').onclick = () => {
 };
 $('save').onclick = async () => {
   settings.exceptions = settings.exceptions.map(e => e.trim()).filter(Boolean);
-  await api('/api/settings', { method: 'POST', body: JSON.stringify(settings), headers: { 'Content-Type': 'application/json' } });
   const st = $('save-status');
+  if (!st.dataset.ok) st.dataset.ok = st.innerHTML;
+  let r;
+  try { r = await api('/api/settings', { method: 'POST', body: JSON.stringify(settings), headers: { 'Content-Type': 'application/json' } }); }
+  catch (e) { r = { error: 'the app did not respond' }; }
+  if (r && r.error) { st.textContent = 'Not saved: ' + r.error; st.style.color = 'var(--danger)'; }
+  else { st.innerHTML = st.dataset.ok; st.style.color = ''; }
+  st.setAttribute('role', 'status');
   st.style.opacity = 1;
-  setTimeout(() => st.style.opacity = 0, 1500);
+  clearTimeout(st._t); st._t = setTimeout(() => st.style.opacity = 0, r && r.error ? 6000 : 1500);
 };
 
 (async () => {
