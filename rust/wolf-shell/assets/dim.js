@@ -1,7 +1,8 @@
 // WolfLite dim: softens overly bright pages without touching media.
 // It only lowers the brightness of light BACKGROUND colors (smoothly, more for
 // whiter colors). Images, video, canvas and iframes are never modified, and text
-// colors are left alone, so contrast stays intact. Fully reversible.
+// colors are left alone, so text on a dimmed background gets slightly less
+// contrast at high strengths (the Strength setting caps this). Fully reversible.
 (function () {
   if (window.__wlDim) return;
   var P = window.WL_PORT, ATTR = "data-wl-dim", ATTR_G = "data-wl-dim-g", ATTR_P = "data-wl-dim-p", sheet = null, pid = 0, level = window.WL_DIM | 0;
@@ -15,6 +16,12 @@
     if (!m) return null;
     var p = m[1].split(/[ ,\/]+/).filter(Boolean).map(parseFloat);
     return p.length < 3 ? null : { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+  }
+  // Colours we cannot parse (oklch(), color(), named) still count as painted unless transparent.
+  function painted(s) {
+    var c = parse(s);
+    if (c) return c.a >= 0.5;
+    return !!s && s !== "transparent" && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(s);
   }
   function lum(c) { return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255; }
   function smooth(x) { x = Math.min(1, Math.max(0, (x - 0.4) / 0.5)); return x * x * (3 - 2 * x); }
@@ -74,11 +81,10 @@
     if (!h || h.hasAttribute(ATTR)) return;
     var hs = getComputedStyle(h);
     if ((hs.colorScheme || "").indexOf("dark") >= 0) return;
-    var ch = parse(hs.backgroundColor), cb = b && parse(getComputedStyle(b).backgroundColor);
-    if ((!ch || ch.a < 0.5) && (!cb || cb.a < 0.5)) mark(h, dimmed({ r: 255, g: 255, b: 255, a: 1 }));
+    if (!painted(hs.backgroundColor) && !(b && painted(getComputedStyle(b).backgroundColor))) mark(h, dimmed({ r: 255, g: 255, b: 255, a: 1 }));
   }
   function scan(root) {
-    var list = (root.nodeType === 1 ? [root] : []).concat([].slice.call(root.querySelectorAll ? root.querySelectorAll("*") : [], 0, 20000));
+    var list = (root.nodeType === 1 ? [root] : []).concat([].slice.call(root.querySelectorAll ? root.querySelectorAll("*") : []));
     var i = 0, idle = window.requestIdleCallback || function (f) { return setTimeout(f, 16); };
     (function step() {
       for (var end = Math.min(i + 400, list.length); i < end; i++) one(list[i]);
