@@ -63,6 +63,8 @@ async function load() {
         <button class="btn-icon danger" data-url="${esc(b.url)}" title="Remove bookmark" aria-label="Remove bookmark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#trash"/></svg></button></div>`).join('') + '</div>'
     : '<div class="empty"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#bookmark"/></svg>No bookmarks yet. Use the star in the address bar to save a page.</div>';
   list.querySelectorAll('[data-url]').forEach(b => b.onclick = async () => {
+    if (b.disabled) return;          // toggle is not idempotent: a second click would re-add it
+    b.disabled = true;
     await api('/api/bookmarks/toggle?url=' + encodeURIComponent(b.dataset.url));
     load();
   });

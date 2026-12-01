@@ -75,6 +75,7 @@ async function load() {
 }
 
 document.getElementById('clear').onclick = async () => {
+  if (!confirm('Clear all browsing history, including history imported from other browsers? This cannot be undone.')) return;
   await api('/api/history/clear');
   load().then(applyFilter);
 };
