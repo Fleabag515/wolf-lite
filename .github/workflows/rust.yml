@@ -30,6 +30,8 @@ jobs:
       - name: Test wolf-shell (Windows only — WebView2 SDK present)
         if: matrix.os == 'windows-latest'
         run: cargo test -p wolf-shell
+      - name: Injected-script tests (Node, run against the real defense.js)
+        run: node --test wolf-shell/js-tests/defense.test.js
       - name: Search latency budget (release — the p95 assert is release-calibrated)
         run: cargo test --release -p wl-search --test perf
       - name: Blocking-engine benchmark (regression visibility)
