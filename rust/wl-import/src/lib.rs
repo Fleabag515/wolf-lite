@@ -180,6 +180,9 @@ fn firefox_profiles(base: &Path) -> Vec<Profile> {
     let Ok(ini) = std::fs::read_to_string(base.join("profiles.ini")) else { return vec![] };
     let mut out = Vec::new();
     for (name, path, relative) in parse_profiles_ini(&ini) {
+        if relative && !safe_relative(&path) {
+            continue; // a hostile profiles.ini must not point us outside the browser's folder
+        }
         let dir = if relative { base.join(&path) } else { PathBuf::from(&path) };
         let id = path.replace('\\', "/");
         if let Some(mut p) = profile_if_data(&dir, &id, &name, true) {
@@ -188,6 +191,18 @@ fn firefox_profiles(base: &Path) -> Vec<Profile> {
         }
     }
     out
+}
+
+/// Only plain http(s) addresses are imported; javascript:, data:, file: etc. never are.
+pub fn is_web_url(u: &str) -> bool {
+    let l = u.get(..8).unwrap_or(u).to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://")
+}
+
+/// A relative profile path may not climb out (`..`) or be rooted.
+fn safe_relative(p: &str) -> bool {
+    let p = p.replace('\\', "/");
+    !p.starts_with('/') && !p.contains(':') && !p.split('/').any(|c| c == "..")
 }
 
 /// Minimal profiles.ini reader: returns (Name, Path, IsRelative) per [ProfileN].
@@ -225,7 +240,7 @@ pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
     fn walk(v: &serde_json::Value, out: &mut Vec<Item>) {
         match v["type"].as_str() {
             Some("url") => {
-                if let Some(url) = v["url"].as_str().filter(|u| u.starts_with("http")) {
+                if let Some(url) = v["url"].as_str().filter(|u| is_web_url(u)) {
                     let added: i64 = v["date_added"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
                     out.push(Item {
                         title: v["name"].as_str().unwrap_or(url).to_string(),
@@ -292,12 +307,13 @@ fn firefox_bookmarks(dir: &Path) -> Result<Vec<Item>, String> {
         let mut st = conn.prepare(
             "SELECT COALESCE(b.title, p.title, p.url), p.url, COALESCE(b.dateAdded, 0)
              FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk
-             WHERE b.type = 1 AND p.url LIKE 'http%'",
+             WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')",
         )?;
         let rows = st.query_map([], |r| {
             Ok(Item { title: r.get(0)?, url: r.get(1)?, ts: (r.get::<_, i64>(2)?.max(0) / 1_000_000) as u64 })
         })?;
-        rows.collect()
+        // one unreadable row must not abort the whole import
+        Ok(rows.filter_map(Result::ok).collect())
     })();
     drop(conn);
     cleanup(files);
@@ -308,12 +324,12 @@ fn query_history(dir: &Path, firefox: bool, limit: usize) -> Result<Vec<Item>, S
     let (file, sql, div): (&str, &str, i64) = if firefox {
         ("places.sqlite",
          "SELECT COALESCE(title, url), url, last_visit_date FROM moz_places
-          WHERE url LIKE 'http%' AND last_visit_date IS NOT NULL
+          WHERE (url LIKE 'http://%' OR url LIKE 'https://%') AND last_visit_date IS NOT NULL
           ORDER BY last_visit_date DESC LIMIT ?1", 1)
     } else {
         ("History",
          "SELECT COALESCE(NULLIF(title, ''), url), url, last_visit_time FROM urls
-          WHERE url LIKE 'http%' AND hidden = 0
+          WHERE (url LIKE 'http://%' OR url LIKE 'https://%') AND hidden = 0
           ORDER BY last_visit_time DESC LIMIT ?1", 0)
     };
     let (conn, files) = open_copy(&dir.join(file))?;
@@ -324,7 +340,8 @@ fn query_history(dir: &Path, firefox: bool, limit: usize) -> Result<Vec<Item>, S
             let ts = if div == 1 { (t / 1_000_000).max(0) as u64 } else { webkit_to_unix(t) };
             Ok(Item { title: r.get(0)?, url: r.get(1)?, ts })
         })?;
-        rows.collect()
+        // one unreadable row must not abort the whole import
+        Ok(rows.filter_map(Result::ok).collect())
     })();
     drop(conn);
     cleanup(files);
@@ -373,6 +390,14 @@ mod tests {
         assert_eq!(b.len(), 2, "chrome:// urls are skipped");
         assert_eq!(b[0].url, "https://rust-lang.org");
         assert!(b[0].ts > 1_600_000_000);
+    }
+
+    #[test]
+    fn only_web_urls_and_safe_paths() {
+        assert!(is_web_url("https://a.test") && is_web_url("HTTP://a.test"));
+        assert!(!is_web_url("javascript:alert(1)") && !is_web_url("httpx://a") && !is_web_url("data:text/html,x"));
+        assert!(safe_relative("Profiles/abc.default"));
+        assert!(!safe_relative("../../secret") && !safe_relative("a\\..\\b") && !safe_relative("C:/x") && !safe_relative("/etc"));
     }
 
     #[test]

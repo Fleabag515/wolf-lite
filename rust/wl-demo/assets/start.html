@@ -132,17 +132,18 @@
 const PORT = window.WL_PORT;
 const api = (p) => fetch('http://127.0.0.1:' + PORT + p).then(r => r.json());
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const safeUrl = (u) => /^(https?:\/\/|about:)/i.test(String(u)) ? String(u) : '#';
 const box = document.getElementById('box');
 
-function navTo(u) { location.href = u; }
+function navTo(u) { if (safeUrl(u) !== '#') location.href = u; }
 
 async function runSearch(q) {
   const d = await api('/api/search?q=' + encodeURIComponent(q));
   const el = document.getElementById('results');
   const items = d.results.map(r =>
-    `<li><span class="kind">${esc(r.kind)}</span><a href="${esc(r.url)}">${esc(r.title)}</a>
+    `<li><span class="kind">${esc(r.kind)}</span><a href="${esc(safeUrl(r.url))}">${esc(r.title)}</a>
      <div class="u">${esc(r.url)}</div></li>`).join('');
-  const bang = d.bang ? `<li><span class="kind">bang</span><a href="${esc(d.bang.url)}">${esc(d.bang.engine)}</a>
+  const bang = d.bang ? `<li><span class="kind">bang</span><a href="${esc(safeUrl(d.bang.url))}">${esc(d.bang.engine)}</a>
      <div class="u">${esc(d.bang.url)}</div></li>` : '';
   el.innerHTML = `<ul>${items + bang}</ul>`;
   el.dataset.q = q;
@@ -172,7 +173,7 @@ document.addEventListener('keydown', (e) => {
   if (q) { box.value = q; runSearch(q); }
   const r = await api('/api/recents');
   document.getElementById('recents').innerHTML = r.recents.length
-    ? 'recent — ' + r.recents.map(x => `<a href="${esc(x.url)}">${esc(x.title.slice(0, 48))}</a>`).join(' · ')
+    ? 'recent — ' + r.recents.map(x => `<a href="${esc(safeUrl(x.url))}">${esc(x.title.slice(0, 48))}</a>`).join(' · ')
     : '';
   const tiles = [
     ['R', 'rust-lang.org', 'https://www.rust-lang.org/'],

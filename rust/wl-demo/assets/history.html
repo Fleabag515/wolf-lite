@@ -52,6 +52,7 @@
 <script>
 const api = (p) => fetch('http://127.0.0.1:' + window.WL_PORT + p).then(r => r.json());
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const safeUrl = (u) => /^(https?:\/\/|about:)/i.test(String(u)) ? String(u) : '#';
 
 function fmtTime(ts) {
   const d = new Date(ts * 1000);
@@ -67,7 +68,7 @@ async function load() {
   list.innerHTML = d.items.length
     ? '<div class="list">' + d.items.map(h => `<div class="list-row">
         <svg class="icon row-icon" aria-hidden="true"><use href="/icons.svg#globe"/></svg>
-        <div class="list-row-main"><a class="list-row-title" href="${esc(h.url)}">${esc(h.title.length > 60 ? h.title.slice(0, 60) + '…' : h.title)}</a>
+        <div class="list-row-main"><a class="list-row-title" href="${esc(safeUrl(h.url))}">${esc(h.title.length > 60 ? h.title.slice(0, 60) + '…' : h.title)}</a>
         <div class="list-row-meta">${esc(h.url)}</div></div>
         <time class="list-row-trail num">${fmtTime(h.ts)}</time></div>`).join('') + '</div>'
     : '<div class="empty"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#history"/></svg>No pages visited yet this session.</div>';
