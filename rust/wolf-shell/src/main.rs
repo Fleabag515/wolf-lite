@@ -192,12 +192,17 @@ fn main() {
         }
     });
 
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title("WolfLite")
         .with_inner_size(LogicalSize::new(1280.0, 840.0))
         .with_decorations(false) // we draw the chrome: tabs + window controls
-        .build(&event_loop)
-        .expect("window");
+        .with_window_icon(app_icon(false));
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        builder.with_taskbar_icon(app_icon(true))
+    };
+    let window = builder.build(&event_loop).expect("window");
 
     let start_url = format!("http://127.0.0.1:{PORT}/start");
     // Page-dim level (0 = off) from saved settings, so new pages dim from first paint.
@@ -239,6 +244,7 @@ fn main() {
         .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM={dim0};{}", js_str(&tab1_token), ipc_flag()))
         .with_initialization_script(include_str!("../assets/defense.js"))
         .with_initialization_script(include_str!("../assets/dim.js"))
+        .with_initialization_script(include_str!("../assets/youtube.js"))
         .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
             if matches!(ev, wry::PageLoadEvent::Finished) {
                 let _ = ureq::get(&format!(
@@ -289,6 +295,19 @@ fn main() {
     });
 }
 
+/// The app icon. Windows: the icon group build.rs embedded in the executable, small
+/// (title bar, Alt-Tab) or big (taskbar). Elsewhere: a 64 px copy built into the binary.
+#[cfg(windows)]
+fn app_icon(big: bool) -> Option<tao::window::Icon> {
+    use tao::platform::windows::IconExtWindows;
+    let px = if big { 32 } else { 16 };
+    tao::window::Icon::from_resource(1, Some(tao::dpi::PhysicalSize::new(px, px))).ok()
+}
+#[cfg(not(windows))]
+fn app_icon(_big: bool) -> Option<tao::window::Icon> {
+    tao::window::Icon::from_rgba(include_bytes!("../assets/wolflite-64.rgba").to_vec(), 64, 64).ok()
+}
+
 /// Native-shell view state the web server doesn't own.
 struct ShellState {
     /// Tab id shown in the right split pane, if split view is on.
@@ -324,6 +343,7 @@ fn handle_command(
                 .with_initialization_script(&init)
                 .with_initialization_script(include_str!("../assets/defense.js"))
                 .with_initialization_script(include_str!("../assets/dim.js"))
+                .with_initialization_script(include_str!("../assets/youtube.js"))
                 .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
                     if matches!(ev, wry::PageLoadEvent::Finished) {
                         let _ = ureq::get(&format!(
@@ -399,6 +419,13 @@ fn handle_command(
                     _ => return,
                 };
                 let _ = entry.webview.evaluate_script(js);
+            }
+        }
+
+        wl_demo::ShellCommand::YouTube { json } => {
+            // serde_json output is a valid JavaScript object literal.
+            for e in tabs.values() {
+                let _ = e.webview.evaluate_script(&format!("window.__wlYT&&window.__wlYT({json})"));
             }
         }
 

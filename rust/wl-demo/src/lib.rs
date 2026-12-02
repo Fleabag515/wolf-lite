@@ -81,6 +81,62 @@ pub struct Settings {
     /// Check for updates automatically (one plain GET of a static signed file).
     #[serde(default = "default_true")]
     pub update_check: bool,
+    /// YouTube layout and player options (Settings > YouTube).
+    #[serde(default)]
+    pub youtube: YouTubeSettings,
+}
+
+/// What the injected youtube.js does on YouTube and YouTube Music.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct YouTubeSettings {
+    /// Fixed home layout: hide the chosen clutter and use `columns` videos per row.
+    pub layout: bool,
+    pub columns: u8,
+    pub hide_shorts: bool,
+    pub hide_playables: bool,
+    pub hide_topics: bool,
+    pub hide_posts: bool,
+    pub hide_mixes: bool,
+    pub hide_watch_later: bool,
+    /// What clicking a video does: "video" (open it) or "popout" (play it in the miniplayer).
+    pub click: String,
+    pub mini_controls: bool,
+    pub watch_later_panel: bool,
+    pub unmute_previews: bool,
+    /// YouTube Music: squared volume curve, so the slider feels even.
+    pub music_volume_curve: bool,
+}
+
+impl Default for YouTubeSettings {
+    fn default() -> Self {
+        YouTubeSettings {
+            layout: true,
+            columns: 5,
+            hide_shorts: true,
+            hide_playables: true,
+            hide_topics: true,
+            hide_posts: true,
+            hide_mixes: true,
+            hide_watch_later: false,
+            click: "video".into(),
+            mini_controls: true,
+            watch_later_panel: true,
+            unmute_previews: true,
+            music_volume_curve: true,
+        }
+    }
+}
+
+impl YouTubeSettings {
+    /// Clamp values a hand-edited file or a request could get wrong.
+    pub fn sanitized(mut self) -> Self {
+        self.columns = self.columns.clamp(3, 8);
+        if self.click != "popout" {
+            self.click = "video".into();
+        }
+        self
+    }
 }
 
 fn default_true() -> bool {
@@ -107,6 +163,7 @@ impl Default for Settings {
             dim_on: false,
             dim_strength: default_dim_strength(),
             update_check: true,
+            youtube: YouTubeSettings::default(),
         }
     }
 }
@@ -117,7 +174,9 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        load_json(&Self::path())
+        let mut s: Self = load_json(&Self::path());
+        s.youtube = s.youtube.sanitized();
+        s
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -183,6 +242,8 @@ pub enum ShellCommand {
     TabAction { tab_id: u64, action: String },
     /// Run JavaScript in one tab's webview (used by the page-to-app bridge).
     EvalScript { tab_id: u64, js: String },
+    /// New YouTube settings (JSON) for every open tab's youtube.js.
+    YouTube { json: String },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -674,7 +735,7 @@ thread_local! {
 /// Endpoints the scripts injected into *web pages* call. Everything else under
 /// /api/ is for WolfLite's own pages and the shell, and is never reachable from
 /// a web page.
-const PAGE_API: &[&str] = &["/api/page-defense", "/api/sb/decision", "/api/report-title"];
+const PAGE_API: &[&str] = &["/api/page-defense", "/api/sb/decision", "/api/report-title", "/api/youtube"];
 
 /// SponsorBlock answers only for requests that really come from a YouTube page,
 /// so other sites cannot probe which videos are in the cache.
@@ -1650,6 +1711,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 incoming.dim_on = cur.dim_on;
                 incoming.dim_strength = cur.dim_strength;
                 incoming.update_check = cur.update_check;
+                incoming.youtube = cur.youtube.clone();
             }
             let mut cur = comps.settings.lock().unwrap();
             return match incoming.save() {
@@ -1659,6 +1721,57 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 }
                 Err(e) => json_err(&mut stream, &format!("could not save settings: {e}")),
             };
+        }
+
+        // YouTube options. Read by youtube.js on YouTube pages (only YouTube's own
+        // origin, WolfLite's pages and the shell may read them) and by Settings.
+        "/api/youtube" => {
+            let allowed = match origin.as_deref() {
+                None => true,
+                Some(o) => is_local_origin(o) || sb_origin_ok(o),
+            };
+            if !allowed {
+                return respond(&mut stream, "403 Forbidden", "application/json", r#"{"error":"not allowed"}"#);
+            }
+            let yt = comps.settings.lock().unwrap().youtube.clone();
+            json_ok(&mut stream, serde_json::to_value(&yt).unwrap());
+        }
+        // Change YouTube options (Settings page only: not a page-facing endpoint).
+        // POST a JSON object with any subset of the fields; the rest are kept.
+        "/api/youtube/set" => {
+            let patch: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v @ serde_json::Value::Object(_)) => v,
+                _ => return json_err(&mut stream, "expected a JSON object"),
+            };
+            let (snapshot, save_error) = {
+                let mut st = comps.settings.lock().unwrap();
+                let mut merged = serde_json::to_value(&st.youtube).unwrap();
+                if let (Some(m), Some(p)) = (merged.as_object_mut(), patch.as_object()) {
+                    for (k, v) in p {
+                        if m.contains_key(k) {
+                            m.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                let next: YouTubeSettings = match serde_json::from_value(merged) {
+                    Ok(y) => y,
+                    Err(e) => return json_err(&mut stream, &format!("bad value: {e}")),
+                };
+                let previous = std::mem::replace(&mut st.youtube, next.sanitized());
+                let err = st.save().err().map(|e| format!("could not save settings: {e}"));
+                if err.is_some() {
+                    st.youtube = previous; // keep memory and disk in step
+                }
+                (st.youtube.clone(), err)
+            };
+            if save_error.is_none() {
+                if let Some(tx) = &comps.shell_tx {
+                    let _ = tx.send(ShellCommand::YouTube { json: serde_json::to_string(&snapshot).unwrap() });
+                }
+            }
+            let mut v = serde_json::to_value(&snapshot).unwrap();
+            v["error"] = serde_json::json!(save_error);
+            json_ok(&mut stream, v);
         }
 
         // Page dimming: GET state, or ?on=0|1 and/or ?strength=5..40 to change.
@@ -2140,6 +2253,42 @@ mod tests {
 
     fn body_of(resp: &str) -> &str {
         resp.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("")
+    }
+
+    #[test]
+    fn youtube_settings_readable_by_youtube_only_and_changed_by_the_app_only() {
+        let port = start_server();
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        // YouTube's own pages (where youtube.js runs) can read them...
+        let r = get("/api/youtube", "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n");
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
+        assert_eq!(v["click"], "video");
+        assert_eq!(v["columns"], 5);
+        // ...other sites cannot, and no page can change them
+        assert!(get("/api/youtube", "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"));
+        let post = |hdr: &str, body: &str| request(port, &format!(
+            "POST /api/youtube/set HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        let r = post("Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n", r#"{"click":"popout"}"#);
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        // the Settings page can; unknown keys are ignored and values are clamped
+        let local = format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n");
+        let r = post(&local, r#"{"click":"popout","columns":99,"bogus":1}"#);
+        let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
+        assert_eq!(v["click"], "popout", "{r}");
+        assert_eq!(v["columns"], 8);
+        assert!(v.get("bogus").is_none());
+        let r = post(&local, r#"{"click":"<script>"}"#);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["click"], "video");
+        let r = post(&local, r#"{"columns":"five"}"#);
+        assert!(body_of(&r).contains("bad value"), "{r}");
+        // saving the main settings form keeps the YouTube options
+        let r = post(&local, r#"{"hide_shorts":false}"#);
+        assert!(body_of(&r).contains(r#""hide_shorts":false"#), "{r}");
+        let form = r#"{"exceptions":[],"sb_skip_categories":["sponsor"]}"#;
+        request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{local}Content-Length: {}\r\n\r\n{form}", form.len()));
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/youtube", ""))).unwrap();
+        assert_eq!(v["hide_shorts"], false);
     }
 
     #[test]

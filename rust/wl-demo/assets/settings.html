@@ -125,6 +125,76 @@
     </div>
   </div>
 
+  <h2 class="overline" id="youtube">YouTube</h2>
+  <p class="page-note">A cleaner YouTube. Changes apply to open YouTube tabs right away.</p>
+  <div class="list" id="yt">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Clicking a video</div>
+        <div class="list-row-meta" id="yt-click-meta"></div>
+      </div>
+      <div class="segmented" role="group" aria-label="Clicking a video">
+        <button type="button" data-click="video">Open video</button>
+        <button type="button" data-click="popout">Pop-out player</button>
+      </div>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Fixed home layout</div>
+        <div class="list-row-meta">An even grid of videos, without the shelves below</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-yt="layout"><span class="slider"></span></label>
+    </div>
+    <div class="list-row yt-sub">
+      <div class="list-row-main">
+        <div class="list-row-title">Videos per row</div>
+        <div class="list-row-meta"><span id="yt-cols-val" class="num"></span></div>
+      </div>
+      <input type="range" id="yt-cols" min="3" max="8" step="1" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Videos per row">
+    </div>
+    <div class="list-row yt-sub"><div class="list-row-main"><div class="list-row-title">Hide Shorts</div></div>
+      <label class="switch"><input type="checkbox" data-yt="hide_shorts"><span class="slider"></span></label></div>
+    <div class="list-row yt-sub"><div class="list-row-main"><div class="list-row-title">Hide Playables</div></div>
+      <label class="switch"><input type="checkbox" data-yt="hide_playables"><span class="slider"></span></label></div>
+    <div class="list-row yt-sub"><div class="list-row-main"><div class="list-row-title">Hide "Explore more topics"</div></div>
+      <label class="switch"><input type="checkbox" data-yt="hide_topics"><span class="slider"></span></label></div>
+    <div class="list-row yt-sub"><div class="list-row-main"><div class="list-row-title">Hide community posts</div></div>
+      <label class="switch"><input type="checkbox" data-yt="hide_posts"><span class="slider"></span></label></div>
+    <div class="list-row yt-sub"><div class="list-row-main"><div class="list-row-title">Hide Mixes</div></div>
+      <label class="switch"><input type="checkbox" data-yt="hide_mixes"><span class="slider"></span></label></div>
+    <div class="list-row yt-sub"><div class="list-row-main"><div class="list-row-title">Hide "Watch later" buttons</div></div>
+      <label class="switch"><input type="checkbox" data-yt="hide_watch_later"><span class="slider"></span></label></div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Pop-out player controls</div>
+        <div class="list-row-meta">Play, captions and fullscreen in the pop-out, and a pop-out button on the video page</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-yt="mini_controls"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Watch later list</div>
+        <div class="list-row-meta">A top-bar button that lists your Watch later videos; click one to queue it</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-yt="watch_later_panel"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Sound on hover previews</div>
+        <div class="list-row-meta">Previews play with sound unless a video is already playing</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-yt="unmute_previews"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Even volume on YouTube Music</div>
+        <div class="list-row-meta">The volume slider changes loudness evenly, instead of doing everything in its first quarter</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-yt="music_volume_curve"><span class="slider"></span></label>
+    </div>
+    <div class="list-row" id="yt-err" hidden><div class="list-row-meta" style="color: var(--danger)" role="status"></div></div>
+  </div>
+
   <h2 class="overline">Content blocking</h2>
   <p class="page-note">The shell filters at the app layer (engine selectors and request filtering). The Firefox product enforces the same lists at the network layer via etp_engine.</p>
   <div class="list">
@@ -229,6 +299,36 @@ $('save').onclick = async () => {
   on.onchange = async () => show(await api('/api/dim/set?on=' + (on.checked ? 1 : 0)));
   rng.oninput = () => { val.textContent = rng.value + '%'; };
   rng.onchange = async () => show(await api('/api/dim/set?strength=' + rng.value));
+})();
+
+(async () => {
+  const root = $('yt'), cols = $('yt-cols'), colsVal = $('yt-cols-val'), err = $('yt-err');
+  const CLICK_META = { video: 'Opens the video page, as usual', popout: 'Plays in a small player in the corner, so you can keep browsing' };
+  const show = (d) => {
+    if (!d) return;
+    root.querySelectorAll('[data-yt]').forEach(cb => { cb.checked = !!d[cb.dataset.yt]; });
+    root.querySelectorAll('[data-click]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.click === d.click)));
+    $('yt-click-meta').textContent = CLICK_META[d.click] || '';
+    cols.value = d.columns; colsVal.textContent = d.columns;
+    root.querySelectorAll('.yt-sub').forEach(r => {
+      r.style.opacity = d.layout ? '' : '0.5';
+      r.querySelectorAll('input').forEach(i => { i.disabled = !d.layout; });
+    });
+    err.hidden = !d.error;
+    if (d.error) err.firstElementChild.textContent = 'Not saved: ' + d.error;
+  };
+  const set = async (patch) => {
+    let r;
+    try { r = await api('/api/youtube/set', { method: 'POST', body: JSON.stringify(patch), headers: { 'Content-Type': 'application/json' } }); }
+    catch (e) { r = { error: 'the app did not respond' }; }
+    if (r && r.error && r.columns === undefined) { err.hidden = false; err.firstElementChild.textContent = 'Not saved: ' + r.error; return; }
+    show(r);
+  };
+  root.querySelectorAll('[data-yt]').forEach(cb => cb.onchange = () => set({ [cb.dataset.yt]: cb.checked }));
+  root.querySelectorAll('[data-click]').forEach(b => b.onclick = () => set({ click: b.dataset.click }));
+  cols.oninput = () => { colsVal.textContent = cols.value; };
+  cols.onchange = () => set({ columns: +cols.value });
+  show(await api('/api/youtube'));
 })();
 
 (async () => {

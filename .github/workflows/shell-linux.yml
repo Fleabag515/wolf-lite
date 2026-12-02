@@ -47,7 +47,7 @@ jobs:
           mkdir -p $ROOT/bin $ROOT/share/applications $ROOT/share/icons/hicolor/scalable/apps
           install -m 755 /tmp/wolf-shell.stripped $ROOT/bin/wolf-shell
           install -m 644 packaging/linux/wolflite.desktop $ROOT/share/applications/
-          install -m 644 docs/brand/wolf-mark.svg $ROOT/share/icons/hicolor/scalable/apps/wolflite.svg
+          install -m 644 docs/brand/wolflite-icon.svg $ROOT/share/icons/hicolor/scalable/apps/wolflite.svg
           install -m 755 packaging/linux/install.sh $ROOT/install.sh
           tar -czf out/$ROOT-$VER.tar.gz $ROOT
           # the bare binary is what the in-app updater downloads
@@ -57,7 +57,7 @@ jobs:
           mkdir -p $D/DEBIAN $D/usr/bin $D/usr/share/applications $D/usr/share/icons/hicolor/scalable/apps
           install -m 755 /tmp/wolf-shell.stripped $D/usr/bin/wolf-shell
           install -m 644 packaging/linux/wolflite.desktop $D/usr/share/applications/
-          install -m 644 docs/brand/wolf-mark.svg $D/usr/share/icons/hicolor/scalable/apps/wolflite.svg
+          install -m 644 docs/brand/wolflite-icon.svg $D/usr/share/icons/hicolor/scalable/apps/wolflite.svg
           cat > $D/DEBIAN/control <<EOF
           Package: wolflite-shell
           Version: $VER

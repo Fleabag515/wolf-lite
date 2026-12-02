@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- WolfLite app icon (taskbar, desktop, installer). Built from wolf-mark.svg. Author: WolfLite project (own artwork). -->
+  <defs>
+    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2436"/>
+      <stop offset="1" stop-color="#0a0d14"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.46" r="0.5">
+      <stop offset="0" stop-color="#3a56d4" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#3a56d4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a8c6ff"/>
+      <stop offset="1" stop-color="#5a86e0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- badge: rounded square with a soft blue glow behind the head -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#badge)"/>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#glow)"/>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#sheen)"/>
+  <rect x="13" y="13" width="230" height="230" rx="53" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="2"/>
+
+  <!-- wolf head: the brand mark's facets, scaled into the badge -->
+  <g transform="translate(29 30) scale(3.1)">
+    <polygon points="11,7 26,22 8,29" fill="#5a86e0"/>
+    <polygon points="53,7 38,22 56,29" fill="#5a86e0"/>
+    <polygon points="15,12 24,22 13,26" fill="#0e1116"/>
+    <polygon points="49,12 40,22 51,26" fill="#0e1116"/>
+    <polygon points="11,7 32,16 53,7 59,30 44,52 32,58 20,52 5,30" fill="url(#fur)"/>
+    <polygon points="11,7 32,16 20,30 8,26" fill="#c2d8ff"/>
+    <polygon points="53,7 32,16 44,30 56,26" fill="#7ba4ee"/>
+    <polygon points="8,26 20,30 18,44 6,30" fill="#8fb4f5"/>
+    <polygon points="56,26 44,30 46,44 58,30" fill="#5279d1"/>
+    <polygon points="20,30 44,30 46,44 18,44" fill="#6d97e8"/>
+    <polygon points="18,44 46,44 32,58" fill="#dde9ff"/>
+    <polygon points="27,47 37,47 32,53" fill="#0e1116"/>
+    <polygon points="17,28 26,27 22,33" fill="#0e1116"/>
+    <polygon points="47,28 38,27 42,33" fill="#0e1116"/>
+    <polygon points="32,16 26,26 32,24 38,26" fill="#eef3ff" opacity="0.85"/>
+  </g>
+</svg>
