@@ -3314,6 +3314,7 @@ dependencies = [
  "serde_json",
  "tao",
  "ureq",
+ "windows",
  "wl-demo",
  "wl-update",
  "wry",

@@ -12,7 +12,7 @@
   var api = window.__wlApi; // defense.js's local-server bridge (fetch, or IPC on Linux)
 
   var DEFAULTS = {
-    layout: true, columns: 5,
+    layout: true, thumb_width: 320,
     hide_shorts: true, hide_playables: true, hide_topics: true, hide_posts: true, hide_mixes: true, hide_watch_later: false,
     click: "video", mini_controls: true, watch_later_panel: true, unmute_previews: true,
     music_volume_curve: true,
@@ -99,16 +99,62 @@
         Object.keys(RULES).forEach(function (k) {
           if (S["hide_" + k]) css += RULES[k].join(",\n") + " { display: none !important; }\n";
         });
-        var cols = Math.min(8, Math.max(3, S.columns | 0 || 5));
-        css += "ytd-rich-grid-renderer { --ytd-rich-grid-items-per-row: " + cols + " !important; }\n" +
-               "ytd-rich-grid-row, ytd-rich-grid-row > #contents { display: contents !important; }\n";
+        // One continuous grid instead of YouTube's fixed rows; fitGrid() sets the count.
+        css += "ytd-rich-grid-row, ytd-rich-grid-row > #contents { display: contents !important; }\n";
       }
       // While a click is being turned into a pop-out, hide the watch page / menu flashing by.
       css += "html[data-ytx-mini-pending] ytd-watch-flexy, html[data-ytx-queueing] ytd-popup-container { opacity: 0 !important; }\n";
       css += S.mini_controls ? MINI_CONTROLS : ".ytx-mini-button { display: none !important; }\n";
       style.textContent = css;
       if (!style.isConnected) root.appendChild(style);
+      fitGrid();
     });
+  }
+
+  // Auto-fit: every video is exactly thumb_width CSS px wide, as many fit per row as
+  // the grid's width allows, and the rows are centered. Refits when the window or
+  // sidebar changes size, so it follows any screen size or resolution.
+  var GAP = 16; // YouTube's --ytd-rich-grid-item-margin
+  var ITEMS = ["", " > ytd-rich-grid-row > #contents"].map(function (row) {
+    return "ytd-rich-grid-renderer > #contents" + row + " > ytd-rich-item-renderer:not([is-slim-media]):not([is-post])";
+  }).join(",\n");
+  var gridStyle = document.createElement("style");
+  gridStyle.id = "wl-youtube-grid";
+  var observed = null;
+  var ro = typeof ResizeObserver === "function" ? new ResizeObserver(function () { fitGrid(); }) : null;
+  function thumbOf(t) { return Math.min(480, Math.max(200, t | 0 || 320)); }
+  function perRow(width, thumb) {
+    return Math.max(1, Math.floor((width + 0.5) / (thumbOf(thumb) + GAP)));
+  }
+  function fitGrid() {
+    if (host !== "www.youtube.com" || !document.querySelectorAll) return false;
+    if (!S.layout) { gridStyle.textContent = ""; return true; }
+    // The outer grid is as wide as the page gives it; only its #contents is resized
+    // below, so measuring the outer one can't feed back into itself.
+    var grid = [].slice.call(document.querySelectorAll("ytd-rich-grid-renderer")).find(function (g) { return g.clientWidth > 0; });
+    if (!grid) return false; // not on a grid page, or not laid out yet
+    var cs = typeof getComputedStyle === "function" ? getComputedStyle(grid) : {};
+    var width = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    var t = thumbOf(S.thumb_width), n = perRow(width, t);
+    var css =
+      "ytd-rich-grid-renderer { --ytd-rich-grid-items-per-row: " + n + " !important; }\n" +
+      "ytd-rich-grid-renderer > #contents { box-sizing: border-box !important; width: " + n * (t + GAP) + "px !important;" +
+      " max-width: none !important; margin-left: auto !important; margin-right: auto !important; }\n" +
+      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n";
+    if (gridStyle.textContent !== css) gridStyle.textContent = css;
+    if (!gridStyle.isConnected) document.documentElement.appendChild(gridStyle);
+    if (ro && observed !== grid) { if (observed) ro.unobserve(observed); observed = grid; ro.observe(grid); }
+    return true;
+  }
+  // After a navigation the grid can take a moment to appear: try a few times.
+  function scheduleFit(tries) {
+    if (fitGrid() || tries <= 0) return;
+    setTimeout(function () { scheduleFit(tries - 1); }, 250);
+  }
+  window.__wlYTPerRow = perRow; // for tests
+  if (host === "www.youtube.com") {
+    document.addEventListener("yt-navigate-finish", function () { scheduleFit(20); });
+    window.addEventListener("resize", function () { fitGrid(); });
   }
   Object.defineProperty(window, "__wlYT", { value: apply });
   apply(DEFAULTS);

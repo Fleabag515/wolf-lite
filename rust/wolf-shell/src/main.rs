@@ -15,6 +15,9 @@
 
 use std::collections::HashMap;
 
+#[cfg(windows)]
+mod start_menu;
+
 use serde_json::json;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
@@ -179,6 +182,7 @@ fn main() {
     let server = wl_demo::spawn_with_commands(PORT, Some(cmd_tx))
         .expect("component server failed to start");
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
+    sync_start_menu(wl_demo::Settings::load().start_menu);
 
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -295,6 +299,18 @@ fn main() {
     });
 }
 
+/// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
+fn sync_start_menu(on: bool) {
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        if let Err(e) = start_menu::sync(on) {
+            eprintln!("WolfLite: Start menu shortcut: {e}");
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = on; // Linux: the .desktop file from the package or install.sh does this
+}
+
 /// The app icon. Windows: the icon group build.rs embedded in the executable, small
 /// (title bar, Alt-Tab) or big (taskbar). Elsewhere: a 64 px copy built into the binary.
 #[cfg(windows)]
@@ -354,8 +370,20 @@ fn handle_command(
                         .call();
                     }
                 })
-                , window, &state.container)
-                .expect("tab webview");
+                , window, &state.container);
+            let webview = match webview {
+                Ok(w) => w,
+                Err(e) => {
+                    // The engine refused this tab: drop it and keep the browser running.
+                    eprintln!("WolfLite: could not open tab {tab_id}: {e}");
+                    std::thread::spawn(move || {
+                        let _ = ureq::get(&format!("http://127.0.0.1:{PORT}/api/tabs/close?id={tab_id}"))
+                            .timeout(std::time::Duration::from_secs(3))
+                            .call();
+                    });
+                    return;
+                }
+            };
             // hide every other tab, show the new one — then, if split view is
             // active, the server's follow-up SplitLayout re-asserts the panes
             for e in tabs.values() {
@@ -428,6 +456,8 @@ fn handle_command(
                 let _ = e.webview.evaluate_script(&format!("window.__wlYT&&window.__wlYT({json})"));
             }
         }
+
+        wl_demo::ShellCommand::StartMenu { on } => sync_start_menu(on),
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {

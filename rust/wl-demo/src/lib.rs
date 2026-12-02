@@ -84,15 +84,19 @@ pub struct Settings {
     /// YouTube layout and player options (Settings > YouTube).
     #[serde(default)]
     pub youtube: YouTubeSettings,
+    /// Windows: keep a Start menu shortcut so WolfLite shows up in Start search.
+    #[serde(default = "default_true")]
+    pub start_menu: bool,
 }
 
 /// What the injected youtube.js does on YouTube and YouTube Music.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct YouTubeSettings {
-    /// Fixed home layout: hide the chosen clutter and use `columns` videos per row.
+    /// Fixed home layout: hide the chosen clutter, and fit as many videos per row
+    /// as the window allows at `thumb_width` CSS px each (bigger = fewer per row).
     pub layout: bool,
-    pub columns: u8,
+    pub thumb_width: u16,
     pub hide_shorts: bool,
     pub hide_playables: bool,
     pub hide_topics: bool,
@@ -112,7 +116,7 @@ impl Default for YouTubeSettings {
     fn default() -> Self {
         YouTubeSettings {
             layout: true,
-            columns: 5,
+            thumb_width: 320,
             hide_shorts: true,
             hide_playables: true,
             hide_topics: true,
@@ -131,7 +135,7 @@ impl Default for YouTubeSettings {
 impl YouTubeSettings {
     /// Clamp values a hand-edited file or a request could get wrong.
     pub fn sanitized(mut self) -> Self {
-        self.columns = self.columns.clamp(3, 8);
+        self.thumb_width = self.thumb_width.clamp(200, 480);
         if self.click != "popout" {
             self.click = "video".into();
         }
@@ -164,6 +168,7 @@ impl Default for Settings {
             dim_strength: default_dim_strength(),
             update_check: true,
             youtube: YouTubeSettings::default(),
+            start_menu: true,
         }
     }
 }
@@ -244,6 +249,8 @@ pub enum ShellCommand {
     EvalScript { tab_id: u64, js: String },
     /// New YouTube settings (JSON) for every open tab's youtube.js.
     YouTube { json: String },
+    /// Add (true) or remove (false) the Windows Start menu shortcut.
+    StartMenu { on: bool },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -815,6 +822,13 @@ fn json_err(stream: &mut TcpStream, msg: &str) {
     json_ok(stream, serde_json::json!({ "error": msg }));
 }
 
+/// An address a new tab can open: http(s) or about:, with no spaces or control characters.
+fn is_openable_url(u: &str) -> bool {
+    let l = u.to_ascii_lowercase();
+    (l.starts_with("http://") && l.len() > 7 || l.starts_with("https://") && l.len() > 8 || l.starts_with("about:"))
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Persisted bookmarks (temp/wl-demo/bookmarks.json).
 pub struct BookmarksStore;
 
@@ -1336,6 +1350,10 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
 
         "/api/tabs/new" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
+            // The engine refuses anything else (e.g. "https //x"), so don't make a tab for it.
+            if !is_openable_url(&url) {
+                return json_err(&mut stream, "not a web address");
+            }
             let background = query_get(&params, "background").map(|v| v == "1").unwrap_or(false);
             let mut id_guard = comps.next_tab_id.lock().unwrap();
             *id_guard += 1;
@@ -1712,6 +1730,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 incoming.dim_strength = cur.dim_strength;
                 incoming.update_check = cur.update_check;
                 incoming.youtube = cur.youtube.clone();
+                incoming.start_menu = cur.start_menu;
             }
             let mut cur = comps.settings.lock().unwrap();
             return match incoming.save() {
@@ -1772,6 +1791,31 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let mut v = serde_json::to_value(&snapshot).unwrap();
             v["error"] = serde_json::json!(save_error);
             json_ok(&mut stream, v);
+        }
+
+        // Start menu shortcut (Windows): GET state, /set?on=0|1 to change.
+        "/api/start-menu" | "/api/start-menu/set" => {
+            let mut save_error: Option<String> = None;
+            let on = {
+                let mut st = comps.settings.lock().unwrap();
+                if route == "/api/start-menu/set" {
+                    if let Some(v) = query_get(&params, "on") {
+                        let previous = st.start_menu;
+                        st.start_menu = v == "1";
+                        if let Err(e) = st.save() {
+                            st.start_menu = previous;
+                            save_error = Some(format!("could not save settings: {e}"));
+                        }
+                    }
+                }
+                st.start_menu
+            };
+            if route == "/api/start-menu/set" && save_error.is_none() {
+                if let Some(tx) = &comps.shell_tx {
+                    let _ = tx.send(ShellCommand::StartMenu { on });
+                }
+            }
+            json_ok(&mut stream, serde_json::json!({ "on": on, "supported": cfg!(windows), "error": save_error }));
         }
 
         // Page dimming: GET state, or ?on=0|1 and/or ?strength=5..40 to change.
@@ -2264,7 +2308,7 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
         assert_eq!(v["click"], "video");
-        assert_eq!(v["columns"], 5);
+        assert_eq!(v["thumb_width"], 320);
         // ...other sites cannot, and no page can change them
         assert!(get("/api/youtube", "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"));
         let post = |hdr: &str, body: &str| request(port, &format!(
@@ -2273,14 +2317,14 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
         // the Settings page can; unknown keys are ignored and values are clamped
         let local = format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n");
-        let r = post(&local, r#"{"click":"popout","columns":99,"bogus":1}"#);
+        let r = post(&local, r#"{"click":"popout","thumb_width":9999,"bogus":1}"#);
         let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
         assert_eq!(v["click"], "popout", "{r}");
-        assert_eq!(v["columns"], 8);
+        assert_eq!(v["thumb_width"], 480);
         assert!(v.get("bogus").is_none());
         let r = post(&local, r#"{"click":"<script>"}"#);
         assert_eq!(serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["click"], "video");
-        let r = post(&local, r#"{"columns":"five"}"#);
+        let r = post(&local, r#"{"thumb_width":"big"}"#);
         assert!(body_of(&r).contains("bad value"), "{r}");
         // saving the main settings form keeps the YouTube options
         let r = post(&local, r#"{"hide_shorts":false}"#);
@@ -2289,6 +2333,34 @@ mod tests {
         request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{local}Content-Length: {}\r\n\r\n{form}", form.len()));
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/youtube", ""))).unwrap();
         assert_eq!(v["hide_shorts"], false);
+    }
+
+    #[test]
+    fn new_tabs_only_open_web_addresses() {
+        let port = start_server();
+        let get = |p: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        for bad in ["", "https%20%2F%2Fexample.com", "https%3A%2F%2F", "javascript%3Aalert(1)", "file%3A%2F%2F%2FC%3A%2F"] {
+            assert!(body_of(&get(&format!("/api/tabs/new?url={bad}"))).contains("not a web address"), "{bad}");
+        }
+        assert!(body_of(&get("/api/tabs/new?url=https%3A%2F%2Fexample.com%2F")).contains("\"ok\":true"));
+        let tabs = body_of(&get("/api/tabs")).to_string();
+        assert!(!tabs.contains("https //"), "rejected addresses never become tabs");
+    }
+
+    #[test]
+    fn start_menu_switch_is_app_only_and_saved() {
+        let port = start_server();
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
+        assert!(get("/api/start-menu/set?on=0", page).starts_with("HTTP/1.1 403"));
+        let local = format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n");
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/start-menu", &local))).unwrap();
+        assert_eq!(v["on"], true, "on by default");
+        assert_eq!(v["supported"], cfg!(windows));
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/start-menu/set?on=0", &local))).unwrap();
+        assert_eq!(v["on"], false);
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/start-menu", ""))).unwrap();
+        assert_eq!(v["on"], false);
     }
 
     #[test]

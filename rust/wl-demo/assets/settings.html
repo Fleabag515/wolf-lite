@@ -70,6 +70,28 @@
     margin-top: 2px; font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-2);
   }
 
+  /* YouTube thumbnail preview: drawn at the real size the slider sets (CSS px, like YouTube's grid) */
+  .yt-preview {
+    display: flex; justify-content: center; align-items: flex-start;
+    padding: var(--space-4) var(--space-4) var(--space-5);
+    border-top: 1px solid var(--border); overflow: hidden;
+  }
+  .yt-card { width: 320px; max-width: 100%; flex: 0 0 auto; transition: width 120ms var(--ease); }
+  .yt-thumb {
+    position: relative; aspect-ratio: 16 / 9; border-radius: 12px;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-solid) 55%, var(--surface-2, #222)), color-mix(in srgb, var(--accent-solid) 15%, var(--surface-2, #222)));
+  }
+  .yt-dur {
+    position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: 4px;
+    background: rgba(0, 0, 0, .75); color: #fff; font-size: 12px; font-weight: var(--fw-medium); font-variant-numeric: tabular-nums;
+  }
+  .yt-info { display: flex; gap: 10px; margin-top: 10px; }
+  .yt-avatar { width: 32px; height: 32px; flex: 0 0 auto; border-radius: 50%; background: var(--border); }
+  .yt-lines { flex: 1; display: grid; gap: 6px; padding-top: 2px; }
+  .yt-lines i { display: block; height: 10px; border-radius: 5px; background: var(--border); }
+  .yt-lines i.short { width: 55%; }
+  @media (prefers-reduced-motion: reduce) { .yt-card { transition: none; } }
+
   /* footer actions */
   .actions { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-8); padding: 0 var(--space-4); }
   .save-status {
@@ -103,6 +125,13 @@
         <div class="list-row-meta">Turn off to only check when you press the button</div>
       </div>
       <label class="switch"><input type="checkbox" id="upd-auto"><span class="slider"></span></label>
+    </div>
+    <div class="list-row" id="sm-row" hidden>
+      <div class="list-row-main">
+        <div class="list-row-title">Show in the Start menu</div>
+        <div class="list-row-meta" id="sm-meta">Find WolfLite by pressing the Windows key and typing its name</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="sm-on"><span class="slider"></span></label>
     </div>
   </div>
 
@@ -147,10 +176,19 @@
     </div>
     <div class="list-row yt-sub">
       <div class="list-row-main">
-        <div class="list-row-title">Videos per row</div>
-        <div class="list-row-meta"><span id="yt-cols-val" class="num"></span></div>
+        <div class="list-row-title">Thumbnail size</div>
+        <div class="list-row-meta" id="yt-size-meta"></div>
       </div>
-      <input type="range" id="yt-cols" min="3" max="8" step="1" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Videos per row">
+      <input type="range" id="yt-size" min="200" max="480" step="10" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Thumbnail size" aria-describedby="yt-size-meta">
+    </div>
+    <div class="yt-sub yt-preview" aria-hidden="true">
+      <div class="yt-card" id="yt-card">
+        <div class="yt-thumb"><span class="yt-dur">12:34</span></div>
+        <div class="yt-info">
+          <span class="yt-avatar"></span>
+          <div class="yt-lines"><i></i><i></i><i class="short"></i></div>
+        </div>
+      </div>
     </div>
     <div class="list-row yt-sub"><div class="list-row-main"><div class="list-row-title">Hide Shorts</div></div>
       <label class="switch"><input type="checkbox" data-yt="hide_shorts"><span class="slider"></span></label></div>
@@ -302,14 +340,26 @@ $('save').onclick = async () => {
 })();
 
 (async () => {
-  const root = $('yt'), cols = $('yt-cols'), colsVal = $('yt-cols-val'), err = $('yt-err');
+  const root = $('yt'), size = $('yt-size'), err = $('yt-err'), card = $('yt-card'), sizeMeta = $('yt-size-meta');
+  // How many fit in a row at this window size: YouTube's content area is the window
+  // minus its sidebar (240 px when expanded, 72 px collapsed) and 24 px margins, 16 px between videos.
+  const perRow = (t) => {
+    const w = window.innerWidth - (window.innerWidth >= 1312 ? 240 : 72) - 48;
+    return Math.max(1, Math.floor(w / (t + 16)));
+  };
+  const showSize = (t) => {
+    card.style.width = t + 'px';
+    const n = perRow(t);
+    sizeMeta.textContent = t + ' px wide · about ' + n + (n === 1 ? ' video' : ' videos') + ' per row at this window size';
+  };
+  window.addEventListener('resize', () => showSize(+size.value));
   const CLICK_META = { video: 'Opens the video page, as usual', popout: 'Plays in a small player in the corner, so you can keep browsing' };
   const show = (d) => {
     if (!d) return;
     root.querySelectorAll('[data-yt]').forEach(cb => { cb.checked = !!d[cb.dataset.yt]; });
     root.querySelectorAll('[data-click]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.click === d.click)));
     $('yt-click-meta').textContent = CLICK_META[d.click] || '';
-    cols.value = d.columns; colsVal.textContent = d.columns;
+    size.value = d.thumb_width; showSize(d.thumb_width);
     root.querySelectorAll('.yt-sub').forEach(r => {
       r.style.opacity = d.layout ? '' : '0.5';
       r.querySelectorAll('input').forEach(i => { i.disabled = !d.layout; });
@@ -321,13 +371,13 @@ $('save').onclick = async () => {
     let r;
     try { r = await api('/api/youtube/set', { method: 'POST', body: JSON.stringify(patch), headers: { 'Content-Type': 'application/json' } }); }
     catch (e) { r = { error: 'the app did not respond' }; }
-    if (r && r.error && r.columns === undefined) { err.hidden = false; err.firstElementChild.textContent = 'Not saved: ' + r.error; return; }
+    if (r && r.error && r.thumb_width === undefined) { err.hidden = false; err.firstElementChild.textContent = 'Not saved: ' + r.error; return; }
     show(r);
   };
   root.querySelectorAll('[data-yt]').forEach(cb => cb.onchange = () => set({ [cb.dataset.yt]: cb.checked }));
   root.querySelectorAll('[data-click]').forEach(b => b.onclick = () => set({ click: b.dataset.click }));
-  cols.oninput = () => { colsVal.textContent = cols.value; };
-  cols.onchange = () => set({ columns: +cols.value });
+  size.oninput = () => showSize(+size.value);          // preview follows the slider
+  size.onchange = () => set({ thumb_width: +size.value }); // open YouTube tabs refit on release
   show(await api('/api/youtube'));
 })();
 
@@ -347,6 +397,18 @@ $('save').onclick = async () => {
   $('upd-check').onclick = async () => { $('upd-check').disabled = true; $('upd-meta').textContent = 'Checking'; show(await api('/api/update/check')); $('upd-check').disabled = false; };
   $('upd-install').onclick = async () => { $('upd-install').disabled = true; $('upd-meta').textContent = 'Downloading and verifying'; const r = await api('/api/update/apply'); if (r.error) { $('upd-meta').textContent = r.error; $('upd-install').disabled = false; } };
   $('upd-auto').onchange = async () => show(await api('/api/update/set?enabled=' + ($('upd-auto').checked ? 1 : 0)));
+})();
+
+(async () => {
+  const row = $('sm-row'), on = $('sm-on'), meta = $('sm-meta'), base = meta.textContent;
+  const show = d => {
+    row.hidden = !d.supported;
+    on.checked = d.on;
+    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
+    meta.style.color = d.error ? 'var(--danger)' : '';
+  };
+  show(await api('/api/start-menu'));
+  on.onchange = async () => show(await api('/api/start-menu/set?on=' + (on.checked ? 1 : 0)));
 })();
 </script>
 </body>
