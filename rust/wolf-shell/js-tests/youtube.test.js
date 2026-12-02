@@ -9,7 +9,7 @@ const path = require("node:path");
 const src = fs.readFileSync(path.join(__dirname, "..", "assets", "youtube.js"), "utf8");
 const tick = () => new Promise((r) => setImmediate(() => setImmediate(r)));
 
-function page(href, saved, gridWidth) {
+function page(href, saved, gridWidth, extra) {
   const attrs = new Set(), appended = [];
   // a YouTube video grid gridWidth CSS px wide (none if not given)
   const grid = { clientWidth: gridWidth };
@@ -32,18 +32,21 @@ function page(href, saved, gridWidth) {
     set(v) { if (!(v >= 0 && v <= 1)) throw new RangeError("IndexSizeError"); this._v = v; },
   });
   const u = new URL(href);
-  const calls = [], listeners = {};
+  const calls = [], listeners = {}, timers = [];
   const ctx = {
     document, location: { hostname: u.hostname, pathname: u.pathname }, HTMLMediaElement, MutationObserver: function () {},
-    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); }, getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }), Promise, Object, Math, Number, JSON, URL, setTimeout: () => 0,
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); }, getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }), Promise, Object, Math, Number, URL, setTimeout: () => 0, setInterval: (fn) => timers.push(fn),
     __wlApi: (p) => { calls.push(p); return Promise.resolve(saved || null); },
+    JSON: { parse: JSON.parse, stringify: JSON.stringify }, // the page's own, so its hooks stay in the page
+    ...extra,
   };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   const styleText = (id) => (appended.find((e) => e.tag === "style" && e.id === id) || {}).textContent || "";
   const fire = (type, e) => (listeners[type] || []).forEach((fn) => fn(e));
-  return { ctx, attrs, calls, fire, css: () => styleText("wl-youtube"), gridCss: () => styleText("wl-youtube-grid") };
+  const tickTimers = () => timers.forEach((fn) => fn());
+  return { ctx, attrs, calls, fire, tickTimers, css: () => styleText("wl-youtube"), gridCss: () => styleText("wl-youtube-grid") };
 }
 
 test("does nothing outside YouTube", () => {
@@ -84,6 +87,50 @@ test("auto-fit: videos per row follow the grid width and the thumbnail size", ()
   assert.strictEqual(per(700, 480), 1, "never fewer than one");
   assert.strictEqual(per(2000, 9999), per(2000, 480), "sizes are clamped to 120..480");
   assert.strictEqual(per(2000, 1), per(2000, 120));
+});
+
+test("ads: video ad data is removed before the player sees it, ad slots are hidden, and the switch turns both off", async () => {
+  class PageResponse extends Response {} // the page's own, like its JSON
+  const p = page("https://www.youtube.com/watch?v=x", null, undefined, { Response: PageResponse });
+  assert.match(p.css(), /ytd-ad-slot-renderer/, "sponsored cards hidden by default");
+  assert.match(p.css(), /ytd-rich-item-renderer:has\(ytd-ad-slot-renderer\)/, "and their slot in the grid, so no gap is left");
+  // the page's own first player response
+  p.ctx.ytInitialPlayerResponse = { adPlacements: [1], playerAds: [1], adSlots: [1], adBreakHeartbeatParams: "x", videoDetails: { id: "x" } };
+  assert.deepStrictEqual(Object.keys(p.ctx.ytInitialPlayerResponse), ["videoDetails"], "only the video is left");
+  // moving to another video: a /player reply read with .json() ...
+  const player = JSON.stringify({ adPlacements: [1], playerAds: [1], videoDetails: { id: "y" } });
+  assert.deepStrictEqual(await new PageResponse(player).json(), { videoDetails: { id: "y" } });
+  // ... or a streamed /get_watch reply, [{playerResponse}, {watchNextResponse}], parsed by the page
+  const combined = JSON.stringify([{ playerResponse: { adPlacements: [1], adSlots: [1], videoDetails: {} } }, { watchNextResponse: { contents: {} } }]);
+  assert.deepStrictEqual(p.ctx.JSON.parse(combined), [{ playerResponse: { videoDetails: {} } }, { watchNextResponse: { contents: {} } }], "ads gone, the related list kept");
+  assert.deepStrictEqual(p.ctx.JSON.parse('{"a":[1,{"b":2}]}'), { a: [1, { b: 2 }] }, "other JSON is untouched");
+  assert.strictEqual(p.ctx.JSON.parse('"x"'), "x");
+  // turned off: everything as YouTube sent it
+  p.ctx.__wlYT({ block_ads: false });
+  assert.doesNotMatch(p.css(), /ytd-ad-slot-renderer/);
+  assert.ok(p.ctx.JSON.parse(combined)[0].playerResponse.adPlacements);
+  assert.ok((await new PageResponse(player).json()).adPlacements);
+});
+
+test("ads: one that plays anyway is jumped to its end and skipped", () => {
+  const p = page("https://www.youtube.com/watch?v=x");
+  let skipped = 0;
+  const video = { duration: 15, currentTime: 2 };
+  const classes = new Set(["html5-video-player", "ad-showing"]);
+  const player = { classList: { contains: (c) => classes.has(c) },
+    querySelector: (q) => (q === "video" ? video : /skip/.test(q) ? { click: () => skipped++ } : null) };
+  p.ctx.document.getElementById = (id) => (id === "movie_player" ? player : null);
+  p.fire("timeupdate", {});
+  assert.strictEqual(video.currentTime, 15, "jumped to the end of the ad");
+  assert.strictEqual(skipped, 1, "and pressed Skip");
+  classes.delete("ad-showing"); video.currentTime = 2;
+  p.fire("timeupdate", {});
+  assert.strictEqual(video.currentTime, 2, "the real video is never touched");
+  // an ad that stalls before playing fires no media events, but its Skip button is pressed anyway
+  classes.add("ad-showing"); video.duration = NaN; video.currentTime = 0;
+  p.tickTimers();
+  assert.strictEqual(skipped, 2, "stalled ad skipped by the timer");
+  assert.strictEqual(video.currentTime, 0, "no seeking while the ad has no length yet");
 });
 
 test("sound on hover previews: only for the preview under the mouse, never an autoplaying ad", () => {

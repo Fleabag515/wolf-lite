@@ -110,6 +110,8 @@ pub struct YouTubeSettings {
     pub unmute_previews: bool,
     /// YouTube Music: squared volume curve, so the slider feels even.
     pub music_volume_curve: bool,
+    /// Remove ads: video ads (from the player response), sponsored cards, banners and promos.
+    pub block_ads: bool,
 }
 
 impl Default for YouTubeSettings {
@@ -128,6 +130,7 @@ impl Default for YouTubeSettings {
             watch_later_panel: true,
             unmute_previews: true,
             music_volume_curve: true,
+            block_ads: true,
         }
     }
 }
@@ -2314,6 +2317,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
         assert_eq!(v["click"], "video");
         assert_eq!(v["thumb_width"], 320);
+        assert_eq!(v["block_ads"], true, "ads are removed unless the user turns it off");
         // ...other sites cannot, and no page can change them
         assert!(get("/api/youtube", "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"));
         let post = |hdr: &str, body: &str| request(port, &format!(
