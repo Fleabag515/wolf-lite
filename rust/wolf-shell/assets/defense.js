@@ -31,20 +31,24 @@
     var blocked = function (u) {
       try {
         var url = new URL(u, location.href);
+        // the shell's own calls and first-party requests are never filtered by substring rules
+        if (url.hostname === "127.0.0.1" && url.port === String(P)) return false;
+        var host = url.hostname.toLowerCase().replace(/\.+$/, ""); // "tracker.test." == "tracker.test"
+        var firstParty = url.origin === location.origin;
         return patterns.some(function (p) {
-          if (p.t === "h") return url.hostname === p.v || url.hostname.endsWith("." + p.v);
-          return url.href.includes(p.v);
+          if (p.t === "h") return host === p.v || host.endsWith("." + p.v);
+          return !firstParty && url.href.includes(p.v);
         });
       } catch (e) { return false; }
     };
     var of_ = window.fetch;
     window.fetch = function (i, init) {
-      var u = typeof i === "string" ? i : (i && i.url) || "";
+      var u = typeof i === "string" ? i : (i && (i.url || i.href)) || "";
       if (blocked(u)) return Promise.reject(new Error("wl-blocked"));
       return of_.apply(this, arguments);
     };
     var oo = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (m, u) { this.__wl = blocked(u); return oo.apply(this, arguments); };
+    XMLHttpRequest.prototype.open = function (m, u) { this.__wl = blocked(String(u)); return oo.apply(this, arguments); };
     var os_ = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function () {
       if (this.__wl) throw new Error("wl-blocked");

@@ -21,7 +21,7 @@ function page({ href, answer = () => null, muted = false }) {
   };
   const ctx = {
     document: doc, URL, encodeURIComponent, Promise, JSON, console, Error, RegExp,
-    location: { href, hostname: u.hostname, search: u.search, pathname: u.pathname },
+    location: { href, origin: u.origin, hostname: u.hostname, search: u.search, pathname: u.pathname },
     XMLHttpRequest: function () {},
     setInterval: (f, ms) => timers.push({ f, ms }),
     setTimeout: () => 0,
@@ -33,7 +33,7 @@ function page({ href, answer = () => null, muted = false }) {
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   const sbTimer = timers.find((t) => t.ms === 300);
-  return { video, requests, timers, sbPoll: async () => { sbTimer.f(); await tick(); } };
+  return { ctx, video, requests, timers, sbPoll: async () => { sbTimer.f(); await tick(); } };
 }
 
 const YT = "https://www.youtube.com/watch?v=abcdefghijk";
@@ -86,4 +86,17 @@ test("title reports include the secret and other sites never ask SponsorBlock", 
   await tick();
   assert.ok(p.requests.some((r) => r.includes("/api/report-title") && r.includes("tok=secret%2Btoken%2F1") && r.includes("tab_id=3")), p.requests.join("\n"));
   assert.ok(p.requests.every((r) => !r.includes("/api/sb/decision")), "only YouTube pages query SponsorBlock");
+});
+
+test("blocking handles URL objects, trailing-dot hosts, and spares first-party and shell calls", async () => {
+  const rules = { patterns: [{ t: "h", v: "tracker.test" }, { t: "s", v: "/ads/" }], selectors: [] };
+  const p = page({ href: "https://site.test/", answer: (u) => (u.includes("/api/page-defense") ? rules : null) });
+  await tick();
+  const blocked = async (x) => { try { await p.ctx.fetch(x); return false; } catch (e) { return /wl-blocked/.test(String(e.message)); } };
+  assert.ok(await blocked("https://tracker.test/p.js"), "plain host rule");
+  assert.ok(await blocked(new URL("https://tracker.test/p.js")), "URL object");
+  assert.ok(await blocked("https://TRACKER.test./p.js"), "trailing dot and case");
+  assert.ok(await blocked("https://cdn.other.test/ads/x.js"), "substring rule on a third party");
+  assert.ok(!(await blocked("https://site.test/ads/own-page")), "first-party paths are never substring-blocked");
+  assert.ok(!(await blocked("https://news.test/ok")), "unrelated host");
 });

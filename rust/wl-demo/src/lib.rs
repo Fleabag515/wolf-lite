@@ -327,22 +327,37 @@ pub fn rule_patterns(rules: &str) -> Vec<DefensePattern> {
     let mut out = Vec::new();
     for line in rules.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with("@@") || line.contains("##") {
-            continue; // allow rules and cosmetic rules don't filter network here
+        if line.is_empty() || line.starts_with('!') || line.starts_with("@@") {
+            continue; // comments and allow rules never filter network here
         }
-        let base = line.split('$').next().unwrap_or(line);
+        // cosmetic rules and their exceptions (##, #@#, #?#, #$#) hide elements, not requests
+        if line.contains("##") || line.contains("#@#") || line.contains("#?#") || line.contains("#$#") {
+            continue;
+        }
+        let (base, opts) = match line.split_once('$') {
+            Some((b, o)) => (b, o),
+            None => (line, ""),
+        };
+        // options that narrow a rule to certain pages or negate it: skip rather than over-block
+        if opts.split(',').any(|o| o.starts_with("domain=") || o.starts_with('~') || o == "badfilter") {
+            continue;
+        }
         if let Some(rest) = base.strip_prefix("||") {
-            let host = rest.trim_end_matches('^');
-            out.push(DefensePattern {
-                t: "h",
-                v: host.to_string(),
-            });
-        } else if !base.starts_with('!') {
-            let v = base
-                .trim_end_matches('^')
-                .trim_start_matches('|')
-                .to_string();
-            if !v.is_empty() {
+            let end = rest.find(|c| matches!(c, '/' | '^' | '*' | ':' | '?')).unwrap_or(rest.len());
+            let host = rest[..end].to_ascii_lowercase();
+            let tail = rest[end..].trim_matches(|c| matches!(c, '^' | '*'));
+            if host.is_empty() {
+                continue;
+            }
+            if tail.is_empty() || tail == "/" {
+                out.push(DefensePattern { t: "h", v: host });
+            } else {
+                // host plus a path: match it as a substring of the full address
+                out.push(DefensePattern { t: "c", v: format!("{host}{}", tail.trim_end_matches('^')) });
+            }
+        } else {
+            let v = base.trim_end_matches('^').trim_start_matches('|').to_string();
+            if !v.is_empty() && !v.contains('*') {
                 out.push(DefensePattern { t: "c", v });
             }
         }
@@ -515,14 +530,15 @@ impl Components {
 
     /// Is blocking disabled for this site (settings exceptions, suffix match)?
     fn blocking_disabled_for(&self, url: &str) -> bool {
-        let host = url
-            .split_once("://")
-            .map(|(_, rest)| rest.split('/').next().unwrap_or(rest))
-            .unwrap_or(url)
-            .trim_start_matches("www.");
+        let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+        let auth = rest.split(|c| matches!(c, '/' | '?' | '#')).next().unwrap_or(rest);
+        let auth = auth.rsplit('@').next().unwrap_or(auth); // drop user:pass@
+        let host = auth.split(':').next().unwrap_or(auth).trim_end_matches('.').to_ascii_lowercase();
+        let host = host.trim_start_matches("www.").to_string();
         let settings = self.settings.lock().unwrap();
         settings.exceptions.iter().any(|e| {
-            let e = e.trim().trim_start_matches("www.");
+            let e = e.trim().to_ascii_lowercase();
+            let e = e.trim_start_matches("www.");
             !e.is_empty() && (host == e || host.ends_with(&format!(".{e}")))
         })
     }
@@ -1930,6 +1946,16 @@ pub fn spawn_with_commands(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn filter_lines_parse_without_over_blocking() {
+        let p = rule_patterns(
+            "||ads.test^\n||cdn.test/track/pixel.gif\n||only.test^$domain=news.test\n@@||ok.test^\n\
+             site.test#@#.promo\nsite.test##.ad\n! comment\n||x.test^$~third-party\n/banner/*/img\n/ads/\n",
+        );
+        let got: Vec<(&str, &str)> = p.iter().map(|d| (d.t, d.v.as_str())).collect();
+        assert_eq!(got, vec![("h", "ads.test"), ("c", "cdn.test/track/pixel.gif"), ("c", "/ads/")]);
+    }
 
     /// Keep tests away from the real user data folder.
     fn isolate() {
