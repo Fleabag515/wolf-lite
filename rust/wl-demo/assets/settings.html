@@ -179,7 +179,7 @@
         <div class="list-row-title">Thumbnail size</div>
         <div class="list-row-meta" id="yt-size-meta"></div>
       </div>
-      <input type="range" id="yt-size" min="200" max="480" step="10" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Thumbnail size" aria-describedby="yt-size-meta">
+      <input type="range" id="yt-size" min="120" max="480" step="10" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Thumbnail size" aria-describedby="yt-size-meta">
     </div>
     <div class="yt-sub yt-preview" aria-hidden="true">
       <div class="yt-card" id="yt-card">
@@ -347,8 +347,11 @@ $('save').onclick = async () => {
     const w = window.innerWidth - (window.innerWidth >= 1312 ? 240 : 72) - 48;
     return Math.max(1, Math.floor(w / (t + 16)));
   };
+  const info = card.querySelector('.yt-info');
   const showSize = (t) => {
     card.style.width = t + 'px';
+    // Like the real cards: below 240 px the title and avatar shrink too, to no less than 65%.
+    info.style.zoom = Math.max(0.65, Math.min(1, t / 240));
     const n = perRow(t);
     sizeMeta.textContent = t + ' px wide · about ' + n + (n === 1 ? ' video' : ' videos') + ' per row at this window size';
   };

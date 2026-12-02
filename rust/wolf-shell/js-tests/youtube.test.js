@@ -32,17 +32,18 @@ function page(href, saved, gridWidth) {
     set(v) { if (!(v >= 0 && v <= 1)) throw new RangeError("IndexSizeError"); this._v = v; },
   });
   const u = new URL(href);
-  const calls = [];
+  const calls = [], listeners = {};
   const ctx = {
     document, location: { hostname: u.hostname, pathname: u.pathname }, HTMLMediaElement, MutationObserver: function () {},
-    addEventListener() {}, getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }), Promise, Object, Math, Number, JSON, URL, setTimeout: () => 0,
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); }, getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }), Promise, Object, Math, Number, JSON, URL, setTimeout: () => 0,
     __wlApi: (p) => { calls.push(p); return Promise.resolve(saved || null); },
   };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   const styleText = (id) => (appended.find((e) => e.tag === "style" && e.id === id) || {}).textContent || "";
-  return { ctx, attrs, calls, css: () => styleText("wl-youtube"), gridCss: () => styleText("wl-youtube-grid") };
+  const fire = (type, e) => (listeners[type] || []).forEach((fn) => fn(e));
+  return { ctx, attrs, calls, fire, css: () => styleText("wl-youtube"), gridCss: () => styleText("wl-youtube-grid") };
 }
 
 test("does nothing outside YouTube", () => {
@@ -62,22 +63,42 @@ test("fixed layout: clutter hidden from the first paint, then saved settings app
 });
 
 test("auto-fit: videos per row follow the grid width and the thumbnail size", () => {
-  // 1632 px of grid: 320 px thumbnails + 16 px gaps -> 4 per row; 200 px -> 7
+  // 1632 px of grid: 320 px thumbnails + 16 px gaps -> 4 per row; 200 px -> 7; 120 px -> 12
   const p = page("https://www.youtube.com/", null, 1632);
   assert.match(p.gridCss(), /--ytd-rich-grid-items-per-row: 4 !important/);
   assert.match(p.gridCss(), /#contents \{ box-sizing: border-box !important; width: 1344px/, "rows are exactly 4 videos wide, centered");
   assert.match(p.gridCss(), /ytd-rich-item-renderer:not\(\[is-slim-media\]\):not\(\[is-post\]\) \{ max-width: 320px/, "each video is the chosen size");
+  assert.doesNotMatch(p.gridCss(), /zoom/, "normal-size cards keep YouTube's own text size");
   p.ctx.__wlYT({ thumb_width: 200 });
   assert.match(p.gridCss(), /items-per-row: 7 !important/);
   assert.match(p.gridCss(), /max-width: 200px/);
+  assert.match(p.gridCss(), /ytd-rich-item-renderer:not\(\[is-slim-media\]\):not\(\[is-post\]\) > \* \{ zoom: 0\.833 !important/, "small cards shrink their text with them");
+  p.ctx.__wlYT({ thumb_width: 120 });
+  assert.match(p.gridCss(), /items-per-row: 12 !important/);
+  assert.match(p.gridCss(), /zoom: 0\.650 !important/, "but never below 65%, so titles stay readable");
   p.ctx.__wlYT({ thumb_width: 480 });
   assert.match(p.gridCss(), /items-per-row: 3 !important/);
   assert.match(p.gridCss(), /width: 1488px/);
   const per = p.ctx.__wlYTPerRow;
   assert.strictEqual(per(3200, 320), 9, "a wide screen fits more");
   assert.strictEqual(per(700, 480), 1, "never fewer than one");
-  assert.strictEqual(per(2000, 9999), per(2000, 480), "sizes are clamped to 200..480");
-  assert.strictEqual(per(2000, 1), per(2000, 200));
+  assert.strictEqual(per(2000, 9999), per(2000, 480), "sizes are clamped to 120..480");
+  assert.strictEqual(per(2000, 1), per(2000, 120));
+});
+
+test("sound on hover previews: only for the preview under the mouse, never an autoplaying ad", () => {
+  const p = page("https://www.youtube.com/");
+  assert.ok(p.attrs.has("data-ytx-unmute"), "on by default");
+  let unmutes = 0;
+  const preview = { unMute: () => unmutes++, getBoundingClientRect: () => ({ left: 100, top: 100, right: 300, bottom: 212 }) };
+  const play = () => { const video = { muted: true, closest: (q) => (q === "#inline-preview-player" ? preview : null) }; p.fire("playing", { target: video }); return video; };
+  assert.strictEqual(play().muted, true, "an in-feed ad starts playing before the mouse has moved: stays muted");
+  p.fire("pointermove", { clientX: 900, clientY: 600 });
+  assert.strictEqual(play().muted, true, "mouse elsewhere on the page: stays muted");
+  assert.strictEqual(unmutes, 0);
+  p.fire("pointermove", { clientX: 150, clientY: 150 });
+  assert.strictEqual(play().muted, false, "mouse over the preview: sound on");
+  assert.strictEqual(unmutes, 1);
 });
 
 test("live updates: turning the layout off removes the grid and hiding; open-video mode clears pop-out", () => {

@@ -122,10 +122,15 @@
   gridStyle.id = "wl-youtube-grid";
   var observed = null;
   var ro = typeof ResizeObserver === "function" ? new ResizeObserver(function () { fitGrid(); }) : null;
-  function thumbOf(t) { return Math.min(480, Math.max(200, t | 0 || 320)); }
+  function thumbOf(t) { return Math.min(480, Math.max(120, t | 0 || 320)); }
   function perRow(width, thumb) {
     return Math.max(1, Math.floor((width + 0.5) / (thumbOf(thumb) + GAP)));
   }
+  // YouTube keeps full-size titles and avatars however narrow a card is, so below
+  // 240 px a title shrinks to a few letters. Shrink each card's contents with it
+  // instead, down to 65% so text stays readable. The card itself keeps its width.
+  var CARD_PARTS = ITEMS.split(",\n").map(function (s) { return s + " > *"; }).join(",\n");
+  function textScale(thumb) { return Math.max(0.65, Math.min(1, thumbOf(thumb) / 240)); }
   function fitGrid() {
     if (host !== "www.youtube.com" || !document.querySelectorAll) return false;
     if (!S.layout) { gridStyle.textContent = ""; return true; }
@@ -135,12 +140,13 @@
     if (!grid) return false; // not on a grid page, or not laid out yet
     var cs = typeof getComputedStyle === "function" ? getComputedStyle(grid) : {};
     var width = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-    var t = thumbOf(S.thumb_width), n = perRow(width, t);
+    var t = thumbOf(S.thumb_width), n = perRow(width, t), z = textScale(t);
     var css =
       "ytd-rich-grid-renderer { --ytd-rich-grid-items-per-row: " + n + " !important; }\n" +
       "ytd-rich-grid-renderer > #contents { box-sizing: border-box !important; width: " + n * (t + GAP) + "px !important;" +
       " max-width: none !important; margin-left: auto !important; margin-right: auto !important; }\n" +
-      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n";
+      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n" +
+      (z < 1 ? CARD_PARTS + " { zoom: " + z.toFixed(3) + " !important; }\n" : "");
     if (gridStyle.textContent !== css) gridStyle.textContent = css;
     if (!gridStyle.isConnected) document.documentElement.appendChild(gridStyle);
     if (ro && observed !== grid) { if (observed) ro.unobserve(observed); observed = grid; ro.observe(grid); }
@@ -173,9 +179,18 @@
 
   // Hover previews: unmute, unless the main/mini player is already playing.
   // YouTube re-mutes ~100 ms after start, so unmute again once. Never loop.
+  // Only when the mouse is over the preview: in-feed ads autoplay in the same
+  // player with no hover, and must stay muted.
+  var pointer = null;
+  window.addEventListener("pointermove", function (e) { pointer = { x: e.clientX, y: e.clientY }; }, { capture: true, passive: true });
+  var underPointer = function (el) {
+    if (!pointer || !el.getBoundingClientRect) return false;
+    var r = el.getBoundingClientRect();
+    return pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
+  };
   window.addEventListener("playing", function (e) {
     var video = e.target, preview = video.closest && video.closest("#inline-preview-player");
-    if (!preview || !on("unmute")) return;
+    if (!preview || !on("unmute") || !underPointer(preview)) return;
     var p = player();
     if (p && p.getPlayerState && p.getPlayerState() === 1) return;
     var unmute = function () { if (preview.unMute) preview.unMute(); video.muted = false; };

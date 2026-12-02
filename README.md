@@ -66,13 +66,13 @@ Two tabs side by side, from the split button in the toolbar. Click it again to g
 
 <img src="docs/media/youtube.webp" width="900" alt="Dragging the thumbnail size slider in Settings: the preview card grows and shrinks, and the YouTube grid goes from 3 to 2 to 4 videos per row">
 
-YouTube's home and channel pages become an even grid. You pick the **thumbnail size** (200 to 480 px), and WolfLite fits as many videos per row as your window allows, then re-fits when you resize the window. A preview under the slider shows the real size as you drag. Everything is in **Settings → YouTube**, and changes apply to open tabs right away:
+YouTube's home and channel pages become an even grid. You pick the **thumbnail size** (120 to 480 px), and WolfLite fits as many videos per row as your window allows, then re-fits when you resize the window. Below 240 px, each card's title and avatar shrink along with it, so small thumbnails still show readable titles. A preview under the slider shows the real size as you drag. Everything is in **Settings → YouTube**, and changes apply to open tabs right away:
 
 - **Clicking a video** opens it, or plays it in YouTube's pop-out player without leaving the page
 - **Hide** Shorts, Playables, "Explore more topics", community posts and Mixes (each one separately)
 - **Pop-out player controls**: play, captions and fullscreen in the pop-out
 - A **Watch later list** in the top bar, so you can queue a video in one click
-- **Sound on hover previews**
+- **Sound on hover previews**: only for the video under your mouse, so ads that autoplay in the feed stay muted
 - **Even volume on YouTube Music**, so the volume slider feels even across its range
 - **SponsorBlock** skips sponsor segments, intros and other categories you choose
 

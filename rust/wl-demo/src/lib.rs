@@ -135,7 +135,7 @@ impl Default for YouTubeSettings {
 impl YouTubeSettings {
     /// Clamp values a hand-edited file or a request could get wrong.
     pub fn sanitized(mut self) -> Self {
-        self.thumb_width = self.thumb_width.clamp(200, 480);
+        self.thumb_width = self.thumb_width.clamp(120, 480);
         if self.click != "popout" {
             self.click = "video".into();
         }
@@ -2327,6 +2327,8 @@ mod tests {
         assert_eq!(v["click"], "popout", "{r}");
         assert_eq!(v["thumb_width"], 480);
         assert!(v.get("bogus").is_none());
+        let r = post(&local, r#"{"thumb_width":1}"#);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["thumb_width"], 120, "smallest size is 120");
         let r = post(&local, r#"{"click":"<script>"}"#);
         assert_eq!(serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["click"], "video");
         let r = post(&local, r#"{"thumb_width":"big"}"#);
