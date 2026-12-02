@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A small, private web browser for Windows and Linux.</b><br>
-  One 9 MB file. Blocks the big ad and tracking networks. Nothing sent home.
+  One 9 MB file. YouTube without ads. The big ad and tracking networks blocked. Nothing sent home.
 </p>
 
 <p align="center">
@@ -17,10 +17,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/tour.webp" width="900" alt="Screen recording of WolfLite: the start page, a Wikipedia article, page dimming turning on, then two pages side by side in split view">
+  <img src="docs/media/tour.gif" width="900" alt="Screen recording of WolfLite: YouTube opened from the address bar with no ads, a hover preview, a video playing in the pop-out player and another added to its queue; then a Wikipedia article dimmed with the toolbar button, its strength slider and the images switch; then split view, where the thumbnail size slider in Settings shrinks and grows YouTube's grid in the other pane">
 </p>
 <p align="center">
-  <sub>Recorded from the real app on Windows. <a href="docs/media/tour.mp4"><b>Download the full 60-second tour (MP4, 2 MB)</b></a></sub>
+  <sub>Recorded from the real app on Windows, clicking everything on screen. <a href="docs/media/tour.mp4"><b>Sharper version (MP4, 4 MB, 1:54)</b></a></sub>
 </p>
 
 ---
@@ -29,9 +29,9 @@
 
 - **Small.** The whole browser is a single file of about 9 MB. It uses the web engine your system already has (Microsoft Edge WebView2 on Windows, WebKitGTK on Linux), so there is nothing else to download.
 - **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer.
-- **Blocking built in.** The browser itself blocks the biggest ad and tracking networks (Google Analytics and Tag Manager, DoubleClick, Facebook, Criteo, Taboola, Outbrain and others), with no extension to find and trust. For now this is a short starter list. The blocking engine already handles the full EasyList and EasyPrivacy lists in tests, and loading them in the app is the next step.
-- **Easy on the eyes.** Bright pages can be dimmed without breaking their images or colors.
-- **A calmer YouTube.** An even grid at the thumbnail size you choose, Shorts and clutter gone, and sponsor segments skipped.
+- **Blocking built in.** The browser itself blocks the biggest ad and tracking networks (Google Analytics and Tag Manager, DoubleClick, Facebook, Criteo, Taboola, Outbrain and others), with no extension to find and trust. For now this is a short starter list. The blocking engine already handles the full EasyList and EasyPrivacy lists in tests, and loading them in the app is the next step. YouTube's ads are removed separately ([see below](#youtube-without-ads)).
+- **Easy on the eyes.** Bright pages can be dimmed, at the strength you choose, without breaking their images or colors.
+- **A calmer YouTube.** No video ads or sponsored videos, an even grid at the thumbnail size you choose, Shorts and clutter gone, and sponsor segments skipped.
 
 ## Features
 
@@ -54,7 +54,11 @@ One box searches your history, bookmarks and open tabs. Suggestions are worked o
 
 <img src="docs/media/dim-compare.jpg" width="900" alt="The same Wikipedia article, left half with dimming off and right half with dimming on">
 
-This is not a dark mode that repaints sites. WolfLite only lowers the brightness of light backgrounds, and the whiter the background, the more it dims. Photos, video and text colors stay exactly as the site made them. Use the dim button in the toolbar to turn it on and off, and set the strength in Settings.
+This is not a dark mode that repaints sites. WolfLite only lowers the brightness of light backgrounds, and the whiter the background, the more it dims. Text colors stay exactly as the site made them, and so do photos and video unless you choose otherwise. The whole page changes at once, with no flicker.
+
+- The **dim button** in the toolbar turns it on and off.
+- The **arrow next to it** opens a panel with a **strength** slider, which changes open pages as you drag, and a switch to **dim images and videos too**.
+- The same settings are in Settings → Display.
 
 ### Split view
 
@@ -62,19 +66,28 @@ This is not a dark mode that repaints sites. WolfLite only lowers the brightness
 
 Two tabs side by side, from the split button in the toolbar. Click it again to go back to one page.
 
-### A cleaner YouTube
+### YouTube without ads
 
 <img src="docs/media/youtube.webp" width="900" alt="Dragging the thumbnail size slider in Settings: the preview card grows and shrinks, and the YouTube grid goes from 3 to 2 to 4 videos per row">
 
-YouTube's home and channel pages become an even grid. You pick the **thumbnail size** (200 to 480 px), and WolfLite fits as many videos per row as your window allows, then re-fits when you resize the window. A preview under the slider shows the real size as you drag. Everything is in **Settings → YouTube**, and changes apply to open tabs right away:
+**Ads are removed**, which is on by default:
 
+- **Video ads never start.** YouTube sends its ad schedule along with each video's data, and WolfLite deletes it before YouTube's player reads it. If an ad plays anyway, it's skipped.
+- **Sponsored videos, search ads, banners and promos are hidden**, with no gaps left in the grid.
+- **Sponsor segments** inside videos (sponsor reads, self-promotion, intros and more) are skipped with SponsorBlock.
+
+YouTube changes how it delivers ads from time to time, so this may need a WolfLite update when it does. Ad removal is WolfLite's own code, not uBlock Origin's.
+
+YouTube's home and channel pages also become an even grid. You pick the **thumbnail size** (120 to 480 px), and WolfLite fits as many videos per row as your window allows, then re-fits when you resize the window. Below 240 px, each card's title and avatar shrink along with it, so small thumbnails still show readable titles. A preview under the slider shows the real size as you drag. Everything is in **Settings → YouTube**, and changes apply to open tabs right away:
+
+- **Remove ads**, as above
 - **Clicking a video** opens it, or plays it in YouTube's pop-out player without leaving the page
 - **Hide** Shorts, Playables, "Explore more topics", community posts and Mixes (each one separately)
 - **Pop-out player controls**: play, captions and fullscreen in the pop-out
 - A **Watch later list** in the top bar, so you can queue a video in one click
-- **Sound on hover previews**
+- **Sound on hover previews**, only for the video under your mouse
 - **Even volume on YouTube Music**, so the volume slider feels even across its range
-- **SponsorBlock** skips sponsor segments, intros and other categories you choose
+- **SponsorBlock**: choose which kinds of segments are skipped
 
 <details>
 <summary>See the YouTube settings</summary>
@@ -156,7 +169,7 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-session` | Compressed, crash-safe session storage, and import of Firefox sessions |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
 | `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |
-| `rust/wolf-shell/assets/*.js` | Scripts added to pages: blocking (`defense.js`), dimming (`dim.js`), YouTube features (`youtube.js`) |
+| `rust/wolf-shell/assets/*.js` | Scripts added to pages: blocking (`defense.js`), dimming (`dim.js`), YouTube ad removal and features (`youtube.js`) |
 
 ## The Firefox-based edition
 
@@ -197,4 +210,4 @@ CI runs the tests on Windows and Linux for every change, and builds Linux packag
 
 WolfLite is licensed under the **Mozilla Public License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). No GPL code from uBlock Origin is included: the blocking engine is the MPL-licensed `adblock` crate, and filter lists are loaded as data.
 
-WolfLite uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0. WolfLite is not affiliated with Mozilla, the LibreWolf project, Google or YouTube. The screenshots show public pages from Wikipedia, rust-lang.org and NASA's YouTube channel.
+WolfLite uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0. WolfLite is not affiliated with Mozilla, the LibreWolf project, Google or YouTube. The screenshots and tour show public pages from Wikipedia, rust-lang.org and YouTube (its signed-out home page and NASA's channel), recorded with a throwaway test profile.

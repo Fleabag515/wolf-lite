@@ -100,10 +100,20 @@
   #star { width: 28px; height: 28px; margin-right: 2px; border-radius: var(--radius-full); }
   #star.starred { color: var(--accent); }
 
-  /* ------------------------------------------------- extensions shelf */
-  #shelf { height: var(--shelf-h); display: none; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--chrome-line); background: var(--chrome-bar); }
-  body.shelf-open #shelf { display: flex; }
-  body.shelf-open #bar { border-bottom-color: transparent; }
+  /* dim button + its options arrow read as one control */
+  #bar #dimbtn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  #bar #dimmore { width: 18px; margin-left: -2px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+  #dimmore .icon { width: 12px; height: 12px; }
+
+  /* ---------------------------------- shelves (extensions, dimming) */
+  .shelf { height: var(--shelf-h); display: none; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--chrome-line); background: var(--chrome-bar); }
+  body.shelf-open #shelf, body.dim-open #dimshelf { display: flex; }
+  body.shelf-open #bar, body.dim-open #bar { border-bottom-color: transparent; }
+  #dimshelf { gap: 22px; }
+  .dim-opt { display: flex; align-items: center; gap: 10px; font-size: var(--fs-sm); color: var(--text); cursor: pointer; }
+  .dim-opt input[type=range] { width: 200px; cursor: pointer; }
+  #dimval { min-width: 3ch; color: var(--text-2); }
+  #dimshelf .shelf-close { margin-left: auto; }
   .shelf-title { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--text-3); margin-right: 4px; }
   .chip { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 10px; border-radius: var(--radius-md);
           background: var(--surface); box-shadow: var(--shadow-1); color: var(--text); font-size: var(--fs-sm); cursor: pointer;
@@ -150,13 +160,22 @@
     </div>
     <button id="updbtn" title="Update available" aria-label="Install update"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
     <button class="btn-icon" id="dimbtn" title="Dim bright pages" aria-label="Dim bright pages" aria-pressed="false"><svg class="icon"><use href="/icons.svg#contrast"/></svg></button>
+    <button class="btn-icon" id="dimmore" title="Dimming options" aria-label="Dimming options" aria-expanded="false" aria-controls="dimshelf"><svg class="icon"><use href="/icons.svg#chevron-down"/></svg></button>
     <button class="btn-icon" id="splitbtn" title="Split view" aria-label="Split view" aria-pressed="false"><svg class="icon"><use href="/icons.svg#split"/></svg></button>
     <button class="btn-icon" id="historybtn" title="History" aria-label="History"><svg class="icon"><use href="/icons.svg#history"/></svg></button>
     <button class="btn-icon" id="extbtn" title="Extensions" aria-label="Extensions" aria-expanded="false" aria-controls="shelf"><svg class="icon"><use href="/icons.svg#extensions"/></svg></button>
     <button class="btn-icon" id="setbtn" title="Settings" aria-label="Settings"><svg class="icon"><use href="/icons.svg#settings"/></svg></button>
   </div>
 
-  <div id="shelf" role="region" aria-label="Built-in extensions">
+  <div id="dimshelf" class="shelf" role="region" aria-label="Dimming options">
+    <span class="shelf-title">Dimming</span>
+    <label class="dim-opt"><span class="switch"><input type="checkbox" id="dimon"><span class="slider"></span></span>Dim bright pages</label>
+    <label class="dim-opt">Strength <input type="range" id="dimrange" min="5" max="40" step="1" aria-label="Dim strength"><span id="dimval" class="num"></span></label>
+    <label class="dim-opt"><span class="switch"><input type="checkbox" id="dimmedia"><span class="slider"></span></span>Dim images and videos too</label>
+    <button class="btn-icon shelf-close" id="dimclose" title="Close" aria-label="Close dimming options"><svg class="icon"><use href="/icons.svg#close-sm"/></svg></button>
+  </div>
+
+  <div id="shelf" class="shelf" role="region" aria-label="Built-in extensions">
     <span class="shelf-title">Built in</span>
     <div class="chip" tabindex="0" data-open="/settings" title="Engine-filtered requests and cosmetic hiding"><svg class="icon"><use href="/icons.svg#shield"/></svg>Content blocking<span class="state">On</span></div>
     <div class="chip" tabindex="0" data-open="/settings" title="Crowd-sourced segment skipping, opt-out per category"><svg class="icon"><use href="/icons.svg#skip"/></svg>SponsorBlock<span class="state">On</span></div>
@@ -290,11 +309,33 @@ setInterval(poll, 400);
 poll();
 
 /* ------------------------------------------------------------- dim bright pages */
+let dimWant = null, dimSending = false, dimDragging = false;
 function showDim(d) {
   $('dimbtn').classList.toggle('is-on', !!d.on);
   $('dimbtn').setAttribute('aria-pressed', !!d.on);
   $('dimbtn').title = d.on ? 'Dimming on: click to turn off' : 'Dim bright pages';
+  $('dimon').checked = !!d.on;
+  $('dimmedia').checked = !!d.media;
+  if (!dimDragging && dimWant === null && d.strength) { $('dimrange').value = d.strength; $('dimval').textContent = d.strength + '%'; }
 }
+// The page follows the slider while you drag: one request at a time, always the latest value.
+async function sendStrength() {
+  if (dimSending || dimWant === null) return;
+  dimSending = true;
+  const v = dimWant; dimWant = null;
+  try { showDim(await api('/api/dim/set?on=1&strength=' + v)); } catch {}
+  dimSending = false;
+  sendStrength();
+}
+$('dimrange').addEventListener('input', () => {
+  $('dimval').textContent = $('dimrange').value + '%';
+  dimWant = $('dimrange').value;
+  sendStrength();
+});
+$('dimrange').addEventListener('pointerdown', () => { dimDragging = true; });
+document.addEventListener('pointerup', () => { dimDragging = false; });
+$('dimon').onchange = async () => showDim(await api('/api/dim/set?on=' + ($('dimon').checked ? 1 : 0)));
+$('dimmedia').onchange = async () => showDim(await api('/api/dim/set?media=' + ($('dimmedia').checked ? 1 : 0)));
 function showUpd(d) {
   const b = $('updbtn');
   if (d.available && !d.busy) { b.classList.add('show'); $('updtxt').textContent = 'Update'; b.title = 'Update to ' + d.available.version; }
@@ -420,19 +461,28 @@ $('star').onclick = async (e) => {
   starBusy = false;
 };
 
-/* extensions shelf: grows the chrome webview (dropdowns cannot paint outside it) */
+/* shelves (extensions, dimming): one at a time, under the toolbar. They grow the
+   chrome webview, since dropdowns cannot paint outside it. */
 const BASE_H = 84, SHELF_H = 48;
-function setShelf(open) {
-  if (document.body.classList.contains('shelf-open') === open) return;
-  document.body.classList.toggle('shelf-open', open);
-  $('extbtn').classList.toggle('is-on', open);
-  $('extbtn').setAttribute('aria-expanded', open);
-  api('/api/window/chrome?h=' + (open ? BASE_H + SHELF_H : BASE_H));
+let shelf = null;   // 'ext' | 'dim' | null
+function setShelf(which) {
+  if (shelf === which) return;
+  const resize = !shelf !== !which;
+  shelf = which;
+  document.body.classList.toggle('shelf-open', which === 'ext');
+  document.body.classList.toggle('dim-open', which === 'dim');
+  $('extbtn').classList.toggle('is-on', which === 'ext');
+  $('extbtn').setAttribute('aria-expanded', which === 'ext');
+  $('dimmore').classList.toggle('is-on', which === 'dim');
+  $('dimmore').setAttribute('aria-expanded', which === 'dim');
+  if (resize) api('/api/window/chrome?h=' + (which ? BASE_H + SHELF_H : BASE_H));
 }
-$('extbtn').onclick = () => setShelf(!document.body.classList.contains('shelf-open'));
+$('extbtn').onclick = () => setShelf(shelf === 'ext' ? null : 'ext');
+$('dimmore').onclick = () => setShelf(shelf === 'dim' ? null : 'dim');
+$('dimclose').onclick = () => setShelf(null);
 $('shelf').addEventListener('click', (e) => {
   const c = e.target.closest('[data-open]');
-  if (c) { openInActiveTab(c.dataset.open); setShelf(false); }
+  if (c) { openInActiveTab(c.dataset.open); setShelf(null); }
 });
 $('shelf').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.click(); });
 
@@ -453,7 +503,7 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && k === 'l') { e.preventDefault(); $('url').focus(); }
   if (e.ctrlKey && k === 'w') { e.preventDefault(); const a = activeTab(); if (a) closeTab(a.id); }
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
-  if (k === 'escape') setShelf(false);
+  if (k === 'escape') setShelf(null);
 });
 </script>
 </body>

@@ -147,6 +147,32 @@ fn percent_encode_url(url: &str) -> String {
     out
 }
 
+/// Percent-encodes everything but unreserved characters, for one query value.
+fn encode_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Reports a tab's page title to the server from the shell itself. The page script
+/// reports it too, but a site's own security policy (CSP connect-src, e.g. Wikipedia)
+/// can block that request, which left the tab showing the previous title.
+fn title_reporter(tab_id: u64, token: String) -> impl Fn(String) + 'static {
+    move |title: String| {
+        let url = format!(
+            "http://127.0.0.1:{PORT}/api/report-title?tab_id={tab_id}&tok={}&title={}",
+            encode_component(&token),
+            encode_component(&title)
+        );
+        std::thread::spawn(move || {
+            let _ = ureq::get(&url).timeout(std::time::Duration::from_secs(3)).call();
+        });
+    }
+}
+
 fn main() {
     // Tidy up after a previous update, and if we were just relaunched by one,
     // wait for the old instance to release the port before starting our server.
@@ -209,15 +235,17 @@ fn main() {
     let window = builder.build(&event_loop).expect("window");
 
     let start_url = format!("http://127.0.0.1:{PORT}/start");
-    // Page-dim level (0 = off) from saved settings, so new pages dim from first paint.
-    let dim0 = ureq::get(&format!("http://127.0.0.1:{PORT}/api/dim"))
+    // Page-dim level (0 = off) and media flag from saved settings, so new pages dim
+    // from first paint.
+    let dim_state = ureq::get(&format!("http://127.0.0.1:{PORT}/api/dim"))
         .timeout(std::time::Duration::from_secs(2))
         .call()
         .ok()
         .and_then(|r| r.into_string().ok())
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["level"].as_u64())
-        .unwrap_or(0) as u8;
+        .unwrap_or_default();
+    let dim0 = dim_state["level"].as_u64().unwrap_or(0) as u8;
+    let dim_media0 = dim_state["media"].as_bool().unwrap_or(false);
 
     let container = make_container(&window);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
@@ -245,10 +273,11 @@ fn main() {
     let content = attach(
         with_bridge(WebViewBuilder::with_web_context(&mut web_context), 1, event_loop.create_proxy())
         .with_url(&start_url)
-        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM={dim0};{}", js_str(&tab1_token), ipc_flag()))
+        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM={dim0};window.WL_DIM_MEDIA={dim_media0};{}", js_str(&tab1_token), ipc_flag()))
         .with_initialization_script(include_str!("../assets/defense.js"))
         .with_initialization_script(include_str!("../assets/dim.js"))
         .with_initialization_script(include_str!("../assets/youtube.js"))
+        .with_document_title_changed_handler(title_reporter(1, tab1_token.clone()))
         .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
             if matches!(ev, wry::PageLoadEvent::Finished) {
                 let _ = ureq::get(&format!(
@@ -270,6 +299,7 @@ fn main() {
         active: 1,
         chrome_h: CHROME_HEIGHT,
         dim: dim0,
+        dim_media: dim_media0,
         container,
         proxy: event_loop.create_proxy(),
         web_context,
@@ -334,6 +364,8 @@ struct ShellState {
     chrome_h: u32,
     /// Page dimming level in percent (0 = off), applied to every tab.
     dim: u8,
+    /// Whether dimming also covers images, video and canvas.
+    dim_media: bool,
     /// Parent for new tab webviews (see [`Container`]).
     container: Container,
     /// Lets per-tab bridges (Linux) send results back into the event loop.
@@ -352,7 +384,7 @@ fn handle_command(
 ) {
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url, token } => {
-            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_TOKEN={};window.WL_DIM={};{}", js_str(&token), state.dim, ipc_flag());
+            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_TOKEN={};window.WL_DIM={};window.WL_DIM_MEDIA={};{}", js_str(&token), state.dim, state.dim_media, ipc_flag());
             let webview = attach(
                 with_bridge(WebViewBuilder::with_web_context(&mut state.web_context), tab_id, state.proxy.clone())
                 .with_url(&url)
@@ -360,6 +392,7 @@ fn handle_command(
                 .with_initialization_script(include_str!("../assets/defense.js"))
                 .with_initialization_script(include_str!("../assets/dim.js"))
                 .with_initialization_script(include_str!("../assets/youtube.js"))
+                .with_document_title_changed_handler(title_reporter(tab_id, token.clone()))
                 .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
                     if matches!(ev, wry::PageLoadEvent::Finished) {
                         let _ = ureq::get(&format!(
@@ -431,10 +464,11 @@ fn handle_command(
             apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
         }
 
-        wl_demo::ShellCommand::Dim { level } => {
+        wl_demo::ShellCommand::Dim { level, media } => {
             state.dim = level;
+            state.dim_media = media;
             for e in tabs.values() {
-                let _ = e.webview.evaluate_script(&format!("window.__wlDim&&window.__wlDim({level})"));
+                let _ = e.webview.evaluate_script(&format!("window.__wlDim&&window.__wlDim({level},{media})"));
             }
         }
 

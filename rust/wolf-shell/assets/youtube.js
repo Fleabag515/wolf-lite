@@ -1,5 +1,5 @@
-// WolfLite for YouTube: a fixed home layout, clutter hiding, click-to-pop-out
-// and a natural volume curve on YouTube Music.
+// WolfLite for YouTube: ad removal, a fixed home layout, clutter hiding,
+// click-to-pop-out and a natural volume curve on YouTube Music.
 // Ported from the YTM-Volume extension (hide.js, player.js, content.js). Injected
 // into every page at document start, in the page's own JS world (YouTube's player
 // API is reachable), and does nothing outside YouTube.
@@ -15,9 +15,61 @@
     layout: true, thumb_width: 320,
     hide_shorts: true, hide_playables: true, hide_topics: true, hide_posts: true, hide_mixes: true, hide_watch_later: false,
     click: "video", mini_controls: true, watch_later_panel: true, unmute_previews: true,
-    music_volume_curve: true,
+    music_volume_curve: true, block_ads: true,
   };
   var S = Object.assign({}, DEFAULTS);
+
+  // ---- Ads. WolfLite's own rules, not uBlock Origin's.
+  // Video ads arrive as fields of the player response: in the page
+  // (ytInitialPlayerResponse), and when you move between videos in the replies to
+  // /youtubei/v1/player or /youtubei/v1/get_watch (an array: [{playerResponse},
+  // {watchNextResponse}], streamed). They are removed as the page parses them, so the
+  // player never schedules the ad, and nothing is buffered or re-sent. Hooks are
+  // installed at document start and check the switch at use time.
+  var AD_KEYS = ["adPlacements", "playerAds", "adSlots", "adBreakHeartbeatParams"];
+  function strip(t) {
+    if (t && typeof t === "object") AD_KEYS.forEach(function (k) { if (k in t) delete t[k]; });
+  }
+  function pruneAds(o) {
+    if (!S.block_ads || !o || typeof o !== "object") return o;
+    if (Array.isArray(o)) {
+      for (var i = 0; i < o.length && i < 4; i++) if (o[i]) strip(o[i].playerResponse);
+    } else {
+      strip(o);
+      strip(o.playerResponse);
+    }
+    return o;
+  }
+  try {
+    var initialPlayer;
+    Object.defineProperty(window, "ytInitialPlayerResponse", {
+      configurable: true,
+      get: function () { return initialPlayer; },
+      set: function (v) { initialPlayer = pruneAds(v); },
+    });
+  } catch (e) {}
+  var parse = JSON.parse;
+  JSON.parse = function () { return pruneAds(parse.apply(this, arguments)); };
+  if (window.Response && Response.prototype.json) {
+    var readJson = Response.prototype.json;
+    Response.prototype.json = function () { return readJson.apply(this, arguments).then(pruneAds); };
+  }
+  // If an ad plays anyway (YouTube changes its formats often), jump to its end and
+  // press Skip. The ad shares the <video> with the real video, so nothing else
+  // about it (volume, speed) is touched.
+  function skipAd() {
+    if (!S.block_ads) return;
+    var p = document.getElementById("movie_player");
+    if (!p || !p.classList || !p.classList.contains("ad-showing")) return;
+    var v = p.querySelector("video");
+    if (v && isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) v.currentTime = v.duration;
+    var b = p.querySelector(".ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern");
+    if (b) b.click();
+  }
+  window.addEventListener("playing", skipAd, true);
+  window.addEventListener("timeupdate", skipAd, true);
+  // An ad can also stall before it plays (no events), still showing its Skip button.
+  setInterval(skipAd, 500);
 
   // Run fn(<html>) now, or as soon as the document element exists.
   function withRoot(fn) {
@@ -76,6 +128,19 @@
       "ytd-radio-renderer", "ytd-compact-radio-renderer", 'ytd-rich-item-renderer:has(a[href*="start_radio=1"])',
       'yt-lockup-view-model:has(a[href*="start_radio=1"])', 'ytmusic-two-row-item-renderer:has(a[href*="list=RD"])'],
   };
+  // Ad slots: sponsored cards in feeds and search, the home masthead, watch-page
+  // sidebar and companion ads, product shelves, player overlays and Premium promos.
+  var AD_RULES = [
+    "ytd-ad-slot-renderer", "ytd-rich-item-renderer:has(ytd-ad-slot-renderer)",
+    "ytd-rich-section-renderer:has(ytd-ad-slot-renderer)", "ytd-in-feed-ad-layout-renderer",
+    "#masthead-ad", "ytd-banner-promo-renderer", "ytd-video-masthead-ad-v3-renderer", "ytd-statement-banner-renderer",
+    "ytd-primetime-promo-renderer", "ytd-brand-video-singleton-renderer", "ytd-brand-video-shelf-renderer",
+    "ytd-promoted-sparkles-web-renderer", "ytd-promoted-sparkles-text-search-renderer", "ytd-promoted-video-renderer",
+    "ytd-display-ad-renderer", "ytd-search-pyv-renderer", "ytd-companion-slot-renderer", "#player-ads",
+    "ytd-player-legacy-desktop-watch-ads-renderer", "ytd-merch-shelf-renderer",
+    'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
+    ".ytp-ad-overlay-container", ".ytp-ad-image-overlay", ".ytp-featured-product", "ytd-mealbar-promo-renderer",
+    "ytmusic-mealbar-promo-renderer", "ytmusic-statement-banner-renderer"];
   var MINI_CONTROLS =
     ".ytp-player-minimized .ytp-chrome-bottom { display: block !important; z-index: 100 !important; }\n" +
     ".ytp-player-minimized:not(:hover) .ytp-chrome-bottom { opacity: 0 !important; }\n" +
@@ -94,7 +159,7 @@
       root.toggleAttribute("data-ytx-mini", S.click === "popout");
       root.toggleAttribute("data-ytx-controls", !!S.mini_controls);
       root.toggleAttribute("data-ytx-wlpanel", !!S.watch_later_panel);
-      var css = "";
+      var css = S.block_ads ? AD_RULES.join(",\n") + " { display: none !important; }\n" : "";
       if (S.layout) {
         Object.keys(RULES).forEach(function (k) {
           if (S["hide_" + k]) css += RULES[k].join(",\n") + " { display: none !important; }\n";
@@ -122,10 +187,15 @@
   gridStyle.id = "wl-youtube-grid";
   var observed = null;
   var ro = typeof ResizeObserver === "function" ? new ResizeObserver(function () { fitGrid(); }) : null;
-  function thumbOf(t) { return Math.min(480, Math.max(200, t | 0 || 320)); }
+  function thumbOf(t) { return Math.min(480, Math.max(120, t | 0 || 320)); }
   function perRow(width, thumb) {
     return Math.max(1, Math.floor((width + 0.5) / (thumbOf(thumb) + GAP)));
   }
+  // YouTube keeps full-size titles and avatars however narrow a card is, so below
+  // 240 px a title shrinks to a few letters. Shrink each card's contents with it
+  // instead, down to 65% so text stays readable. The card itself keeps its width.
+  var CARD_PARTS = ITEMS.split(",\n").map(function (s) { return s + " > *"; }).join(",\n");
+  function textScale(thumb) { return Math.max(0.65, Math.min(1, thumbOf(thumb) / 240)); }
   function fitGrid() {
     if (host !== "www.youtube.com" || !document.querySelectorAll) return false;
     if (!S.layout) { gridStyle.textContent = ""; return true; }
@@ -135,12 +205,13 @@
     if (!grid) return false; // not on a grid page, or not laid out yet
     var cs = typeof getComputedStyle === "function" ? getComputedStyle(grid) : {};
     var width = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-    var t = thumbOf(S.thumb_width), n = perRow(width, t);
+    var t = thumbOf(S.thumb_width), n = perRow(width, t), z = textScale(t);
     var css =
       "ytd-rich-grid-renderer { --ytd-rich-grid-items-per-row: " + n + " !important; }\n" +
       "ytd-rich-grid-renderer > #contents { box-sizing: border-box !important; width: " + n * (t + GAP) + "px !important;" +
       " max-width: none !important; margin-left: auto !important; margin-right: auto !important; }\n" +
-      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n";
+      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n" +
+      (z < 1 ? CARD_PARTS + " { zoom: " + z.toFixed(3) + " !important; }\n" : "");
     if (gridStyle.textContent !== css) gridStyle.textContent = css;
     if (!gridStyle.isConnected) document.documentElement.appendChild(gridStyle);
     if (ro && observed !== grid) { if (observed) ro.unobserve(observed); observed = grid; ro.observe(grid); }
@@ -173,9 +244,18 @@
 
   // Hover previews: unmute, unless the main/mini player is already playing.
   // YouTube re-mutes ~100 ms after start, so unmute again once. Never loop.
+  // Only when the mouse is over the preview: in-feed ads autoplay in the same
+  // player with no hover, and must stay muted.
+  var pointer = null;
+  window.addEventListener("pointermove", function (e) { pointer = { x: e.clientX, y: e.clientY }; }, { capture: true, passive: true });
+  var underPointer = function (el) {
+    if (!pointer || !el.getBoundingClientRect) return false;
+    var r = el.getBoundingClientRect();
+    return pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
+  };
   window.addEventListener("playing", function (e) {
     var video = e.target, preview = video.closest && video.closest("#inline-preview-player");
-    if (!preview || !on("unmute")) return;
+    if (!preview || !on("unmute") || !underPointer(preview)) return;
     var p = player();
     if (p && p.getPlayerState && p.getPlayerState() === 1) return;
     var unmute = function () { if (preview.unMute) preview.unMute(); video.muted = false; };

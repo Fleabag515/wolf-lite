@@ -136,7 +136,7 @@
   </div>
 
   <h2 class="overline">Display</h2>
-  <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Images, video and text colors are not changed. You can also toggle it from the toolbar.</p>
+  <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. The same controls are in the toolbar, under the arrow next to the dim button.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -152,11 +152,25 @@
       </div>
       <input type="range" id="dim-strength" min="5" max="40" step="1" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Dim strength">
     </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Dim images and videos too</div>
+        <div class="list-row-meta">Photos, video and drawings get darker by the same strength</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="dim-media"><span class="slider"></span></label>
+    </div>
   </div>
 
   <h2 class="overline" id="youtube">YouTube</h2>
   <p class="page-note">A cleaner YouTube. Changes apply to open YouTube tabs right away.</p>
   <div class="list" id="yt">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Remove ads</div>
+        <div class="list-row-meta">Video ads are skipped, and sponsored videos, banners and promos are hidden</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-yt="block_ads"><span class="slider"></span></label>
+    </div>
     <div class="list-row">
       <div class="list-row-main">
         <div class="list-row-title">Clicking a video</div>
@@ -179,7 +193,7 @@
         <div class="list-row-title">Thumbnail size</div>
         <div class="list-row-meta" id="yt-size-meta"></div>
       </div>
-      <input type="range" id="yt-size" min="200" max="480" step="10" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Thumbnail size" aria-describedby="yt-size-meta">
+      <input type="range" id="yt-size" min="120" max="480" step="10" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Thumbnail size" aria-describedby="yt-size-meta">
     </div>
     <div class="yt-sub yt-preview" aria-hidden="true">
       <div class="yt-card" id="yt-card">
@@ -332,9 +346,11 @@ $('save').onclick = async () => {
 
 (async () => {
   const on = document.getElementById('dim-on'), rng = document.getElementById('dim-strength'), val = document.getElementById('dim-val');
-  const show = d => { on.checked = d.on; rng.value = d.strength; val.textContent = d.strength + '%'; };
+  const media = document.getElementById('dim-media');
+  const show = d => { on.checked = d.on; rng.value = d.strength; val.textContent = d.strength + '%'; media.checked = !!d.media; };
   show(await api('/api/dim'));
   on.onchange = async () => show(await api('/api/dim/set?on=' + (on.checked ? 1 : 0)));
+  media.onchange = async () => show(await api('/api/dim/set?media=' + (media.checked ? 1 : 0)));
   rng.oninput = () => { val.textContent = rng.value + '%'; };
   rng.onchange = async () => show(await api('/api/dim/set?strength=' + rng.value));
 })();
@@ -347,8 +363,11 @@ $('save').onclick = async () => {
     const w = window.innerWidth - (window.innerWidth >= 1312 ? 240 : 72) - 48;
     return Math.max(1, Math.floor(w / (t + 16)));
   };
+  const info = card.querySelector('.yt-info');
   const showSize = (t) => {
     card.style.width = t + 'px';
+    // Like the real cards: below 240 px the title and avatar shrink too, to no less than 65%.
+    info.style.zoom = Math.max(0.65, Math.min(1, t / 240));
     const n = perRow(t);
     sizeMeta.textContent = t + ' px wide · about ' + n + (n === 1 ? ' video' : ' videos') + ' per row at this window size';
   };
