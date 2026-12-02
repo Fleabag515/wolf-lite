@@ -1,140 +1,200 @@
 <p align="center">
-  <img src="docs/brand/wolf-mark.svg" width="88" alt="WolfLite">
+  <img src="docs/brand/wolflite-icon.svg" width="96" alt="">
 </p>
 
 <h1 align="center">WolfLite</h1>
 
 <p align="center">
-  <b>LibreWolf, minus the weight.</b><br>
-  Tinier · lighter · faster — with uBlock-Origin-class blocking and
-  SponsorBlock <b>built into the browser</b>, not bolted on as extensions.
+  <b>A small, private web browser for Windows and Linux.</b><br>
+  One 9 MB file. Blocks the big ad and tracking networks. Nothing sent home.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/rust.yml"><img alt="rust CI" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/rust.yml?branch=main&label=rust%20CI"></a>
-  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/build-images.yml"><img alt="images" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/build-images.yml?label=bsys6%20images"></a>
-  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/browser-build.yml"><img alt="browser build" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/browser-build.yml?label=browser%20build"></a>
-  <img alt="license" src="https://img.shields.io/badge/license-MPL--2.0-blue">
-  <img alt="engine" src="https://img.shields.io/badge/engine-Firefox%20161%20%2B%20etp__engine-6ea8fe">
+  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/rust.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/rust.yml?branch=main&label=tests"></a>
+  <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/shell-linux.yml"><img alt="Linux build" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/shell-linux.yml?branch=main&label=linux%20build"></a>
+  <img alt="Windows and Linux" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-6e7bff">
+  <img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-blue">
+</p>
+
+<p align="center">
+  <img src="docs/media/tour.webp" width="900" alt="Screen recording of WolfLite: the start page, a Wikipedia article, page dimming turning on, then two pages side by side in split view">
+</p>
+<p align="center">
+  <sub>Recorded from the real app on Windows. <a href="docs/media/tour.mp4"><b>Watch the full 60-second tour (MP4)</b></a></sub>
 </p>
 
 ---
 
-**WolfLite is not affiliated with Mozilla or the LibreWolf project.**
-Uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0.
+## Why WolfLite
 
-## Why
+- **Small.** The whole browser is a single file of about 9 MB. It uses the web engine your system already has (Microsoft Edge WebView2 on Windows, WebKitGTK on Linux), so there is nothing else to download.
+- **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer.
+- **Blocking built in.** The browser itself blocks the biggest ad and tracking networks (Google Analytics and Tag Manager, DoubleClick, Facebook, Criteo, Taboola, Outbrain and others), with no extension to find and trust. For now this is a short starter list. The blocking engine already handles the full EasyList and EasyPrivacy lists in tests, and loading them in the app is the next step.
+- **Easy on the eyes.** Bright pages can be dimmed without breaking their images or colors.
+- **A calmer YouTube.** An even grid at the thumbnail size you choose, Shorts and clutter gone, and sponsor segments skipped.
 
-LibreWolf strips the nasty stuff (telemetry, Pocket, adware) but still ships a
-168 MB installer, ~100 bundled locales, and its privacy story rides on
-WebExtensions. WolfLite's thesis:
+## Features
 
-1. **Firefox already ships an adblock engine in-tree** — `etp_engine`, an
-   adblock-rust fork landed in Firefox 158 (Bug 2013888), wired to cancel
-   network requests, pref-gated off. We turn it on, point it at EasyList /
-   EasyPrivacy / uBO lists, relax first-party, add cosmetic-filter FFI —
-   **uBO-class blocking with zero extensions**.
-2. **SponsorBlock belongs in the browser** — a read-only, k-anonymity-first
-   Rust client (never transmits the video ID), with skip decisions served to
-   a privileged page observer.
-3. **Lean is a feature** — single-locale packaging (−1.5–2 GB packaged locale
-   data pre-compression), verified trim mozconfig (LTO, agent removals,
-   strip; PGO once runner sizing is proven), honest benchmark gates.
+### Start page and local search
 
-## Numbers (measured, release builds)
+<img src="docs/media/start.jpg" width="900" alt="WolfLite's start page: one search box and shortcuts to a few sites">
 
-**First full WolfLite browser build (CI, Linux x86_64) vs LibreWolf 161.0-1:**
+One box searches your history, bookmarks and open tabs. Suggestions are worked out on your computer, and nothing leaves it until you press Enter. Bangs jump straight to a search engine:
 
-| Artifact | WolfLite | LibreWolf | Δ |
+| Type | Goes to |
+|---|---|
+| `!d wolves` | DuckDuckGo |
+| `!s wolves` | Startpage |
+| `!w wolves` | Wikipedia |
+| `!yt wolves` | YouTube |
+| `!gh wolves` | GitHub |
+| `!searx wolves` | SearXNG |
+
+### Dim bright pages
+
+<img src="docs/media/dim-compare.jpg" width="900" alt="The same Wikipedia article, left half with dimming off and right half with dimming on">
+
+This is not a dark mode that repaints sites. WolfLite only lowers the brightness of light backgrounds, and the whiter the background, the more it dims. Photos, video and text colors stay exactly as the site made them. Use the dim button in the toolbar to turn it on and off, and set the strength in Settings.
+
+### Split view
+
+<img src="docs/media/split.jpg" width="900" alt="Split view: the Rust website on the left and a Wikipedia article on the right">
+
+Two tabs side by side, from the split button in the toolbar. Click it again to go back to one page.
+
+### A cleaner YouTube
+
+<img src="docs/media/youtube.webp" width="900" alt="Dragging the thumbnail size slider in Settings: the preview card grows and shrinks, and the YouTube grid goes from 3 to 2 to 4 videos per row">
+
+YouTube's home and channel pages become an even grid. You pick the **thumbnail size** (200 to 480 px), and WolfLite fits as many videos per row as your window allows, then re-fits when you resize the window. A preview under the slider shows the real size as you drag. Everything is in **Settings → YouTube**, and changes apply to open tabs right away:
+
+- **Clicking a video** opens it, or plays it in YouTube's pop-out player without leaving the page
+- **Hide** Shorts, Playables, "Explore more topics", community posts and Mixes (each one separately)
+- **Pop-out player controls**: play, captions and fullscreen in the pop-out
+- A **Watch later list** in the top bar, so you can queue a video in one click
+- **Sound on hover previews**
+- **Even volume on YouTube Music**, so the volume slider feels even across its range
+- **SponsorBlock** skips sponsor segments, intros and other categories you choose
+
+<details>
+<summary>See the YouTube settings</summary>
+<br>
+<img src="docs/media/settings-youtube.jpg" width="900" alt="The YouTube section of WolfLite's settings: click behavior, fixed layout, thumbnail size slider with a preview card, and switches for each hidden section">
+</details>
+
+### History that stays home
+
+<img src="docs/media/history.jpg" width="900" alt="WolfLite's history page: a filter box, a clear button and a list of visited pages">
+
+History is stored on your computer only. Filter it, or clear all of it with one button. History you imported from another browser is cleared along with it.
+
+### And also
+
+- **Import** bookmarks and history from Chrome, Edge, Brave, Vivaldi, Opera, Firefox and LibreWolf. On Linux this includes their Flatpak and Snap versions.
+- **Signed updates.** WolfLite checks for a new version at most once a day. It installs one only if the update's signature matches a key built into the app, and you can install it with one click from the toolbar. You can turn the check off in Settings.
+- **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
+- **Bookmarks**: use the star in the address bar.
+- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload.
+
+## What leaves your computer
+
+| What | When | Your control |
+|---|---|---|
+| The pages you visit | When you visit them | Requests to the blocked ad and tracking networks never go out |
+| One request for `latest.json` on GitHub, with no identifiers | About 20 seconds after start, then at most once a day | Settings → Updates |
+| The first 4 characters of a hash of the YouTube video ID, so the video itself stays private | When a YouTube video plays | Settings → SponsorBlock |
+
+That's all. There's no telemetry, crash reporting or account. Websites can't read your history or bookmarks, and they can't change your settings: only the app itself can. The one exception is that YouTube's own pages can read the YouTube settings, which they need in order to apply them.
+
+## Download
+
+> [!NOTE]
+> WolfLite is early software. The first release, **v0.1.0**, is being prepared and will appear on the [Releases page](https://github.com/Fleabag515/wolf-lite/releases). Until then, [build it from source](#build-from-source). It takes one command.
+
+- **Windows 10 or 11:** a single `WolfLite.exe` with no installer. It needs the Microsoft Edge WebView2 runtime, which comes with Windows 11 and with up-to-date Windows 10.
+- **Linux (x86_64):** a `.deb` package, or a `.tar.gz` with an `install.sh` that installs for your user only and needs no root. It needs WebKitGTK 4.1: `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch.
+
+## Build from source
+
+You need [Rust](https://rustup.rs/) (stable).
+
+```sh
+git clone https://github.com/Fleabag515/wolf-lite
+cd wolf-lite/rust
+cargo build --release -p wolf-shell
+```
+
+The app is `rust/target/release/wolf-shell.exe` on Windows, or `wolf-shell` on Linux.
+
+On Linux, install the build libraries first (Debian and Ubuntu):
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+```
+
+To try it without touching your real browsing data, point it at a throwaway folder:
+
+```powershell
+$env:WOLFLITE_DATA_DIR = "$env:TEMP\wolflite-test"; .\target\release\wolf-shell.exe
+```
+
+```sh
+WOLFLITE_DATA_DIR=/tmp/wolflite-test ./target/release/wolf-shell
+```
+
+## How it's built
+
+WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/tao) and [wry](https://github.com/tauri-apps/wry). Each tab is a system web view. The toolbar, start page, settings and history are small local pages served by the app itself on `127.0.0.1:8090`. Websites are refused when they try to use that server.
+
+| Part | What it does |
+|---|---|
+| `rust/wolf-shell` | The browser window: tabs, split view, toolbar, updates, Start menu entry |
+| `rust/wl-demo` | The local server behind the browser's own pages and settings (the name is historical) |
+| `rust/wl-adblock` | Ad and tracker blocking on the MPL-licensed [`adblock`](https://crates.io/crates/adblock) engine: network rules and hidden page elements. The app currently loads a starter rule set. |
+| `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
+| `rust/wl-search` | Local search over history, bookmarks and tabs, plus bangs |
+| `rust/wl-session` | Compressed, crash-safe session storage, and import of Firefox sessions |
+| `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
+| `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |
+| `rust/wolf-shell/assets/*.js` | Scripts added to pages: blocking (`defense.js`), dimming (`dim.js`), YouTube features (`youtube.js`) |
+
+## The Firefox-based edition
+
+WolfLite began as **"LibreWolf, minus the weight"**: a trimmed Firefox build with blocking built into the engine instead of added as an extension. That build still exists and is compiled in CI. The window above is the part you can download and use today.
+
+- **Engine-level blocking.** Firefox ships an ad-block engine in its own source (`etp_engine`, from Firefox 158) that is switched off. WolfLite turns it on with EasyList, EasyPrivacy and uBlock Origin lists. The patches are in [`patches/wl-native-blocking/`](patches/wl-native-blocking/).
+- **Smaller.** WolfLite packages one language (en-US) instead of about 100, and adds a trimmed build configuration ([`firefox/mozconfig.lite`](firefox/mozconfig.lite)).
+
+First full CI build (Linux x86_64) compared with LibreWolf 161.0-1:
+
+| Package | WolfLite | LibreWolf | Difference |
 |---|---|---|---|
-| tar.xz | **84 MB** | 102.4 MB | **−18%** |
-| AppImage | **107 MB** | 142.3 MB | **−25%** |
-| deb / rpm | **111 MB** | 148.3 MB | **−25%** |
+| tar.xz | **84 MB** | 102.4 MB | −18% |
+| AppImage | **107 MB** | 142.3 MB | −25% |
+| deb / rpm | **111 MB** | 148.3 MB | −25% |
 
-*Labeling: LibreWolf bundles ~100 locales; WolfLite ships en-US (+ separate
-langpack path) — that packaging choice is itself a WolfLite feature, and any
-public comparison carries this label.*
+<sub>LibreWolf bundles about 100 languages and WolfLite ships one, which accounts for part of the difference.</sub>
 
-| Metric | Result |
-|---|---|
-| URL filter match p95 — real EasyList + EasyPrivacy (137,607 lines) | **4.1 µs** (target < 50 µs) |
-| Engine build from production lists | **103 ms** |
-| Cosmetic selectors on a typical page | 431 |
-| 50-tab session restore (file pipeline) | **74–122 µs** / 1.4 KiB |
-| Unified search p95 @ 10k docs (budget 50 ms) | well under budget |
+Speed figures, measured on release builds:
+- Blocking check per request: 4.1 µs at the 95th percentile, on the full EasyList and EasyPrivacy (137,607 lines).
+- Building the blocking engine: 103 ms.
+- Restoring a 50-tab session file: 74–122 µs.
 
-Targets: **−15 % installer size** (beaten on Linux), **−15 % cold start**,
-**−30 % 50-tab restore**, tracked in [docs/PLAN.md](docs/PLAN.md).
-
-## The pieces
-
-```
-firefox/mozconfig.lite        verified trim layer (appended to LibreWolf's mozconfig)
-patches/wl-native-blocking/   apply-checked etp_engine patches + settings + cosmetic FFI design
-rust/
-  wl-adblock      blocking engine (adblock crate) — network + cosmetic, serialization
-  wl-sponsorblock k-anonymity client, TTL cache, offline CSVs, skip logic
-  wl-session      compressed crash-safe session store + Firefox session import
-  wl-search       unified local search (history/bookmarks/tabs/downloads + !bangs)
-  wl-demo         component server (lib) + interactive demo
-  wolf-shell      windowed browser shell driving the real components
-scripts/                      baseline + measurement helpers
-docs/                         plan · research · design · brand
-```
-
-## Launch it
-
-**Windowed browser shell** (chrome bar + content, engine-filtered):
-
-```
-cargo run -p wolf-shell --release
-```
-
-- Search-first start page fed by your browsing history
-- Engine-computed cosmetic hiding + fetch/XHR/element-src filtering
-- SponsorBlock auto-skip on YouTube (opt-in, k-anonymity, read-only)
-- History / Settings / About pages (per-site exceptions, category toggles)
-
-**Component demo** (the engines up close): `cargo run -p wl-demo --release` →
-http://127.0.0.1:8080
-
-| Start page | Shell window |
-|---|---|
-| <img src="docs/img/start.png" width="420"> | <img src="docs/img/demo.png" width="420"> |
-
-Honest scope: the shell embeds the **OS WebView2** as its demo vehicle; the
-WolfLite *product* engine is Firefox/Gecko, built in CI (below).
-
-## Browser builds (CI)
-
-The full pipeline runs on GitHub Actions, no local build needed:
-
-1. `build-images.yml` — bakes bsys6 toolchain images into GHCR (linux ✓, windows ✓)
-2. `browser-build.yml` — builds WolfLite from our source tarball via bsys6:
-   single-locale (en-US), trim mozconfig, native-blocking patches; publishes
-   artifacts + per-platform size report
-3. Source tarball: `Fleabag515/wolflite-source` releases
-   (`librewolf-<version>.source.tar.gz` — Firefox source + LibreWolf patches +
-   WolfLite layers, the bsys6 `SOURCE_URL` contract)
+The build pipeline, plan and research notes are in [`docs/`](docs/), starting with [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Development
 
-```
-cargo test --workspace          # 48 tests
-cargo run --release -p wl-adblock --example list_bench -- easylist.txt easyprivacy.txt
+```sh
+cd rust
+cargo test --workspace                       # all Rust tests
+node --test wolf-shell/js-tests/*.test.js    # tests for the page scripts
 cargo run --release -p wl-adblock --example bench
-cargo run -p wl-session --example session_bench
 ```
 
-License: **MPL-2.0** (see LICENSE, NOTICE). No GPLv3 uBO code is vendored;
-engine lineage is the MPL `adblock` crate; filter lists are runtime data.
+CI runs the tests on Windows and Linux for every change, and builds Linux packages and release drafts. To publish a release, see [`docs/UPDATES.md`](docs/UPDATES.md).
 
-## Principles
+## License
 
-1. **Measure everything.** No change lands without a benchmark delta.
-2. **Trim safe.** Never remove accessibility, WebRTC, DRM, StartupCache,
-   security updates.
-3. **Rust where Rust wins** — integrated the way upstream ships Rust
-   (UniFFI/XPCOM, kvstore pattern).
-4. **Stay mergeable.** Minimal patches on LibreWolf; rebase within 7 days.
-5. **Licensing hygiene.** MPL tree, no GPL contamination, attribution kept.
+WolfLite is licensed under the **Mozilla Public License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). No GPL code from uBlock Origin is included: the blocking engine is the MPL-licensed `adblock` crate, and filter lists are loaded as data.
+
+WolfLite uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0. WolfLite is not affiliated with Mozilla, the LibreWolf project, Google or YouTube. The screenshots show public pages from Wikipedia, rust-lang.org and NASA's YouTube channel.
