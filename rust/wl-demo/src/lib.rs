@@ -1393,6 +1393,11 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let mut swap: Option<ShellCommand> = None;
             {
                 let mut tabs = comps.tabs.lock().unwrap();
+                // An unknown id (a tab that just closed, say) would leave no tab active and the window blank.
+                if !tabs.iter().any(|t| t.id == id) {
+                    drop(tabs);
+                    return json_err(&mut stream, "no such tab");
+                }
                 let prev = tabs.iter().find(|t| t.active).map(|t| t.id);
                 let mut sp = comps.split_with.lock().unwrap();
                 if *sp == Some(id) {
@@ -2345,6 +2350,23 @@ mod tests {
         assert!(body_of(&get("/api/tabs/new?url=https%3A%2F%2Fexample.com%2F")).contains("\"ok\":true"));
         let tabs = body_of(&get("/api/tabs")).to_string();
         assert!(!tabs.contains("https //"), "rejected addresses never become tabs");
+    }
+
+    #[test]
+    fn activating_an_unknown_tab_keeps_the_current_one() {
+        let port = start_server();
+        let get = |p: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        assert!(body_of(&get("/api/tabs/new?url=https%3A%2F%2Fexample.com%2F")).contains("\"ok\":true"));
+        let active = || -> Vec<u64> {
+            let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/tabs"))).unwrap();
+            v["tabs"].as_array().unwrap().iter().filter(|t| t["active"] == true).map(|t| t["id"].as_u64().unwrap()).collect()
+        };
+        let before = active();
+        assert_eq!(before.len(), 1, "one active tab to start with");
+        for bad in ["", "999", "abc"] {
+            assert!(body_of(&get(&format!("/api/tabs/activate?id={bad}"))).contains("no such tab"), "{bad}");
+            assert_eq!(active(), before, "an unknown id ({bad:?}) leaves the active tab alone");
+        }
     }
 
     #[test]
