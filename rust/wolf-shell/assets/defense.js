@@ -25,6 +25,9 @@
     }
     return fetch("http://127.0.0.1:" + P + p).then(function (r) { return r.json(); }).catch(function () { return null; });
   }
+  // Shared with WolfLite's other page scripts (youtube.js), which run after this one;
+  // on Linux they must use the same reply channel. It only reaches the page-facing API.
+  try { Object.defineProperty(window, "__wlApi", { value: api }); } catch (e) {}
 
   function start() {
     var patterns = [], selectors = [];

@@ -15,6 +15,9 @@
 
 use std::collections::HashMap;
 
+#[cfg(windows)]
+mod start_menu;
+
 use serde_json::json;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
@@ -179,6 +182,7 @@ fn main() {
     let server = wl_demo::spawn_with_commands(PORT, Some(cmd_tx))
         .expect("component server failed to start");
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
+    sync_start_menu(wl_demo::Settings::load().start_menu);
 
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -192,12 +196,17 @@ fn main() {
         }
     });
 
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title("WolfLite")
         .with_inner_size(LogicalSize::new(1280.0, 840.0))
         .with_decorations(false) // we draw the chrome: tabs + window controls
-        .build(&event_loop)
-        .expect("window");
+        .with_window_icon(app_icon(false));
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        builder.with_taskbar_icon(app_icon(true))
+    };
+    let window = builder.build(&event_loop).expect("window");
 
     let start_url = format!("http://127.0.0.1:{PORT}/start");
     // Page-dim level (0 = off) from saved settings, so new pages dim from first paint.
@@ -239,6 +248,7 @@ fn main() {
         .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM={dim0};{}", js_str(&tab1_token), ipc_flag()))
         .with_initialization_script(include_str!("../assets/defense.js"))
         .with_initialization_script(include_str!("../assets/dim.js"))
+        .with_initialization_script(include_str!("../assets/youtube.js"))
         .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
             if matches!(ev, wry::PageLoadEvent::Finished) {
                 let _ = ureq::get(&format!(
@@ -289,6 +299,31 @@ fn main() {
     });
 }
 
+/// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
+fn sync_start_menu(on: bool) {
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        if let Err(e) = start_menu::sync(on) {
+            eprintln!("WolfLite: Start menu shortcut: {e}");
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = on; // Linux: the .desktop file from the package or install.sh does this
+}
+
+/// The app icon. Windows: the icon group build.rs embedded in the executable, small
+/// (title bar, Alt-Tab) or big (taskbar). Elsewhere: a 64 px copy built into the binary.
+#[cfg(windows)]
+fn app_icon(big: bool) -> Option<tao::window::Icon> {
+    use tao::platform::windows::IconExtWindows;
+    let px = if big { 32 } else { 16 };
+    tao::window::Icon::from_resource(1, Some(tao::dpi::PhysicalSize::new(px, px))).ok()
+}
+#[cfg(not(windows))]
+fn app_icon(_big: bool) -> Option<tao::window::Icon> {
+    tao::window::Icon::from_rgba(include_bytes!("../assets/wolflite-64.rgba").to_vec(), 64, 64).ok()
+}
+
 /// Native-shell view state the web server doesn't own.
 struct ShellState {
     /// Tab id shown in the right split pane, if split view is on.
@@ -324,6 +359,7 @@ fn handle_command(
                 .with_initialization_script(&init)
                 .with_initialization_script(include_str!("../assets/defense.js"))
                 .with_initialization_script(include_str!("../assets/dim.js"))
+                .with_initialization_script(include_str!("../assets/youtube.js"))
                 .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
                     if matches!(ev, wry::PageLoadEvent::Finished) {
                         let _ = ureq::get(&format!(
@@ -334,8 +370,20 @@ fn handle_command(
                         .call();
                     }
                 })
-                , window, &state.container)
-                .expect("tab webview");
+                , window, &state.container);
+            let webview = match webview {
+                Ok(w) => w,
+                Err(e) => {
+                    // The engine refused this tab: drop it and keep the browser running.
+                    eprintln!("WolfLite: could not open tab {tab_id}: {e}");
+                    std::thread::spawn(move || {
+                        let _ = ureq::get(&format!("http://127.0.0.1:{PORT}/api/tabs/close?id={tab_id}"))
+                            .timeout(std::time::Duration::from_secs(3))
+                            .call();
+                    });
+                    return;
+                }
+            };
             // hide every other tab, show the new one — then, if split view is
             // active, the server's follow-up SplitLayout re-asserts the panes
             for e in tabs.values() {
@@ -401,6 +449,15 @@ fn handle_command(
                 let _ = entry.webview.evaluate_script(js);
             }
         }
+
+        wl_demo::ShellCommand::YouTube { json } => {
+            // serde_json output is a valid JavaScript object literal.
+            for e in tabs.values() {
+                let _ = e.webview.evaluate_script(&format!("window.__wlYT&&window.__wlYT({json})"));
+            }
+        }
+
+        wl_demo::ShellCommand::StartMenu { on } => sync_start_menu(on),
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {
