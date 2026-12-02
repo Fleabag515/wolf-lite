@@ -72,12 +72,15 @@ pub struct Settings {
     /// SponsorBlock categories that auto-skip (wire names).
     #[serde(default = "default_sb_categories")]
     pub sb_skip_categories: Vec<String>,
-    /// Dim bright pages (background-only; media untouched).
+    /// Dim bright pages (light backgrounds only, unless `dim_media`).
     #[serde(default)]
     pub dim_on: bool,
     /// Dim strength in percent (applied to the whitest backgrounds).
     #[serde(default = "default_dim_strength")]
     pub dim_strength: u8,
+    /// Also dim images, video and canvas (a brightness filter at the same strength).
+    #[serde(default)]
+    pub dim_media: bool,
     /// Check for updates automatically (one plain GET of a static signed file).
     #[serde(default = "default_true")]
     pub update_check: bool,
@@ -169,6 +172,7 @@ impl Default for Settings {
             sb_skip_categories: default_sb_categories(),
             dim_on: false,
             dim_strength: default_dim_strength(),
+            dim_media: false,
             update_check: true,
             youtube: YouTubeSettings::default(),
             start_menu: true,
@@ -244,8 +248,9 @@ pub enum ShellCommand {
     /// Resize the chrome webview to `height` logical px (tab strip + toolbar
     /// + optional extensions shelf); content panes shift below it.
     ChromeHeight { height: u32 },
-    /// Page dimming level in percent for every tab (0 = off).
-    Dim { level: u8 },
+    /// Page dimming level in percent for every tab (0 = off), and whether images
+    /// and video are dimmed too.
+    Dim { level: u8, media: bool },
     /// Back / forward / reload the given tab (sent natively, never through the page).
     TabAction { tab_id: u64, action: String },
     /// Run JavaScript in one tab's webview (used by the page-to-app bridge).
@@ -1736,6 +1741,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 let cur = comps.settings.lock().unwrap();
                 incoming.dim_on = cur.dim_on;
                 incoming.dim_strength = cur.dim_strength;
+                incoming.dim_media = cur.dim_media;
                 incoming.update_check = cur.update_check;
                 incoming.youtube = cur.youtube.clone();
                 incoming.start_menu = cur.start_menu;
@@ -1826,7 +1832,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             json_ok(&mut stream, serde_json::json!({ "on": on, "supported": cfg!(windows), "error": save_error }));
         }
 
-        // Page dimming: GET state, or ?on=0|1 and/or ?strength=5..40 to change.
+        // Page dimming: GET state, or ?on=0|1, ?strength=5..40 and/or ?media=0|1 to change.
         "/api/dim" | "/api/dim/set" => {
             let mut save_error: Option<String> = None;
             let snapshot = {
@@ -1838,6 +1844,9 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     if let Some(n) = query_get(&params, "strength").and_then(|v| v.parse::<u8>().ok()) {
                         st.dim_strength = n.clamp(5, 40);
                     }
+                    if let Some(v) = query_get(&params, "media") {
+                        st.dim_media = v == "1";
+                    }
                     if let Err(e) = st.save() {
                         save_error = Some(format!("could not save settings: {e}"));
                     }
@@ -1847,11 +1856,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let level = if snapshot.dim_on { snapshot.dim_strength } else { 0 };
             if route == "/api/dim/set" {
                 if let Some(tx) = &comps.shell_tx {
-                    let _ = tx.send(ShellCommand::Dim { level });
+                    let _ = tx.send(ShellCommand::Dim { level, media: snapshot.dim_media });
                 }
             }
             json_ok(&mut stream, serde_json::json!({
-                "on": snapshot.dim_on, "strength": snapshot.dim_strength, "level": level, "error": save_error
+                "on": snapshot.dim_on, "strength": snapshot.dim_strength, "media": snapshot.dim_media,
+                "level": level, "error": save_error
             }));
         }
 
@@ -2389,6 +2399,24 @@ mod tests {
         assert_eq!(v["on"], false);
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/start-menu", ""))).unwrap();
         assert_eq!(v["on"], false);
+    }
+
+    #[test]
+    fn dimming_options_are_app_only_and_saved() {
+        let port = start_server();
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
+        assert!(get("/api/dim/set?media=1", page).starts_with("HTTP/1.1 403"), "a website cannot change dimming");
+        let local = format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n");
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/dim/set?on=1&strength=99&media=1", &local))).unwrap();
+        assert_eq!(v["strength"], 40, "strength is capped");
+        assert_eq!(v["media"], true);
+        assert_eq!(v["level"], 40);
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/dim/set?media=0", &local))).unwrap();
+        assert_eq!(v["media"], false);
+        assert_eq!(v["on"], true, "other options are kept");
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/dim", ""))).unwrap();
+        assert_eq!((v["media"].clone(), v["strength"].clone()), (serde_json::json!(false), serde_json::json!(40)), "saved");
     }
 
     #[test]

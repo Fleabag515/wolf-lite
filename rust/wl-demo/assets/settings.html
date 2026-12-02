@@ -136,7 +136,7 @@
   </div>
 
   <h2 class="overline">Display</h2>
-  <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Images, video and text colors are not changed. You can also toggle it from the toolbar.</p>
+  <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. The same controls are in the toolbar, under the arrow next to the dim button.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -151,6 +151,13 @@
         <div class="list-row-meta"><span id="dim-val" class="num"></span></div>
       </div>
       <input type="range" id="dim-strength" min="5" max="40" step="1" style="width: 180px; accent-color: var(--accent-solid);" aria-label="Dim strength">
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Dim images and videos too</div>
+        <div class="list-row-meta">Photos, video and drawings get darker by the same strength</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="dim-media"><span class="slider"></span></label>
     </div>
   </div>
 
@@ -339,9 +346,11 @@ $('save').onclick = async () => {
 
 (async () => {
   const on = document.getElementById('dim-on'), rng = document.getElementById('dim-strength'), val = document.getElementById('dim-val');
-  const show = d => { on.checked = d.on; rng.value = d.strength; val.textContent = d.strength + '%'; };
+  const media = document.getElementById('dim-media');
+  const show = d => { on.checked = d.on; rng.value = d.strength; val.textContent = d.strength + '%'; media.checked = !!d.media; };
   show(await api('/api/dim'));
   on.onchange = async () => show(await api('/api/dim/set?on=' + (on.checked ? 1 : 0)));
+  media.onchange = async () => show(await api('/api/dim/set?media=' + (media.checked ? 1 : 0)));
   rng.oninput = () => { val.textContent = rng.value + '%'; };
   rng.onchange = async () => show(await api('/api/dim/set?strength=' + rng.value));
 })();

@@ -17,10 +17,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/tour.webp" width="900" alt="Screen recording of WolfLite: the start page, a Wikipedia article, page dimming turning on, then two pages side by side in split view">
+  <img src="docs/media/tour.gif" width="900" alt="Screen recording of WolfLite: YouTube opened from the address bar with no ads, a hover preview, a video playing in the pop-out player and another added to its queue; then a Wikipedia article dimmed with the toolbar button, its strength slider and the images switch; then split view, where the thumbnail size slider in Settings shrinks and grows YouTube's grid in the other pane">
 </p>
 <p align="center">
-  <sub>Recorded from the real app on Windows. <a href="docs/media/tour.mp4"><b>Download the full 60-second tour (MP4, 2 MB)</b></a></sub>
+  <sub>Recorded from the real app on Windows, clicking everything on screen. <a href="docs/media/tour.mp4"><b>Sharper version (MP4, 4 MB, 1:54)</b></a></sub>
 </p>
 
 ---
@@ -30,7 +30,7 @@
 - **Small.** The whole browser is a single file of about 9 MB. It uses the web engine your system already has (Microsoft Edge WebView2 on Windows, WebKitGTK on Linux), so there is nothing else to download.
 - **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer.
 - **Blocking built in.** The browser itself blocks the biggest ad and tracking networks (Google Analytics and Tag Manager, DoubleClick, Facebook, Criteo, Taboola, Outbrain and others), with no extension to find and trust. For now this is a short starter list. The blocking engine already handles the full EasyList and EasyPrivacy lists in tests, and loading them in the app is the next step. YouTube's ads are removed separately ([see below](#youtube-without-ads)).
-- **Easy on the eyes.** Bright pages can be dimmed without breaking their images or colors.
+- **Easy on the eyes.** Bright pages can be dimmed, at the strength you choose, without breaking their images or colors.
 - **A calmer YouTube.** No video ads or sponsored videos, an even grid at the thumbnail size you choose, Shorts and clutter gone, and sponsor segments skipped.
 
 ## Features
@@ -54,7 +54,11 @@ One box searches your history, bookmarks and open tabs. Suggestions are worked o
 
 <img src="docs/media/dim-compare.jpg" width="900" alt="The same Wikipedia article, left half with dimming off and right half with dimming on">
 
-This is not a dark mode that repaints sites. WolfLite only lowers the brightness of light backgrounds, and the whiter the background, the more it dims. Photos, video and text colors stay exactly as the site made them. Use the dim button in the toolbar to turn it on and off, and set the strength in Settings.
+This is not a dark mode that repaints sites. WolfLite only lowers the brightness of light backgrounds, and the whiter the background, the more it dims. Text colors stay exactly as the site made them, and so do photos and video unless you choose otherwise. The whole page changes at once, with no flicker.
+
+- The **dim button** in the toolbar turns it on and off.
+- The **arrow next to it** opens a panel with a **strength** slider, which changes open pages as you drag, and a switch to **dim images and videos too**.
+- The same settings are in Settings → Display.
 
 ### Split view
 
@@ -206,4 +210,4 @@ CI runs the tests on Windows and Linux for every change, and builds Linux packag
 
 WolfLite is licensed under the **Mozilla Public License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). No GPL code from uBlock Origin is included: the blocking engine is the MPL-licensed `adblock` crate, and filter lists are loaded as data.
 
-WolfLite uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0. WolfLite is not affiliated with Mozilla, the LibreWolf project, Google or YouTube. The screenshots show public pages from Wikipedia, rust-lang.org and NASA's YouTube channel.
+WolfLite uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0. WolfLite is not affiliated with Mozilla, the LibreWolf project, Google or YouTube. The screenshots and tour show public pages from Wikipedia, rust-lang.org and YouTube (its signed-out home page and NASA's channel), recorded with a throwaway test profile.
