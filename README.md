@@ -20,7 +20,7 @@
   <img src="docs/media/tour.webp" width="900" alt="Screen recording of WolfLite: the start page, a Wikipedia article, page dimming turning on, then two pages side by side in split view">
 </p>
 <p align="center">
-  <sub>Recorded from the real app on Windows. <a href="docs/media/tour.mp4"><b>Watch the full 60-second tour (MP4)</b></a></sub>
+  <sub>Recorded from the real app on Windows. <a href="docs/media/tour.mp4"><b>Download the full 60-second tour (MP4, 2 MB)</b></a></sub>
 </p>
 
 ---
