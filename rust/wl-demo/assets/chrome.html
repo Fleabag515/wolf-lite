@@ -15,7 +15,9 @@
   .mark { width: 18px; height: 18px; margin: 0 8px 8px 2px; flex: 0 0 auto; border-radius: 5px; }
   #tabs { display: flex; align-items: flex-end; height: var(--tab-h); flex: 0 1 auto; min-width: 0; padding: 0 8px; }
   .tab {
-    position: relative; flex: 0 1 var(--tab-w); min-width: 44px; max-width: var(--tab-w); height: var(--tab-h);
+    /* width: tabs share the strip evenly. Without it the strip sizes itself from the
+       titles' text, so a title getting shorter shrank every tab. */
+    position: relative; flex: 0 1 var(--tab-w); width: var(--tab-w); min-width: 44px; max-width: var(--tab-w); height: var(--tab-h);
     display: flex; align-items: flex-end; color: var(--text-2);
     transition: max-width var(--dur) var(--ease), min-width var(--dur) var(--ease), opacity var(--dur-fast) var(--ease);
   }
@@ -130,6 +132,25 @@
   #updbtn.show { display: inline-flex; }
   #updbtn:hover { background: var(--accent-soft-2); }
   #updbtn:disabled { opacity: .6; cursor: default; }
+
+  /* ------------------------------- address bar suggestions (suggest.js) */
+  /* Drawn over the page: the shell grows this webview and clips it to the toolbar plus
+     this panel's rounded rectangle (radius 12px), so nothing outside it may show. */
+  .sg { position: fixed; z-index: 50; padding: 6px; border-radius: 12px; background: var(--surface);
+        border: 1px solid var(--border-strong); overflow: hidden; }
+  .sg[hidden] { display: none; }
+  .sg-row { height: 36px; padding: 0 10px; display: flex; align-items: center; gap: 10px; border-radius: var(--radius-md);
+            color: var(--text); font-size: var(--fs-base); white-space: nowrap; }
+  .sg-row:hover { background: var(--hover); }
+  .sg-row.sel { background: var(--accent-soft); }
+  .sg-row .icon { width: 16px; height: 16px; flex: 0 0 auto; color: var(--text-3); }
+  .sg-row.sel .icon { color: var(--accent); }
+  .sg-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sg-text b { font-weight: var(--fw-semibold); }
+  .sg-sub { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: var(--fs-sm); }
+  .sg-sub:not(:empty)::before { content: "\2014\00a0"; }
+  .sg-hint { flex: 0 0 auto; display: none; color: var(--accent); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+  .sg-row.sel .sg-hint, .sg-row:hover .sg-hint { display: inline; }
 </style>
 </head>
 <body>
@@ -179,10 +200,12 @@
     <span class="shelf-title">Built in</span>
     <div class="chip" tabindex="0" data-open="/settings" title="Engine-filtered requests and cosmetic hiding"><svg class="icon"><use href="/icons.svg#shield"/></svg>Content blocking<span class="state">On</span></div>
     <div class="chip" tabindex="0" data-open="/settings" title="Crowd-sourced segment skipping, opt-out per category"><svg class="icon"><use href="/icons.svg#skip"/></svg>SponsorBlock<span class="state">On</span></div>
-    <div class="chip" tabindex="0" data-open="/start" title="History, bookmarks, tabs, downloads and !bangs in one field"><svg class="icon"><use href="/icons.svg#search"/></svg>Unified search<span class="state">On</span></div>
+    <div class="chip" tabindex="0" data-open="/start" title="History, bookmarks, tabs and downloads in one field"><svg class="icon"><use href="/icons.svg#search"/></svg>Unified search<span class="state">On</span></div>
     <div class="chip quiet" title="uBO stays bundled until the native engine passes its parity gate"><svg class="icon"><use href="/icons.svg#extensions"/></svg>WebExtensions<span class="state later">Roadmap</span></div>
   </div>
 
+<div class="sg" id="sg" role="listbox" aria-label="Suggestions" hidden></div>
+<script src="/suggest.js"></script>
 <script>
 const PORT = window.WL_PORT, ORIGIN = 'http://127.0.0.1:' + PORT, START = ORIGIN + '/start';
 const api = (p, o) => fetch(ORIGIN + p, o).then(r => r.json());
@@ -355,7 +378,9 @@ $('dimbtn').onclick = async () => {
 /* ------------------------------------------------------------- address */
 let shownUrl = null;
 function setAddress(url) {
-  if (url === shownUrl || document.activeElement === $('url')) return;
+  // Leave the box alone while you type in it. It stays the focused element after you
+  // click into the page, so also check that the toolbar itself still has the focus.
+  if (url === shownUrl || (document.activeElement === $('url') && document.hasFocus())) return;
   shownUrl = url;
   const view = $('urlview'), omni = $('omni');
   if (isInternal(url)) {
@@ -401,17 +426,65 @@ function setSecurity(url) {
 function go(input) {
   const a = activeTab(), s = input.trim();
   if (!a || !s) return;
-  const url = looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : START + '?q=' + encodeURIComponent(s);
+  const url = looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
   api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url));
   shownUrl = null;
   $('url').blur();
 }
+function navigateActive(url) {
+  const a = activeTab();
+  if (!a) return;
+  api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url));
+  shownUrl = null;
+  $('url').blur();
+}
+// Suggestions under the address bar. The panel is laid over the page: each time it
+// opens, changes size or closes, the shell is told where it is (in order).
+let overlayQueue = Promise.resolve();
+const sug = WLSuggest($('url'), $('sg'), {
+  api,
+  go,
+  open: navigateActive,
+  search: (text) => navigateActive('https://duckduckgo.com/?q=' + encodeURIComponent(text)),
+  switchTab: (id) => { api('/api/tabs/activate?id=' + id); shownUrl = null; $('url').blur(); },
+  changed: (r) => {
+    const q = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : 'h=0';
+    overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).catch(() => {});
+  },
+});
+function placeSuggestions() {
+  const r = $('omni').getBoundingClientRect(), p = $('sg').style;
+  p.left = Math.round(r.left) + 'px';
+  p.width = Math.round(r.width) + 'px';
+  p.top = Math.round(r.bottom + 6) + 'px';
+}
+window.addEventListener('resize', placeSuggestions);
 $('url').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') go($('url').value);
+  if (sug.key(e)) return;
   if (e.key === 'Escape') { shownUrl = null; $('url').blur(); poll(); }
 });
-$('url').addEventListener('focus', () => $('url').select());
+$('url').addEventListener('focus', () => { placeSuggestions(); $('url').select(); });
 $('url').addEventListener('blur', () => { shownUrl = null; });
+// Copying a YouTube video's whole address copies just the video (and its start time):
+// not the playlist or Watch Later list it's playing from, or YouTube's share tracking.
+function videoOnly(url) {
+  try {
+    const x = new URL(url), v = x.searchParams.get('v');
+    if (!/(^|\.)youtube\.com$/.test(x.hostname) || x.pathname !== '/watch' || !v) return url;
+    const out = new URL(x.origin + '/watch');
+    out.searchParams.set('v', v);
+    if (x.searchParams.get('t')) out.searchParams.set('t', x.searchParams.get('t'));
+    return out.href;
+  } catch { return url; }
+}
+$('url').addEventListener('copy', (e) => {
+  const el = $('url');
+  if (el.value !== shownUrl || el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return;
+  const clean = videoOnly(el.value);
+  if (clean === el.value) return;
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', clean);
+});
 $('omni').addEventListener('mousedown', (e) => { if (e.target === $('omni')) { e.preventDefault(); $('url').focus(); } });
 
 /* ------------------------------------------------------------- toolbar */
@@ -490,18 +563,33 @@ $('shelf').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.
 $('wmin').onclick = () => api('/api/window/minimize');
 $('wmax').onclick = () => api('/api/window/maximize');
 $('wclose').onclick = () => api('/api/window/close');
+// Pressing empty strip space drags the window, and pressing it twice maximizes or
+// restores it. The page never sees a dblclick here: the first press starts a native
+// window drag, which takes the button release. So two presses close together in
+// time and place count as a double-click.
 const dragTargets = new Set(['strip', 'dragzone', 'bar', 'tabs']);
+let lastPress = null;
 document.addEventListener('mousedown', (e) => {
-  if (e.button === 0 && dragTargets.has(e.target.id)) api('/api/window/drag');
+  if (e.button !== 0 || !dragTargets.has(e.target.id)) return;
+  const now = performance.now(), p = lastPress;
+  const twice = p && now - p.t < 500 && Math.abs(e.screenX - p.x) <= 6 && Math.abs(e.screenY - p.y) <= 6;
+  lastPress = twice ? null : { t: now, x: e.screenX, y: e.screenY };
+  api(twice ? '/api/window/maximize' : '/api/window/drag');
 });
-$('dragzone').addEventListener('dblclick', () => api('/api/window/maximize'));
 
-/* keyboard */
+/* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+W and Ctrl+L before
+   the page does and calls __wlShortcut with the letter. */
+function shortcut(k) {
+  if (k === 't') newTab();
+  else if (k === 'l') $('url').focus();
+  else if (k === 'w') { const a = activeTab(); if (a) closeTab(a.id); }
+  else return false;
+  return true;
+}
+window.__wlShortcut = shortcut;
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (e.ctrlKey && k === 't') { e.preventDefault(); newTab(); }
-  if (e.ctrlKey && k === 'l') { e.preventDefault(); $('url').focus(); }
-  if (e.ctrlKey && k === 'w') { e.preventDefault(); const a = activeTab(); if (a) closeTab(a.id); }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && shortcut(k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape') setShelf(null);
 });

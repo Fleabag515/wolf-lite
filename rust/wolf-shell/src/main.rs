@@ -13,10 +13,20 @@
 //! The embedded engine is the OS WebView2 (demo vehicle); the WolfLite
 //! product engine is Firefox/Gecko built in CI.
 
+// Release builds are a windowed app on Windows, so no console window opens
+// behind the browser. Debug builds keep the console for log output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::collections::HashMap;
 
 #[cfg(windows)]
+mod resize_edges;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
 mod start_menu;
+#[cfg(windows)]
+mod tab_events;
 
 use serde_json::json;
 use tao::dpi::LogicalSize;
@@ -135,18 +145,6 @@ fn js_str(s: &str) -> String {
     json!(s).to_string()
 }
 
-fn percent_encode_url(url: &str) -> String {
-    let mut out = String::with_capacity(url.len());
-    for b in url.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/'
-            | b'?' | b'=' | b'&' | b':' | b'%' | b'#' | b'@' | b'+' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 /// Percent-encodes everything but unreserved characters, for one query value.
 fn encode_component(s: &str) -> String {
     s.bytes()
@@ -155,6 +153,62 @@ fn encode_component(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// The page-dim setting now: the level, plus 256 when images and videos dim too.
+static DIM_NOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn dim_key(level: u8, media: bool) -> u32 {
+    level as u32 | (media as u32) << 8
+}
+
+/// A tab's page-load handler. A tab's page scripts carry the dim setting from when
+/// the tab was created, so a page that starts loading in an older tab after dimming
+/// was turned on, off or changed is sent the current setting. That script may run
+/// just before the page scripts, which then keep the values it set (WL_DIM ?? ...),
+/// or just after, when __wlDim applies them.
+fn on_page_load(
+    tab_id: u64,
+    created_with: u32,
+    proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+) -> impl Fn(wry::PageLoadEvent, String) + 'static {
+    move |ev: wry::PageLoadEvent, url: String| {
+        let now = DIM_NOW.load(std::sync::atomic::Ordering::Relaxed);
+        if matches!(ev, wry::PageLoadEvent::Started) && now != created_with {
+            let (level, media) = (now & 0xFF, now >> 8 != 0);
+            let js = format!("window.WL_DIM={level};window.WL_DIM_MEDIA={media};window.__wlDim&&window.__wlDim({level},{media})");
+            let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
+        }
+        report_load(tab_id, ev, &url);
+    }
+}
+
+/// Tells the server a tab started or finished loading `url`. This runs on the UI
+/// thread before the title event for the new page is handled, so the server
+/// already knows the new address when that page's title arrives.
+fn report_load(tab_id: u64, ev: wry::PageLoadEvent, url: &str) {
+    let path = report_load_path(tab_id, matches!(ev, wry::PageLoadEvent::Finished), url);
+    let _ = ureq::get(&format!("http://127.0.0.1:{PORT}{path}"))
+        .timeout(std::time::Duration::from_secs(3))
+        .call();
+}
+
+/// The whole address is encoded, so its own '&', '#' and '+' arrive as part of it.
+/// They used to be sent as they were, which cut addresses short at the first '&'
+/// (YouTube's &t= and &list=) and dropped any #section.
+fn report_load_path(tab_id: u64, finished: bool, url: &str) -> String {
+    let phase = if finished { "" } else { "&phase=start" };
+    format!("/api/report-load?tab_id={tab_id}&url={}{phase}", encode_component(url))
+}
+
+/// Reports a tab's new address when the page changed it itself (YouTube going to the
+/// next video): as a visit, or with `visit` false (a jump within the page) only as
+/// the tab's address.
+#[cfg(windows)]
+fn address_reporter(tab_id: u64) -> impl Fn(&str, bool) + 'static {
+    move |url: &str, visit: bool| {
+        let ev = if visit { wry::PageLoadEvent::Finished } else { wry::PageLoadEvent::Started };
+        report_load(tab_id, ev, url);
+    }
 }
 
 /// Reports a tab's page title to the server from the shell itself. The page script
@@ -171,6 +225,16 @@ fn title_reporter(tab_id: u64, token: String) -> impl Fn(String) + 'static {
             let _ = ureq::get(&url).timeout(std::time::Duration::from_secs(3)).call();
         });
     }
+}
+
+/// Opens `url` in a new tab, as the toolbar does (used for links that open a new window).
+#[cfg(windows)]
+fn open_in_new_tab(url: String) {
+    std::thread::spawn(move || {
+        let _ = ureq::get(&format!("http://127.0.0.1:{PORT}/api/tabs/new?url={}", encode_component(&url)))
+            .timeout(std::time::Duration::from_secs(3))
+            .call();
+    });
 }
 
 fn main() {
@@ -246,6 +310,7 @@ fn main() {
         .unwrap_or_default();
     let dim0 = dim_state["level"].as_u64().unwrap_or(0) as u8;
     let dim_media0 = dim_state["media"].as_bool().unwrap_or(false);
+    DIM_NOW.store(dim_key(dim0, dim_media0), std::sync::atomic::Ordering::Relaxed);
 
     let container = make_container(&window);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
@@ -273,23 +338,16 @@ fn main() {
     let content = attach(
         with_bridge(WebViewBuilder::with_web_context(&mut web_context), 1, event_loop.create_proxy())
         .with_url(&start_url)
-        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM={dim0};window.WL_DIM_MEDIA={dim_media0};{}", js_str(&tab1_token), ipc_flag()))
+        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{dim0};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{dim_media0};{}", js_str(&tab1_token), ipc_flag()))
         .with_initialization_script(include_str!("../assets/defense.js"))
         .with_initialization_script(include_str!("../assets/dim.js"))
         .with_initialization_script(include_str!("../assets/youtube.js"))
         .with_document_title_changed_handler(title_reporter(1, tab1_token.clone()))
-        .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
-            if matches!(ev, wry::PageLoadEvent::Finished) {
-                let _ = ureq::get(&format!(
-                    "http://127.0.0.1:{PORT}/api/report-load?tab_id=1&url={}",
-                    percent_encode_url(&url)
-                ))
-                .timeout(std::time::Duration::from_secs(3))
-                .call();
-            }
-        })
+        .with_on_page_load_handler(on_page_load(1, dim_key(dim0, dim_media0), event_loop.create_proxy()))
         , &window, &container)
         .expect("content webview");
+    #[cfg(windows)]
+    tab_events::install(&content, 1, event_loop.create_proxy(), open_in_new_tab, address_reporter(1));
 
     let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
     tabs.insert(1, TabEntry { id: 1, webview: content });
@@ -303,9 +361,18 @@ fn main() {
         container,
         proxy: event_loop.create_proxy(),
         web_context,
+        fullscreen: None,
+        fullscreen_from_maximized: false,
+        overlay: None,
+        overlay_h: 0,
     };
 
-    let initial = window.inner_size();
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        resize_edges::install(window.hwnd());
+    }
+    let initial = layout_size(&window);
     apply_layout(&chrome, &tabs, &state, initial, window.scale_factor());
 
     event_loop.run(move |event, _, control_flow| {
@@ -372,6 +439,15 @@ struct ShellState {
     proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
     /// Shared engine profile for every webview.
     web_context: wry::WebContext,
+    /// The tab whose page is fullscreen, if any: it covers the screen, with no toolbar.
+    fullscreen: Option<u64>,
+    /// Whether the window was maximized when the page went fullscreen.
+    fullscreen_from_maximized: bool,
+    /// The address bar's suggestions panel (x, y, w, h in logical px), while open.
+    overlay: Option<[u32; 4]>,
+    /// How tall the toolbar's webview has grown for the panel since it opened (logical
+    /// px). It only grows while the panel is open, so typing doesn't resize it each time.
+    overlay_h: u32,
 }
 
 fn handle_command(
@@ -384,7 +460,8 @@ fn handle_command(
 ) {
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url, token } => {
-            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_TOKEN={};window.WL_DIM={};window.WL_DIM_MEDIA={};{}", js_str(&token), state.dim, state.dim_media, ipc_flag());
+            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}", js_str(&token), state.dim, state.dim_media, ipc_flag());
+            let created_with = dim_key(state.dim, state.dim_media);
             let webview = attach(
                 with_bridge(WebViewBuilder::with_web_context(&mut state.web_context), tab_id, state.proxy.clone())
                 .with_url(&url)
@@ -393,16 +470,7 @@ fn handle_command(
                 .with_initialization_script(include_str!("../assets/dim.js"))
                 .with_initialization_script(include_str!("../assets/youtube.js"))
                 .with_document_title_changed_handler(title_reporter(tab_id, token.clone()))
-                .with_on_page_load_handler(move |ev: wry::PageLoadEvent, url: String| {
-                    if matches!(ev, wry::PageLoadEvent::Finished) {
-                        let _ = ureq::get(&format!(
-                            "http://127.0.0.1:{PORT}/api/report-load?tab_id={tab_id}&url={}",
-                            percent_encode_url(&url)
-                        ))
-                        .timeout(std::time::Duration::from_secs(3))
-                        .call();
-                    }
-                })
+                .with_on_page_load_handler(on_page_load(tab_id, created_with, state.proxy.clone()))
                 , window, &state.container);
             let webview = match webview {
                 Ok(w) => w,
@@ -417,26 +485,100 @@ fn handle_command(
                     return;
                 }
             };
+            #[cfg(windows)]
+            tab_events::install(&webview, tab_id, state.proxy.clone(), open_in_new_tab, address_reporter(tab_id));
+            leave_fullscreen(window, chrome, tabs, state);
             // hide every other tab, show the new one — then, if split view is
             // active, the server's follow-up SplitLayout re-asserts the panes
             for e in tabs.values() {
                 let _ = e.webview.set_visible(false);
             }
             let _ = webview.set_visible(true);
+            // Typing goes to the new tab: the start page's search box, or the page a link opened.
+            let _ = webview.focus();
             tabs.insert(tab_id, TabEntry { id: tab_id, webview });
             state.active = tab_id;
-            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
         }
 
         wl_demo::ShellCommand::ActivateTab { tab_id } => {
+            if state.fullscreen != Some(tab_id) {
+                leave_fullscreen(window, chrome, tabs, state);
+            }
             state.active = tab_id;
             for e in tabs.values() {
                 let visible = e.id == tab_id || state.split_right == Some(e.id);
                 let _ = e.webview.set_visible(visible);
             }
+            // Keys go to the tab you switched to. After Ctrl+W in a page, focus would
+            // otherwise stay on the closed page and the next Ctrl+W would do nothing.
+            if let Some(e) = tabs.get(&tab_id) {
+                let _ = e.webview.focus();
+            }
+        }
+
+        wl_demo::ShellCommand::Fullscreen { tab_id, on } => {
+            if on && tabs.contains_key(&tab_id) && state.fullscreen != Some(tab_id) {
+                leave_fullscreen(window, chrome, tabs, state);
+                state.fullscreen = Some(tab_id);
+                let _ = chrome.set_visible(false);
+                // In split view the other pane is hidden until the page leaves fullscreen.
+                for e in tabs.values() {
+                    let _ = e.webview.set_visible(e.id == tab_id);
+                }
+                // tao keeps a maximized window's inside area to the screen minus the
+                // taskbar, even in fullscreen, which left the taskbar's strip unpainted.
+                // So leave maximized first, staying on this monitor, and maximize again
+                // when the page leaves fullscreen.
+                let monitor = window.current_monitor();
+                state.fullscreen_from_maximized = window.is_maximized();
+                if state.fullscreen_from_maximized {
+                    window.set_maximized(false);
+                }
+                // The drop shadow needs a 1 px border on the top and left, which would
+                // show as a dark line along those edges of the screen.
+                #[cfg(windows)]
+                {
+                    use tao::platform::windows::WindowExtWindows;
+                    window.set_undecorated_shadow(false);
+                }
+                window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(monitor)));
+                apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            } else if !on && state.fullscreen == Some(tab_id) {
+                leave_fullscreen(window, chrome, tabs, state);
+                for e in tabs.values() {
+                    let _ = e.webview.set_visible(e.id == state.active || state.split_right == Some(e.id));
+                }
+                apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            }
+        }
+
+        wl_demo::ShellCommand::ChromeOverlay { rect } => {
+            state.overlay = rect;
+            state.overlay_h = match rect {
+                Some([_, y, _, h]) => state.overlay_h.max(y + h + 2),
+                None => 0,
+            };
+            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            #[cfg(windows)]
+            if rect.is_none() {
+                // Closed: back to the toolbar's own height, no clip.
+                overlay::clip(chrome, None);
+            }
+        }
+
+        wl_demo::ShellCommand::Shortcut { key } => {
+            // Ctrl+L puts the cursor in the address bar, which is in the toolbar's webview.
+            if key == "l" {
+                let _ = chrome.focus();
+            }
+            let _ = chrome.evaluate_script(&format!("window.__wlShortcut&&window.__wlShortcut({})", js_str(&key)));
         }
 
         wl_demo::ShellCommand::CloseTab { tab_id } => {
+            if state.fullscreen == Some(tab_id) {
+                leave_fullscreen(window, chrome, tabs, state);
+            }
             if let Some(entry) = tabs.remove(&tab_id) {
                 let _ = entry.webview.set_visible(false);
                 // dropping the WebView destroys the child view
@@ -444,7 +586,7 @@ fn handle_command(
             }
             // If the split pane itself closed, the server follows up with a
             // SplitLayout{right: None}; geometry otherwise unchanged.
-            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
         }
 
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
@@ -455,18 +597,20 @@ fn handle_command(
         }
 
         wl_demo::ShellCommand::SplitLayout { left, right } => {
+            leave_fullscreen(window, chrome, tabs, state);
             state.split_right = right;
             state.active = left;
             for e in tabs.values() {
                 let visible = Some(e.id) == right || e.id == left;
                 let _ = e.webview.set_visible(visible);
             }
-            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
         }
 
         wl_demo::ShellCommand::Dim { level, media } => {
             state.dim = level;
             state.dim_media = media;
+            DIM_NOW.store(dim_key(level, media), std::sync::atomic::Ordering::Relaxed);
             for e in tabs.values() {
                 let _ = e.webview.evaluate_script(&format!("window.__wlDim&&window.__wlDim({level},{media})"));
             }
@@ -521,9 +665,27 @@ fn handle_command(
 
         wl_demo::ShellCommand::ChromeHeight { height } => {
             state.chrome_h = height;
-            apply_layout(chrome, tabs, state, window.inner_size(), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
         }
     }
+}
+
+/// The size to lay the views out in: the same size the window's Resized events carry.
+/// On Windows tao gives this window (no title bar) a 1 px border on the top and left
+/// for its drop shadow, and its inside area runs 1 px past the right and bottom edges.
+/// tao's inner_size() takes 1 px off every side, so tabs laid out with it, like a
+/// newly opened tab, were 2 px short until the next resize.
+fn layout_size(window: &tao::window::Window) -> tao::dpi::PhysicalSize<u32> {
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let mut r = windows::Win32::Foundation::RECT::default();
+        let hwnd = windows::Win32::Foundation::HWND(window.hwnd() as _);
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut r) }.is_ok() {
+            return tao::dpi::PhysicalSize::new((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32);
+        }
+    }
+    window.inner_size()
 }
 
 /// Position and size a webview (x/y/w/h in physical pixels).
@@ -557,7 +719,37 @@ fn apply_layout(
     size: tao::dpi::PhysicalSize<u32>,
     scale: f64,
 ) {
-    let chrome_px = (state.chrome_h as f64 * scale).round() as u32;
+    // A fullscreen page covers the whole window, which then covers the screen.
+    if let Some(e) = state.fullscreen.and_then(|f| tabs.get(&f)) {
+        place(&state.container, &e.webview, 0, 0, size.width, size.height, scale);
+        #[cfg(windows)]
+        resize_edges::update(true);
+        return;
+    }
+    let px = |v: u32| (v as f64 * scale).round() as i32;
+    let chrome_px = px(state.chrome_h) as u32;
+    // The address bar's suggestions panel. Windows: the toolbar's webview grows over the
+    // page, clipped to the toolbar and the panel (see overlay.rs). Elsewhere it pushes
+    // the page down while it is open.
+    let panel = state.overlay.map(|[x, y, w, h]| [px(x), px(y), px(w), px(h)]);
+    #[cfg(windows)]
+    {
+        let view_h = (px(state.overlay_h) as u32).max(chrome_px).min(size.height);
+        place(&state.container, chrome, 0, 0, size.width, view_h, scale);
+        if panel.is_some() || state.overlay_h > 0 {
+            let shape = panel.map(|[x, y, w, h]| {
+                let r = windows::Win32::Foundation::RECT { left: x, top: y, right: x + w, bottom: y + h };
+                (size.width as i32, chrome_px as i32, r, px(12))
+            });
+            overlay::clip(chrome, shape);
+        }
+    }
+    #[cfg(not(windows))]
+    let chrome_px = match panel {
+        Some([_, y, _, h]) => chrome_px.max((y + h) as u32),
+        None => chrome_px,
+    };
+    #[cfg(not(windows))]
     place(&state.container, chrome, 0, 0, size.width, chrome_px, scale);
     let height = size.height.saturating_sub(chrome_px);
     let (left_w, right_w) = match state.split_right {
@@ -572,5 +764,37 @@ fn apply_layout(
             (0, left_w)
         };
         place(&state.container, &e.webview, x, chrome_px as i32, w, height, scale);
+    }
+    #[cfg(windows)]
+    resize_edges::update(false);
+}
+
+/// Takes the window out of fullscreen if a page had it there, and tells that page to
+/// leave fullscreen too (its tab is being switched away from or closed).
+fn leave_fullscreen(window: &tao::window::Window, chrome: &wry::WebView, tabs: &HashMap<u64, TabEntry>, state: &mut ShellState) {
+    let Some(f) = state.fullscreen.take() else { return };
+    if let Some(e) = tabs.get(&f) {
+        let _ = e.webview.evaluate_script("document.fullscreenElement&&document.exitFullscreen()");
+    }
+    window.set_fullscreen(None);
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        window.set_undecorated_shadow(true);
+    }
+    if std::mem::take(&mut state.fullscreen_from_maximized) {
+        window.set_maximized(true);
+    }
+    let _ = chrome.set_visible(true);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reported_address_keeps_its_own_query_and_section() {
+        let path = super::report_load_path(1, true, "https://www.youtube.com/watch?v=a&list=WL&t=1+2#c");
+        let (_, url) = path.split_once("&url=").unwrap();
+        assert!(!url.contains(['&', '#', '+', '?', '=']), "{url}");
+        assert_eq!(super::report_load_path(1, false, "https://x.org/").rsplit('&').next(), Some("phase=start"));
     }
 }

@@ -11,7 +11,7 @@ const src = fs.readFileSync(path.join(__dirname, "..", "assets", "dim.js"), "utf
 const WHITE = "rgb(255, 255, 255)", DARK = "rgb(20, 20, 20)", CLEAR = "rgba(0, 0, 0, 0)";
 
 function page(opts = {}) {
-  const log = [], els = [], extra = [], frames = [], unguarded = [];
+  const log = [], els = [], extra = [], frames = [], unguarded = [], timers = [], docListeners = [];
   let observer = null;
   function el(tag, bg) {
     const attrs = new Map(), styles = new Map();
@@ -46,7 +46,7 @@ function page(opts = {}) {
       x.remove = () => extra.splice(extra.indexOf(x), 1);
       return x;
     },
-    addEventListener() {},
+    addEventListener: (type, fn, capture) => docListeners.push({ type, fn, capture }),
   };
   head.appendChild = html.appendChild = (x) => extra.push(x);
   const ctx = {
@@ -58,6 +58,7 @@ function page(opts = {}) {
     },
     MutationObserver: function (cb) { observer = { cb }; this.observe = () => {}; this.disconnect = () => { observer = null; }; },
     requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame: () => { frames.length = 0; },
+    setTimeout: (f) => timers.push(f),
     addEventListener() {},
   };
   ctx.window = ctx;
@@ -65,8 +66,13 @@ function page(opts = {}) {
   vm.runInContext(src, ctx);
   return {
     ctx, log, body, blocks, extra, frames, unguarded,
-    add(bg) { const e = el("DIV", bg); observer.cb([{ type: "childList", addedNodes: [e] }]); return e; },
+    add(bg) { const e = el("DIV", bg); observer.cb([{ type: "childList", target: body, addedNodes: [e] }]); return e; },
+    addNode(n) { observer.cb([{ type: "childList", target: html, addedNodes: [n] }]); },
+    // A stylesheet finished loading (the load event reaches the document's capture listener).
+    sheetLoaded() { docListeners.filter((l) => l.type === "load" && l.capture).forEach((l) => l.fn({ target: { tagName: "LINK", rel: "stylesheet" } })); },
+    pending: () => timers.length + frames.length,
     nextFrame() { const f = frames.splice(0); f.forEach((fn) => fn()); },
+    runAll() { while (timers.length || frames.length) { timers.splice(0).forEach((fn) => fn()); frames.splice(0).forEach((fn) => fn()); } },
     dimmedCount: () => blocks.filter((b) => b.hasAttribute("data-wl-dim")).length,
     mediaCss: () => (extra.find((x) => x.id === "wl-dim-media") || {}).textContent,
   };
@@ -101,6 +107,40 @@ test("new content is dimmed before the next frame is drawn", () => {
   assert.strictEqual(p.frames.length, 1, "handled in the next animation frame, before paint");
   p.nextFrame();
   assert.ok(late.hasAttribute("data-wl-dim"));
+});
+
+test("content a late stylesheet turns white is dimmed again (GitHub loads styles piece by piece)", () => {
+  const p = page({ level: 20, blocks: 4 });
+  const late = p.blocks[3];
+  late.bg = CLEAR;                       // unstyled when the page was first checked
+  p.ctx.__wlDim(20);
+  assert.ok(!late.hasAttribute("data-wl-dim"));
+  late.bg = WHITE;                       // its stylesheet arrives and paints it white
+  p.unguarded.length = 0;
+  p.sheetLoaded();
+  p.runAll();
+  assert.strictEqual(late.inlineBg(), "rgba(204,204,204,1)", "checked again once the stylesheet loaded");
+  assert.deepStrictEqual(p.unguarded, [], "with the site's fades paused, so a color still fading in isn't skipped");
+  assert.strictEqual(p.pending(), 0, "the pause itself doesn't start another check");
+
+  const q = page({ level: 20, blocks: 4 });
+  q.blocks[3].bg = CLEAR;
+  q.ctx.__wlDim(20);
+  q.blocks[3].bg = WHITE;
+  q.addNode({ nodeType: 1, tagName: "STYLE", id: "", querySelectorAll: () => [] });
+  q.runAll();
+  assert.ok(q.blocks[3].hasAttribute("data-wl-dim"), "a <style> the page adds counts too");
+});
+
+test("WolfLite's own style tags and dimming off never start a recheck", () => {
+  const p = page({ level: 20, blocks: 3 });
+  p.nextFrame();
+  p.addNode({ nodeType: 1, tagName: "STYLE", id: "wl-dim-style", querySelectorAll: () => [] });
+  p.nextFrame();
+  assert.strictEqual(p.pending(), 0, "our own <style> is not a reason to check the page");
+  const q = page({ level: 0, blocks: 3 });
+  q.sheetLoaded();
+  assert.strictEqual(q.pending(), 0, "nothing to do while dimming is off");
 });
 
 test("images and videos are only dimmed when chosen, by the same strength", () => {

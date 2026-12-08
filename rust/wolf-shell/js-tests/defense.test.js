@@ -9,14 +9,14 @@ const path = require("node:path");
 const src = fs.readFileSync(process.env.DEFENSE_JS || path.join(__dirname, "..", "assets", "defense.js"), "utf8");
 const tick = () => new Promise((r) => setImmediate(() => setImmediate(r)));
 
-function page({ href, answer = () => null, muted = false }) {
+function page({ href, answer = () => null, muted = false, player = null, mini = false, frame = false }) {
   const timers = [], requests = [];
-  const video = { currentTime: 12, muted };
+  const video = { currentTime: 12, duration: 600, muted };
   const u = new URL(href);
   const doc = {
     readyState: "complete", title: "A video", head: { appendChild() {} }, documentElement: {},
-    getElementById: () => null, createElement: () => ({}),
-    querySelector: (q) => (/video/.test(q) ? video : null),
+    getElementById: (id) => (id === "movie_player" ? player : null), createElement: () => ({}),
+    querySelector: (q) => (/miniplayer-is-active/.test(q) ? (mini ? {} : null) : /video/.test(q) ? video : null),
     querySelectorAll: () => ({ forEach() {} }), addEventListener() {},
   };
   const ctx = {
@@ -30,6 +30,7 @@ function page({ href, answer = () => null, muted = false }) {
   };
   ctx.XMLHttpRequest.prototype = { open() {}, send() {} };
   ctx.window = ctx;
+  ctx.top = frame ? {} : ctx;
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   const sbTimer = timers.find((t) => t.ms === 300);
@@ -72,6 +73,34 @@ test("requests carry this tab's id and secret, properly encoded", async () => {
   assert.match(req, /tok=secret%2Btoken%2F1/);
 });
 
+test("the pop-out player is covered too, and reports what is playing for the start page", async () => {
+  const popVideo = { currentTime: 95, duration: 1200, muted: false };
+  const player = { getVideoData: () => ({ video_id: "popoutVid01", title: "Wolves & winter", author: "Nature" }), querySelector: () => popVideo };
+  const p = page({ href: "https://www.youtube.com/", player, mini: true, answer: () => ({ action: "skip", jump_to: 130 }) });
+  await p.sbPoll();
+  const req = p.requests.find((r) => r.includes("/api/sb/decision"));
+  assert.ok(req, "asked for a decision on the home page while the pop-out player plays");
+  assert.match(req, /video=popoutVid01&t=95&/);
+  assert.match(req, /&d=1200&title=Wolves%20%26%20winter&ch=Nature/);
+  assert.strictEqual(popVideo.currentTime, 130.05, "the skip applies to the pop-out player's video");
+});
+
+test("a paused video still gets SponsorBlock answers but doesn't count as watching", async () => {
+  const popVideo = { currentTime: 95, duration: 1200, muted: false, paused: true };
+  const player = { getVideoData: () => ({ video_id: "popoutVid01", title: "Paused", author: "X" }), querySelector: () => popVideo };
+  const p = page({ href: "https://www.youtube.com/watch?v=popoutVid01", player, answer: () => ({ action: "none" }) });
+  await p.sbPoll();
+  const req = p.requests.find((r) => r.includes("/api/sb/decision"));
+  assert.ok(req && !/title=/.test(req), req);
+});
+
+test("a leftover player on a normal page is not mistaken for something playing", async () => {
+  const player = { getVideoData: () => ({ video_id: "oldVideo001", title: "Old", author: "X" }), querySelector: () => ({ currentTime: 3 }) };
+  const p = page({ href: "https://www.youtube.com/", player, mini: false, answer: () => ({ action: "none" }) });
+  await p.sbPoll();
+  assert.ok(p.requests.every((r) => !r.includes("/api/sb/decision")), p.requests.join("\n"));
+});
+
 test("it never polls a navigation queue any more", async () => {
   const p = page({ href: YT, answer: () => ({ action: "none" }) });
   await p.sbPoll();
@@ -86,6 +115,13 @@ test("title reports include the secret and other sites never ask SponsorBlock", 
   await tick();
   assert.ok(p.requests.some((r) => r.includes("/api/report-title") && r.includes("tok=secret%2Btoken%2F1") && r.includes("tab_id=3")), p.requests.join("\n"));
   assert.ok(p.requests.every((r) => !r.includes("/api/sb/decision")), "only YouTube pages query SponsorBlock");
+});
+
+test("a frame inside the page never reports its title as the tab's", async () => {
+  const p = page({ href: "https://accounts.youtube.com/RotateCookiesPage", frame: true, answer: () => ({}) });
+  for (const t of p.timers) t.f();
+  await tick();
+  assert.ok(p.requests.every((r) => !r.includes("/api/report-title")), p.requests.join("\n"));
 });
 
 test("blocking handles URL objects, trailing-dot hosts, and spares first-party and shell calls", async () => {

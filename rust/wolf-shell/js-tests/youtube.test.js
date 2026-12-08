@@ -94,15 +94,16 @@ test("ads: video ad data is removed before the player sees it, ad slots are hidd
   const p = page("https://www.youtube.com/watch?v=x", null, undefined, { Response: PageResponse });
   assert.match(p.css(), /ytd-ad-slot-renderer/, "sponsored cards hidden by default");
   assert.match(p.css(), /ytd-rich-item-renderer:has\(ytd-ad-slot-renderer\)/, "and their slot in the grid, so no gap is left");
-  // the page's own first player response
+  // the page's own first player response: the ad schedule and its ads go; the ad
+  // fields YouTube checks for stay, as uBlock Origin leaves them
   p.ctx.ytInitialPlayerResponse = { adPlacements: [1], playerAds: [1], adSlots: [1], adBreakHeartbeatParams: "x", videoDetails: { id: "x" } };
-  assert.deepStrictEqual(Object.keys(p.ctx.ytInitialPlayerResponse), ["videoDetails"], "only the video is left");
+  assert.deepStrictEqual(Object.keys(p.ctx.ytInitialPlayerResponse), ["adSlots", "adBreakHeartbeatParams", "videoDetails"]);
   // moving to another video: a /player reply read with .json() ...
   const player = JSON.stringify({ adPlacements: [1], playerAds: [1], videoDetails: { id: "y" } });
-  assert.deepStrictEqual(await new PageResponse(player).json(), { videoDetails: { id: "y" } });
+  assert.deepStrictEqual(await new PageResponse(player).json(), { playerAds: [1], videoDetails: { id: "y" } });
   // ... or a streamed /get_watch reply, [{playerResponse}, {watchNextResponse}], parsed by the page
   const combined = JSON.stringify([{ playerResponse: { adPlacements: [1], adSlots: [1], videoDetails: {} } }, { watchNextResponse: { contents: {} } }]);
-  assert.deepStrictEqual(p.ctx.JSON.parse(combined), [{ playerResponse: { videoDetails: {} } }, { watchNextResponse: { contents: {} } }], "ads gone, the related list kept");
+  assert.deepStrictEqual(p.ctx.JSON.parse(combined), [{ playerResponse: { adSlots: [1], videoDetails: {} } }, { watchNextResponse: { contents: {} } }], "the schedule gone, the related list kept");
   assert.deepStrictEqual(p.ctx.JSON.parse('{"a":[1,{"b":2}]}'), { a: [1, { b: 2 }] }, "other JSON is untouched");
   assert.strictEqual(p.ctx.JSON.parse('"x"'), "x");
   // turned off: everything as YouTube sent it
@@ -110,6 +111,53 @@ test("ads: video ad data is removed before the player sees it, ad slots are hidd
   assert.doesNotMatch(p.css(), /ytd-ad-slot-renderer/);
   assert.ok(p.ctx.JSON.parse(combined)[0].playerResponse.adPlacements);
   assert.ok((await new PageResponse(player).json()).adPlacements);
+});
+
+test("ads: YouTube Music, which doesn't check, loses every ad field", () => {
+  const p = page("https://music.youtube.com/watch?v=x");
+  p.ctx.ytInitialPlayerResponse = { adPlacements: [1], playerAds: [1], adSlots: [1], adBreakHeartbeatParams: "x", videoDetails: {} };
+  assert.deepStrictEqual(Object.keys(p.ctx.ytInitialPlayerResponse), ["videoDetails"]);
+  assert.strictEqual(p.ctx.google_ad_status, undefined, "ad_status is only stood in for on www.youtube.com");
+});
+
+test("ad-blocker message: not sent on, and if YouTube shows it anyway it's closed and the video plays on", () => {
+  const p = page("https://www.youtube.com/watch?v=x");
+  assert.strictEqual(p.ctx.google_ad_status, 1, "what YouTube's blocked ad_status.js would have set");
+  assert.match(p.css(), /tp-yt-paper-dialog:has\(ytd-enforcement-message-view-model\)/, "hidden before it can show");
+  // the message can come with the video's data
+  const data = p.ctx.JSON.parse(JSON.stringify({ playerResponse: { auxiliaryUi: { messageRenderers: { enforcementMessageViewModel: { x: 1 }, other: 1 } } } }));
+  assert.deepStrictEqual(data.playerResponse.auxiliaryUi.messageRenderers, { other: 1 });
+
+  // ... or be shown later: YouTube opens the dialog and pauses the video
+  let closed = 0, removed = 0, played = 0;
+  const dialog = { close: () => closed++ };
+  let nag = { closest: (q) => (q === "tp-yt-paper-dialog" ? dialog : null), remove: () => { removed++; nag = null; } };
+  const video = { paused: false, play: () => { played++; video.paused = false; return Promise.resolve(); } };
+  const player = { classList: { contains: () => false }, querySelector: (q) => (q === "video" ? video : null) };
+  p.ctx.document.getElementById = (id) => (id === "movie_player" ? player : null);
+  p.ctx.document.querySelector = (q) => (q === "ytd-enforcement-message-view-model" ? nag : null);
+  p.fire("timeupdate", { target: video }); // playing
+  video.paused = true;                      // paused by YouTube for the message
+  p.tickTimers();
+  assert.deepStrictEqual([closed, removed, played], [1, 1, 1], "closed like its X, and the video resumed");
+  p.tickTimers();
+  assert.deepStrictEqual([closed, played], [1, 1], "only once");
+
+  // a video you paused long before the message stays paused
+  nag = { closest: () => dialog, remove: () => { nag = null; } };
+  video.paused = true;
+  const now = Date.now;
+  p.ctx.Date = { now: () => now() + 60000 };
+  p.tickTimers();
+  assert.deepStrictEqual([closed, played], [2, 1]);
+
+  // with ad removal off, YouTube's message is left alone
+  p.ctx.Date = Date;
+  p.ctx.__wlYT({ block_ads: false });
+  nag = { closest: () => dialog, remove: () => { nag = null; } };
+  p.tickTimers();
+  assert.strictEqual(closed, 2);
+  assert.doesNotMatch(p.css(), /enforcement/);
 });
 
 test("ads: one that plays anyway is jumped to its end and skipped", () => {
@@ -167,6 +215,34 @@ test("YouTube Music: the volume slider value is squared, and reads back as the s
   p.ctx.__wlYT({ music_volume_curve: false });
   v.volume = 0.5;
   assert.strictEqual(v._v, 0.5, "turned off: linear again");
+});
+
+test("the miniplayer button's icon is drawn like the fullscreen button next to it", () => {
+  // YouTube's newer player pads a 24 px icon inside each button; the older one fills the button.
+  for (const [viewBox, size] of [["0 0 24 24", "24"], ["0 0 36 36", "100%"]]) {
+    const svg = () => { const a = {}; return { a, setAttribute: (n, v) => { a[n] = v; }, getAttribute: (n) => a[n] ?? null, append() {} }; };
+    const ref = svg();
+    ref.setAttribute("viewBox", viewBox);
+    ref.setAttribute("width", size);
+    const added = [], docListeners = {};
+    const fsButton = { parentElement: { querySelector: () => null }, querySelector: (q) => (q === "svg" ? ref : null), before: (b) => added.push(b) };
+    const movie = { querySelector: (q) => (q === ".ytp-fullscreen-button" ? fsButton : null) };
+    const attrs = new Set(["data-ytx-controls"]);
+    const document = {
+      documentElement: { toggleAttribute() {}, hasAttribute: (n) => attrs.has(n), setAttribute() {}, removeAttribute() {}, appendChild() {}, append() {} },
+      addEventListener: (t, fn) => (docListeners[t] = docListeners[t] || []).push(fn),
+      querySelector: () => null, querySelectorAll: () => [], getElementById: (id) => (id === "movie_player" ? movie : null),
+      createElement: (tag) => ({ tag, style: {}, append(c) { this.icon = c; }, addEventListener() {} }),
+      createElementNS: (ns, tag) => (tag === "svg" ? svg() : { setAttribute() {} }),
+    };
+    page("https://www.youtube.com/watch?v=abc", null, 0, { document });
+    docListeners["yt-navigate-finish"].forEach((fn) => fn());
+    assert.strictEqual(added.length, 1, "one miniplayer button, before fullscreen");
+    const icon = added[0].icon.a;
+    assert.strictEqual(icon.viewBox, viewBox);
+    assert.strictEqual(icon.width, size);
+    assert.strictEqual(icon.height, size);
+  }
 });
 
 test("the volume curve is only applied on YouTube Music", () => {

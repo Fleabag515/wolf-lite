@@ -6,187 +6,328 @@
 <title>WolfLite start</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
+  /* The start page is always a night sky, in light and dark mode alike. */
+  :root {
+    --sky-text: #eef0ff; --sky-text-2: #c3c8e6; --sky-text-3: #8f96bf;
+    --glass: rgba(255, 255, 255, .065); --glass-hover: rgba(255, 255, 255, .11);
+    --glass-line: rgba(255, 255, 255, .12); --glass-line-strong: rgba(255, 255, 255, .22);
+    color-scheme: dark;
+  }
+  html { background: #070a18; }
   body {
-    min-height: 100vh; margin: 0; display: flex; flex-direction: column; align-items: center;
-    padding: 0 var(--space-4) var(--space-6);
-    background: var(--bg); color: var(--text);
+    min-height: 100vh; margin: 0; color: var(--sky-text); background: transparent;
+    font-family: var(--font-sans);
+  }
+  .sky, .stars, .hills { position: fixed; inset: 0; pointer-events: none; z-index: -1; }
+  .sky {
+    background:
+      radial-gradient(240px 240px at 84% 13%, rgba(220, 226, 255, .22), transparent 70%),
+      radial-gradient(34px 34px at 84% 13%, rgba(244, 246, 255, .95), rgba(244, 246, 255, 0) 70%),
+      linear-gradient(180deg, #070a18 0%, #0e1531 55%, #1b244e 100%);
+  }
+  .stars i { position: absolute; top: 0; left: 0; width: 1px; height: 1px; border-radius: 50%; background: transparent; }
+  .hills {
+    top: auto; height: 200px;
+    background:
+      radial-gradient(900px 210px at 18% 100%, #0a0e20 60%, transparent 61%),
+      radial-gradient(1150px 240px at 86% 106%, #080b19 60%, transparent 61%);
   }
 
-  /* quiet ghost navigation, top right */
-  .topnav { position: fixed; top: var(--space-4); right: var(--space-5); display: flex; gap: var(--space-1); }
-  .topnav a {
-    color: var(--text-2); font-size: var(--fs-sm); line-height: var(--lh-sm);
-    padding: var(--space-1) var(--space-3); border-radius: var(--radius-md); text-decoration: none;
+  a { color: inherit; text-decoration: none; }
+
+  /* top bar: brand left, quiet links right */
+  .top { display: flex; align-items: center; justify-content: space-between; padding: var(--space-4) var(--space-5); }
+  .brand { display: flex; align-items: center; gap: var(--space-2); color: var(--sky-text-2); font: var(--fw-semibold) var(--fs-base)/1 var(--font-display); }
+  .brand img { width: 22px; height: 22px; }
+  .top nav { display: flex; gap: var(--space-1); }
+  .top nav a {
+    color: var(--sky-text-2); font-size: var(--fs-sm); line-height: var(--lh-sm);
+    padding: var(--space-1) var(--space-3); border-radius: var(--radius-md);
     transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
-  .topnav a:hover { color: var(--text); background: var(--hover); text-decoration: none; }
+  .top nav a:hover { color: var(--sky-text); background: var(--glass-hover); }
 
-  /* centered hero: mark, wordmark, one search field */
-  .hero { margin-top: 14vh; width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center; }
-  .mark { display: block; width: 56px; height: 56px; }
-  h1 {
-    margin: var(--space-4) 0 var(--space-1); color: var(--text);
-    font: var(--fw-semibold) var(--fs-lg)/var(--lh-lg) var(--font-display); letter-spacing: -.012em;
-  }
-  h1 span { color: inherit; }
-  .sub { margin: 0 0 var(--space-8); max-width: 560px; color: var(--text-3); font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  /* clock, date, search, shortcuts */
+  .hero { display: flex; flex-direction: column; align-items: center; padding-top: 3vh; }
+  body.quiet .hero { padding-top: 15vh; }
+  .time { font: var(--fw-semibold) 88px/1 var(--font-display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .date { margin-top: var(--space-3); color: var(--sky-text-2); font-size: 17px; line-height: 24px; }
 
+  .searchwrap { position: relative; width: min(640px, calc(100vw - 48px)); margin-top: var(--space-8); }
   .search {
-    width: min(640px, 100%); height: 52px; display: flex; align-items: center; gap: var(--space-3);
-    padding: 0 var(--space-4); background: var(--surface);
-    border: 1px solid var(--border-strong); border-radius: var(--radius-xl); box-shadow: var(--shadow-1);
-    transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+    height: 54px; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-5);
+    background: rgba(255, 255, 255, .10); border: 1px solid var(--glass-line-strong); border-radius: var(--radius-full);
+    backdrop-filter: blur(12px);
+    transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
   }
-  .search:hover { border-color: var(--text-4); }
-  .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft-2); }
-  .search .icon { width: 18px; height: 18px; color: var(--text-3); }
+  .search:hover { background: rgba(255, 255, 255, .13); }
+  .search:focus-within { border-color: rgba(176, 190, 255, .75); box-shadow: 0 0 0 4px rgba(147, 163, 255, .18); }
+  .search .icon { width: 18px; height: 18px; color: var(--sky-text-2); flex: none; }
   #box {
     flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0;
-    background: transparent; color: var(--text); box-shadow: none;
+    background: transparent; color: var(--sky-text); box-shadow: none;
     font: var(--fw-regular) var(--fs-md)/var(--lh-md) var(--font-sans);
   }
   #box:focus, #box:focus-visible { outline: none; border: 0; box-shadow: none; }
-  #box::placeholder { color: var(--text-4); }
+  #box::placeholder { color: var(--sky-text-3); }
 
-  .hint { margin-top: var(--space-3); color: var(--text-3); font-size: var(--fs-xs); line-height: var(--lh-xs); }
-  .hint code { color: var(--text-2); }
+  /* suggestions as you type (suggest.js), floating under the box */
+  #results {
+    position: absolute; left: 0; right: 0; top: calc(100% + var(--space-2)); z-index: 5; padding: var(--space-1); overflow: hidden;
+    background: rgba(20, 26, 54, .92); border: 1px solid var(--glass-line); border-radius: var(--radius-lg);
+    backdrop-filter: blur(16px); box-shadow: 0 18px 48px -12px rgba(0, 0, 0, .7);
+  }
+  #results[hidden] { display: none; }
+  .sg-row { height: 40px; padding: 0 var(--space-3); display: flex; align-items: center; gap: var(--space-3); border-radius: var(--radius-md);
+            color: var(--sky-text); font-size: var(--fs-base); white-space: nowrap; cursor: pointer; }
+  .sg-row:hover { background: var(--glass-hover); }
+  .sg-row.sel { background: rgba(147, 163, 255, .22); }
+  .sg-row .icon { width: 16px; height: 16px; flex: 0 0 auto; color: var(--sky-text-3); }
+  .sg-row.sel .icon { color: var(--sky-text); }
+  .sg-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sg-text b { font-weight: var(--fw-semibold); }
+  .sg-sub { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--sky-text-3); font-size: var(--fs-sm); }
+  .sg-sub:not(:empty)::before { content: "\2014\00a0"; }
+  .sg-hint { flex: 0 0 auto; display: none; color: var(--sky-text-2); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+  .sg-row.sel .sg-hint, .sg-row:hover .sg-hint { display: inline; }
 
-  /* suggestions */
-  #results { width: min(640px, 100%); margin-top: var(--space-5); }
-  #results ul {
-    list-style: none; margin: 0; padding: 0; overflow: hidden;
-    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  .links { margin-top: var(--space-6); display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); }
+  .links a { width: 84px; white-space: nowrap; display: flex; flex-direction: column; align-items: center; gap: var(--space-2); color: var(--sky-text-2); font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  .links b {
+    width: 46px; height: 46px; display: grid; place-items: center; border-radius: var(--radius-full);
+    background: var(--glass); border: 1px solid var(--glass-line); color: var(--sky-text);
+    font: var(--fw-semibold) var(--fs-base)/1 var(--font-sans);
+    transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
   }
-  #results li { padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); text-align: left; }
-  #results li:first-child { border-top: 0; }
-  #results a { color: var(--text); font: var(--fw-medium) var(--fs-base)/var(--lh-base) var(--font-sans); text-decoration: none; }
-  #results a:hover { color: var(--accent); text-decoration: none; }
-  #results .kind {
-    display: inline-block; margin-right: var(--space-2); color: var(--text-3);
-    font-size: var(--fs-xs); line-height: var(--lh-xs); font-weight: var(--fw-medium);
-    text-transform: uppercase; letter-spacing: .06em;
-  }
-  #results .u {
-    margin-top: 2px; color: var(--text-3); font-family: var(--font-mono);
-    font-size: var(--fs-xs); line-height: var(--lh-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
+  .links a:hover b { background: var(--glass-hover); border-color: var(--glass-line-strong); }
+  .links a:hover { color: var(--sky-text); }
 
-  /* recent pages, one quiet line */
-  .recents { width: min(640px, 100%); margin-top: var(--space-4); color: var(--text-3); font-size: var(--fs-sm); line-height: var(--lh-sm); text-align: center; }
-  .recents:empty { display: none; }
-  .recents a { color: var(--text-2); text-decoration: none; }
-  .recents a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+  /* the dashboard: what you were watching, recent pages, bookmarks */
+  .dash { width: min(1120px, calc(100vw - 48px)); margin: var(--space-10) auto var(--space-12); display: grid; gap: var(--space-8); }
+  .dash section[hidden] { display: none; }
+  h2 { margin: 0 0 var(--space-3); color: var(--sky-text); font: var(--fw-semibold) var(--fs-md)/var(--lh-md) var(--font-display); }
 
-  /* shortcut tiles: neutral monogram squares */
-  .tiles {
-    width: min(640px, 100%); margin-top: var(--space-8);
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2);
+  .videos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
+  @media (max-width: 900px) { .videos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .video { display: block; min-width: 0; }
+  .thumb {
+    position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-lg);
+    background: linear-gradient(135deg, #24305e, #121733); border: 1px solid var(--glass-line);
   }
-  @media (max-width: 560px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .tile {
-    min-width: 0; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3);
-    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
-    color: var(--text); font-size: var(--fs-base); line-height: var(--lh-base); white-space: nowrap; overflow: hidden;
-    cursor: pointer; transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform var(--dur) var(--ease); }
+  .video:hover .thumb img { transform: scale(1.03); }
+  .thumb .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255, 255, 255, .25); }
+  .thumb .bar i { display: block; height: 100%; background: #ff3b30; }
+  .thumb em {
+    position: absolute; right: var(--space-2); bottom: var(--space-3); padding: 1px 5px; border-radius: var(--radius-xs);
+    background: rgba(0, 0, 0, .78); color: #fff; font: var(--fw-semibold) var(--fs-xs)/var(--lh-xs) var(--font-sans); font-style: normal;
   }
-  .tile:hover { background: var(--surface-2); border-color: var(--border-strong); }
-  .tile > span {
-    flex: 0 0 auto; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
-    border-radius: var(--radius-md); background: var(--surface-3); color: var(--text-2);
-    font: var(--fw-semibold) var(--fs-sm)/1 var(--font-sans); text-transform: uppercase;
+  .vt {
+    margin-top: var(--space-2); font: var(--fw-semibold) var(--fs-base)/18px var(--font-sans);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }
+  .vc { margin-top: 2px; color: var(--sky-text-3); font-size: var(--fs-sm); line-height: var(--lh-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  footer {
-    margin-top: auto; padding: var(--space-10) var(--space-4) var(--space-2); max-width: 640px;
-    color: var(--text-3); font-size: var(--fs-xs); line-height: var(--lh-xs); text-align: center;
+  .cols { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--space-8); }
+  .cols:has(> section[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  @media (max-width: 900px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+  .list { background: var(--glass); border: 1px solid var(--glass-line); border-radius: var(--radius-lg); backdrop-filter: blur(14px); overflow: hidden; }
+  .row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); min-height: 52px; border-top: 1px solid var(--glass-line); transition: background-color var(--dur-fast) var(--ease); }
+  .row:first-child { border-top: 0; }
+  .row:hover { background: var(--glass-hover); }
+  .row .rt { flex: 1; min-width: 0; }
+  .row .rt div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-base); line-height: var(--lh-base); }
+  .row .rt div + div { color: var(--sky-text-3); font-size: var(--fs-xs); line-height: var(--lh-xs); }
+  .ago { color: var(--sky-text-3); font-size: var(--fs-xs); white-space: nowrap; }
+  .mono {
+    flex: none; width: 26px; height: 26px; border-radius: var(--radius-sm); display: grid; place-items: center;
+    color: #fff; font: var(--fw-semibold) var(--fs-xs)/1 var(--font-sans); text-transform: uppercase;
   }
+  .chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .chip {
+    display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3);
+    background: var(--glass); border: 1px solid var(--glass-line); border-radius: var(--radius-md); backdrop-filter: blur(14px);
+    font-size: var(--fs-base); line-height: var(--lh-base); transition: background-color var(--dur-fast) var(--ease);
+  }
+  .chip span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chip:hover { background: var(--glass-hover); }
 </style>
 </head>
-<body>
-  <nav class="topnav">
-    <a href="/import">Import</a>
-    <a href="/bookmarks">Bookmarks</a>
-    <a href="/history">History</a>
-    <a href="/settings">Settings</a>
-    <a href="/about">About</a>
-  </nav>
-  <div class="hero">
-    <img class="mark" src="/wolf-mark.svg" alt="WolfLite">
-    <h1><span>WolfLite</span></h1>
-    <div class="sub">one box — history · bookmarks · tabs · downloads · engines — nothing leaves the machine until Enter</div>
-    <div class="search">
-      <svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg>
-      <input id="box" aria-label="Search or enter an address" autofocus spellcheck="false" placeholder="Search locally, type a URL, or try !yt / !d / !w">
+<body class="quiet">
+  <div class="sky"></div><div class="stars" id="stars"></div><div class="hills"></div>
+
+  <header class="top">
+    <div class="brand"><img src="/wolf-mark.svg" alt="">WolfLite</div>
+    <nav>
+      <a href="/bookmarks">Bookmarks</a>
+      <a href="/history">History</a>
+      <a href="/import">Import</a>
+      <a href="/settings">Settings</a>
+      <a href="/about">About</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="time" id="time"></div>
+      <div class="date" id="date"></div>
+      <div class="searchwrap">
+        <div class="search">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg>
+          <input id="box" aria-label="Search or enter an address" autofocus spellcheck="false" autocomplete="off" placeholder="Search the web or type an address">
+        </div>
+        <div id="results" role="listbox" aria-label="Suggestions" hidden></div>
+      </div>
+      <div class="links" id="links"></div>
     </div>
-    <div class="hint">suggestions computed locally · <code>!bang</code> routes to your engines · engine-filtered browsing</div>
-  </div>
-  <div id="results"></div>
-  <div class="recents" id="recents"></div>
-  <div class="tiles" id="tiles"></div>
-  <footer>
-    WolfLite shell demo · OS web engine + WolfLite's real Rust components ·
-    Not affiliated with Mozilla or the LibreWolf project ·
-    SponsorBlock data: CC BY-NC-SA 4.0, sponsor.ajay.app
-  </footer>
+
+    <div class="dash">
+      <section id="watching" hidden><h2>Continue watching</h2><div class="videos" id="videos"></div></section>
+      <div class="cols">
+        <section id="recent" hidden><h2>Recently visited</h2><div class="list" id="recents"></div></section>
+        <section id="marks" hidden><h2>Bookmarks</h2><div class="chips" id="chips"></div></section>
+      </div>
+    </div>
+  </main>
+<script src="/suggest.js"></script>
 <script>
 const PORT = window.WL_PORT;
 const api = (p) => fetch('http://127.0.0.1:' + PORT + p).then(r => r.json());
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const safeUrl = (u) => /^(https?:\/\/|about:)/i.test(String(u)) ? String(u) : '#';
-const box = document.getElementById('box');
+const safeUrl = (u) => /^https?:\/\//i.test(String(u)) ? String(u) : '#';
+const $ = (id) => document.getElementById(id);
+const box = $('box');
 
 function navTo(u) { if (safeUrl(u) !== '#') location.href = u; }
 
-async function runSearch(q) {
-  const d = await api('/api/search?q=' + encodeURIComponent(q));
-  const el = document.getElementById('results');
-  const items = d.results.map(r =>
-    `<li><span class="kind">${esc(r.kind)}</span><a href="${esc(safeUrl(r.url))}">${esc(r.title)}</a>
-     <div class="u">${esc(r.url)}</div></li>`).join('');
-  const bang = d.bang ? `<li><span class="kind">bang</span><a href="${esc(safeUrl(d.bang.url))}">${esc(d.bang.engine)}</a>
-     <div class="u">${esc(d.bang.url)}</div></li>` : '';
-  el.innerHTML = `<ul>${items + bang}</ul>`;
-  el.dataset.q = q;
+/* ---------------------------------------------------------------- the sky */
+(() => {
+  // A fixed scatter of stars (same every time), drawn as one element's shadows.
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const star = document.createElement('i');
+  const dots = [];
+  for (let i = 0; i < 140; i++) {
+    const x = (rnd() * 100).toFixed(2), y = (rnd() * 78).toFixed(2), a = (0.25 + rnd() * 0.6).toFixed(2);
+    dots.push(`${x}vw ${y}vh 0 ${rnd() < 0.15 ? '0.6px' : '0'} rgba(255,255,255,${a})`);
+  }
+  star.style.boxShadow = dots.join(',');
+  $('stars').appendChild(star);
+})();
+
+/* ------------------------------------------------------- clock and date */
+const fmtTime = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const fmtDate = new Intl.DateTimeFormat([], { weekday: 'long', month: 'long', day: 'numeric' });
+function greeting(h) { return h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; }
+let shownMinute = '';
+function tick() {
+  const now = new Date();
+  const time = fmtTime.formatToParts(now).filter(p => p.type !== 'dayPeriod').map(p => p.value).join('').trim();
+  if (time === shownMinute) return;
+  shownMinute = time;
+  $('time').textContent = time;
+  $('date').textContent = fmtDate.format(now) + ' · ' + greeting(now.getHours());
+}
+tick();
+setInterval(tick, 1000);
+
+/* ---------------------------------------------------------------- search */
+// The same suggestions as the address bar: the site you are typing completed inline,
+// open tabs, search predictions and pages from your history and bookmarks.
+const searchFor = (text) => navTo('https://duckduckgo.com/?q=' + encodeURIComponent(text));
+const sug = WLSuggest(box, $('results'), {
+  api,
+  open: navTo,
+  search: searchFor,
+  switchTab: (id) => api('/api/tabs/activate?id=' + id),
+  // Enter with nothing chosen: an address opens it, anything else searches the web.
+  go: (text) => {
+    const s = text.trim();
+    if (!s) return;
+    if (/^(https?:\/\/)/i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '))) navTo(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+    else searchFor(s);
+  },
+});
+box.addEventListener('keydown', (e) => sug.key(e));
+
+/* -------------------------------------------------------------- helpers */
+const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+function mono(u, label) {
+  const h = host(u);
+  let n = 0;
+  for (const c of h) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  const letter = (label || h || '?').replace(/[^\p{L}\p{N}]/gu, '').charAt(0) || '?';
+  return `<span class="mono" style="background:hsl(${n % 360} 42% 36%)">${esc(letter)}</span>`;
+}
+function ago(ts) {
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' hr ago';
+  return Math.floor(s / 86400) + ' d ago';
+}
+const clock = (sec) => {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = String(sec % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+};
+
+/* -------------------------------------------------------------- content */
+const LINKS = [
+  ['YouTube', 'https://www.youtube.com/'],
+  ['Wikipedia', 'https://en.wikipedia.org/'],
+  ['Reddit', 'https://www.reddit.com/'],
+  ['GitHub', 'https://github.com/'],
+  ['Hacker News', 'https://news.ycombinator.com/'],
+  ['DuckDuckGo', 'https://duckduckgo.com/'],
+];
+$('links').innerHTML = LINKS.map(([t, u]) =>
+  `<a href="${esc(u)}" title="${esc(t)}"><b>${esc(t.charAt(0))}</b>${esc(t)}</a>`).join('');
+
+async function fill() {
+  const [w, r, b] = await Promise.all([
+    api('/api/watching').catch(() => ({ videos: [] })),
+    api('/api/recents?limit=5').catch(() => ({ recents: [] })),
+    api('/api/bookmarks').catch(() => ({ bookmarks: [] })),
+  ]);
+
+  // Started but not finished: at least 10 seconds in, more than 20 seconds left.
+  const videos = (w.videos || []).filter(v => v.t >= 10 && (!v.dur || v.t < v.dur - 20)).slice(0, 4);
+  $('videos').innerHTML = videos.map(v => {
+    const id = encodeURIComponent(v.id);
+    const pct = v.dur ? Math.min(100, Math.round(v.t / v.dur * 100)) : 0;
+    const meta = [v.channel, v.dur ? clock(v.dur - v.t) + ' left' : ''].filter(Boolean).join(' · ');
+    return `<a class="video" href="https://www.youtube.com/watch?v=${id}&t=${Math.floor(v.t)}s" title="${esc(v.title)}">
+      <div class="thumb"><img src="https://i.ytimg.com/vi/${id}/mqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
+        ${v.dur ? `<em>${clock(v.dur)}</em><div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+      <div class="vt">${esc(v.title)}</div><div class="vc">${esc(meta)}</div></a>`;
+  }).join('');
+  $('watching').hidden = !videos.length;
+
+  const recents = (r.recents || []).filter(x => !/^https?:\/\/(www\.)?youtube\.com\/watch/.test(x.url));
+  $('recents').innerHTML = recents.map(x => {
+    const title = x.title && x.title !== x.url ? x.title : host(x.url);
+    return `<a class="row" href="${esc(safeUrl(x.url))}">${mono(x.url, title)}
+      <span class="rt"><div>${esc(title)}</div><div>${esc(host(x.url))}</div></span>
+      <span class="ago">${x.ts ? ago(x.ts) : ''}</span></a>`;
+  }).join('');
+  $('recent').hidden = !recents.length;
+
+  const marks = (b.bookmarks || []).filter(m => safeUrl(m.url) !== '#').slice(0, 8);
+  $('chips').innerHTML = marks.map(m =>
+    `<a class="chip" href="${esc(m.url)}" title="${esc(m.url)}">${mono(m.url, m.title)}<span>${esc(m.title || host(m.url))}</span></a>`).join('');
+  $('marks').hidden = !marks.length;
+
+  document.body.classList.toggle('quiet', !videos.length && !recents.length && !marks.length);
 }
 
-box.addEventListener('keydown', async (e) => {
-  if (e.key !== 'Enter') return;
-  const s = box.value.trim();
-  if (!s) return;
-  if (/^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(s) && !s.includes(' '))) {
-    navTo(s.startsWith('http') ? s : 'https://' + s);
-  } else {
-    await runSearch(s);
-  }
-});
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && document.activeElement === document.body) {
-    const q = document.getElementById('results').dataset.q;
-    if (q) navTo('https://duckduckgo.com/?q=' + encodeURIComponent(q));
-  }
-});
-
 (async () => {
-  const params = new URLSearchParams(location.search);
-  const q = params.get('q');
-  if (q) { box.value = q; runSearch(q); }
-  const r = await api('/api/recents');
-  document.getElementById('recents').innerHTML = r.recents.length
-    ? 'recent — ' + r.recents.map(x => `<a href="${esc(safeUrl(x.url))}">${esc(x.title.slice(0, 48))}</a>`).join(' · ')
-    : '';
-  const tiles = [
-    ['R', 'rust-lang.org', 'https://www.rust-lang.org/'],
-    ['G', 'github.com', 'https://github.com/'],
-    ['D', 'duckduckgo.com', 'https://duckduckgo.com/'],
-    ['Y', 'youtube.com', 'https://www.youtube.com/'],
-    ['H', 'hacker news', 'https://news.ycombinator.com/'],
-    ['W', 'wikipedia', 'https://en.wikipedia.org/'],
-  ];
-  document.getElementById('tiles').innerHTML =
-    tiles.map(([e, t, u]) => `<div class="tile" data-u="${u}"><span>${e}</span>${t}</div>`).join('');
-  document.querySelectorAll('.tile').forEach(t => t.onclick = () => navTo(t.dataset.u));
+  const q = new URLSearchParams(location.search).get('q');
+  if (q) box.value = q;
+  await fill();
 })();
+// Coming back to this tab: show what changed since.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) fill(); });
 </script>
 </body>
 </html>

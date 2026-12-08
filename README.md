@@ -35,20 +35,26 @@
 
 ## Features
 
-### Start page and local search
+### Start page and search
 
-<img src="docs/media/start.jpg" width="900" alt="WolfLite's start page: one search box and shortcuts to a few sites">
+<img src="docs/media/start.jpg" width="900" alt="WolfLite's start page: a large clock over a night sky, a search box, a row of site shortcuts, four YouTube videos with progress bars under Continue watching, then recent pages and bookmarks">
 
-One box searches your history, bookmarks and open tabs. Suggestions are worked out on your computer, and nothing leaves it until you press Enter. Bangs jump straight to a search engine:
+Every new tab opens on a night sky with the time, one search box and a row of shortcuts. Below that:
 
-| Type | Goes to |
-|---|---|
-| `!d wolves` | DuckDuckGo |
-| `!s wolves` | Startpage |
-| `!w wolves` | Wikipedia |
-| `!yt wolves` | YouTube |
-| `!gh wolves` | GitHub |
-| `!searx wolves` | SearXNG |
+- **Continue watching:** the YouTube videos you were watching, on their pages or in the pop-out player, each with a bar showing how far you got. Click one to pick up where you stopped.
+- **Recently visited:** the pages you opened last, with their titles.
+- **Bookmarks.**
+
+WolfLite keeps the list of videos on your computer only until you close it, and clearing your history clears it too. Websites can't read it.
+
+Type an address to go there, or type anything else and press Enter to search the web with DuckDuckGo. There's nothing special to learn. As you type, in the address bar or on the start page, WolfLite suggests:
+
+- **The site you're typing, completed for you.** Type "git" and it fills in "github.com/" if that's where you go. Keep typing to ignore it, or press Backspace to remove it.
+- **Open tabs** to switch to.
+- **Search predictions** from DuckDuckGo.
+- **Pages from your history and bookmarks.** The ones you visit most, and most recently, come first.
+
+Use the arrow keys to move through the list. Everything except the search predictions is worked out on your computer. For the predictions, what you type is sent to DuckDuckGo, but never a web address. You can turn them off in Settings → Search.
 
 ### Dim bright pages
 
@@ -75,8 +81,9 @@ Two tabs side by side, from the split button in the toolbar. Click it again to g
 - **Video ads never start.** YouTube sends its ad schedule along with each video's data, and WolfLite deletes it before YouTube's player reads it. If an ad plays anyway, it's skipped.
 - **Sponsored videos, search ads, banners and promos are hidden**, with no gaps left in the grid.
 - **Sponsor segments** inside videos (sponsor reads, self-promotion, intros and more) are skipped with SponsorBlock.
+- **No "Ad blockers are not allowed" popup.** WolfLite removes only the ad data YouTube doesn't check for. If YouTube shows the message anyway, WolfLite closes it and your video keeps playing.
 
-YouTube changes how it delivers ads from time to time, so this may need a WolfLite update when it does. Ad removal is WolfLite's own code, not uBlock Origin's.
+YouTube changes how it delivers ads, and how it spots ad blockers, from time to time, so this may need a WolfLite update when it does. Ad removal is WolfLite's own code, not uBlock Origin's.
 
 YouTube's home and channel pages also become an even grid. You pick the **thumbnail size** (120 to 480 px), and WolfLite fits as many videos per row as your window allows, then re-fits when you resize the window. Below 240 px, each card's title and avatar shrink along with it, so small thumbnails still show readable titles. A preview under the slider shows the real size as you drag. Everything is in **Settings → YouTube**, and changes apply to open tabs right away:
 
@@ -107,7 +114,9 @@ History is stored on your computer only. Filter it, or clear all of it with one 
 - **Signed updates.** WolfLite checks for a new version at most once a day. It installs one only if the update's signature matches a key built into the app, and you can install it with one click from the toolbar. You can turn the check off in Settings.
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
 - **Bookmarks**: use the star in the address bar.
-- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload.
+- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. On Windows they work wherever you are. On Linux, the first three work while the toolbar has focus.
+- **Links that open a new window open as tabs** on Windows, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups a site opens without you clicking are blocked.
+- **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. On Windows, the address bar follows you from video to video. On Linux, it still shows the first page you opened in that tab.
 
 ## What leaves your computer
 
@@ -116,6 +125,8 @@ History is stored on your computer only. Filter it, or clear all of it with one 
 | The pages you visit | When you visit them | Requests to the blocked ad and tracking networks never go out |
 | One request for `latest.json` on GitHub, with no identifiers | About 20 seconds after start, then at most once a day | Settings → Updates |
 | The first 4 characters of a hash of the YouTube video ID, so the video itself stays private | When a YouTube video plays | Settings → SponsorBlock |
+| Requests for the thumbnails of videos you were watching, from YouTube's image server | When the start page shows Continue watching | Clear your history, or close WolfLite |
+| What you type in the address bar or the start page's search box, except web addresses, for search predictions from DuckDuckGo | As you type | Settings → Search |
 
 That's all. There's no telemetry, crash reporting or account. Websites can't read your history or bookmarks, and they can't change your settings: only the app itself can. The one exception is that YouTube's own pages can read the YouTube settings, which they need in order to apply them.
 
@@ -165,7 +176,7 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-demo` | The local server behind the browser's own pages and settings (the name is historical) |
 | `rust/wl-adblock` | Ad and tracker blocking on the MPL-licensed [`adblock`](https://crates.io/crates/adblock) engine: network rules and hidden page elements. The app currently loads a starter rule set. |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
-| `rust/wl-search` | Local search over history, bookmarks and tabs, plus bangs |
+| `rust/wl-search` | Local search over history, bookmarks and tabs |
 | `rust/wl-session` | Compressed, crash-safe session storage, and import of Firefox sessions |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
 | `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |
