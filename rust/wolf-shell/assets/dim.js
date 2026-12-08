@@ -134,14 +134,47 @@
     added.clear();
     apply(jobs);
   }
+  // Styles that arrive after the page was scanned repaint elements that were already
+  // checked, with no change to the elements themselves. GitHub, for one, loads a
+  // stylesheet for each part of the page as it is needed, which left white patches.
+  // So the whole page is checked again when a stylesheet loads or a <style> is added
+  // or rewritten. On big pages a check takes a while, so they are spaced out. The
+  // site's own fades are paused for the check: a color still fading in would read as
+  // see-through and be skipped.
+  var recheckQueued = false, lastCheck = 0, lastCheckMs = 0;
+  function recheckSoon() {
+    if (recheckQueued || !obs) return;
+    recheckQueued = true;
+    setTimeout(function () {
+      requestAnimationFrame(function () {
+        recheckQueued = false;
+        if (!obs) return;
+        var t0 = Date.now();
+        atOnce(function () { canvas(); scan(document); });
+        lastCheck = Date.now();
+        lastCheckMs = lastCheck - t0;
+      });
+    }, Math.max(0, lastCheck + Math.max(250, lastCheckMs * 4) - Date.now()));
+  }
+  // WolfLite's own <style> elements (ids starting wl-) don't count.
+  function isPageStyle(n) { return n.nodeType === 1 && n.tagName === "STYLE" && String(n.id || "").indexOf("wl-") !== 0; }
+  document.addEventListener("load", function (e) {
+    var t = e.target;
+    if (t && t.tagName === "LINK" && /stylesheet/i.test(t.rel || "")) recheckSoon();
+  }, true);
   function watch() {
     if (obs || !document.documentElement) return;
     obs = new MutationObserver(function (muts) {
+      var restyled = false;
       muts.forEach(function (m) {
         if (m.type === "attributes") changed.add(m.target);
-        else m.addedNodes.forEach(function (n) { if (n.nodeType === 1) added.add(n); });
+        else {
+          if (isPageStyle(m.target)) restyled = true;
+          m.addedNodes.forEach(function (n) { if (n.nodeType === 1) { added.add(n); if (isPageStyle(n)) restyled = true; } });
+        }
       });
       if ((added.size || changed.size) && !frame) frame = requestAnimationFrame(flush);
+      if (restyled) recheckSoon();
     });
     obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
   }
@@ -176,6 +209,7 @@
     var parent = document.head || document.documentElement, st = null;
     if (parent) {
       st = document.createElement("style");
+      st.id = "wl-still";
       st.textContent = "*, *::before, *::after { transition: none !important; }";
       parent.appendChild(st);
     }
@@ -194,5 +228,5 @@
   };
   mediaRule(); // images can be dimmed from the very first paint
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run); else run();
-  window.addEventListener("load", function () { if (level > 0) { canvas(); scan(document); } });
+  window.addEventListener("load", recheckSoon);
 })();

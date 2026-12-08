@@ -135,6 +135,18 @@
     </div>
   </div>
 
+  <h2 class="overline">Search</h2>
+  <p class="page-note">As you type in the address bar or on the start page, WolfLite suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Search predictions</div>
+        <div class="list-row-meta" id="sg-meta">Sends what you type to DuckDuckGo to predict your search, the way other browsers do. Never sent: web addresses, your history or anything else.</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="sg-on"><span class="slider"></span></label>
+    </div>
+  </div>
+
   <h2 class="overline">Display</h2>
   <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. The same controls are in the toolbar, under the arrow next to the dim button.</p>
   <div class="list">
@@ -428,6 +440,17 @@ $('save').onclick = async () => {
   };
   show(await api('/api/start-menu'));
   on.onchange = async () => show(await api('/api/start-menu/set?on=' + (on.checked ? 1 : 0)));
+})();
+
+(async () => {
+  const on = $('sg-on'), meta = $('sg-meta'), base = meta.textContent;
+  const show = d => {
+    on.checked = d.on;
+    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
+    meta.style.color = d.error ? 'var(--danger)' : '';
+  };
+  show(await api('/api/suggest/setting'));
+  on.onchange = async () => show(await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0)));
 })();
 </script>
 </body>

@@ -81,16 +81,25 @@
     };
 
     // --- SponsorBlock: poll playback time, ask the server for decisions ---
+    // The same report tells the start page what you watched and how far you got.
     var sbVideo = null, sbMuted = false;
     setInterval(function () {
       if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(location.hostname)) return;
       var m = location.search.match(/[?&]v=([\w-]{6,})/) || location.pathname.match(/\/(?:shorts|embed)\/([\w-]{6,})/);
       var vid = (m || [])[1];
+      // The main player (never the hover preview). In the pop-out player the page
+      // address has no ?v=, so the player says what is playing.
+      var p = document.getElementById("movie_player");
+      var vd = p && p.getVideoData ? p.getVideoData() : null;
+      if (!vid && vd && vd.video_id && document.querySelector("ytd-app[miniplayer-is-active]")) vid = vd.video_id;
       if (!vid) return;
-      var v = document.querySelector("video.html5-main-video") || document.querySelector("video");
+      var mine = vd && vd.video_id === vid;
+      var v = (mine && p.querySelector && p.querySelector("video")) || document.querySelector("video.html5-main-video") || document.querySelector("video");
       if (!v) return;
       if (vid !== sbVideo) { sbVideo = vid; }
-      api("/api/sb/decision?video=" + vid + "&t=" + v.currentTime + "&tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "")).then(function (d) {
+      var q = "/api/sb/decision?video=" + vid + "&t=" + v.currentTime + "&tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "");
+      if (mine && vd.title && !v.paused) q += "&d=" + (v.duration || 0) + "&title=" + encodeURIComponent(vd.title) + "&ch=" + encodeURIComponent(vd.author || "");
+      api(q).then(function (d) {
         if (!d) return;
         if (d.action === "skip" && d.jump_to) v.currentTime = d.jump_to + 0.05;
         else if (d.action === "mute") { if (!v.muted) { v.muted = true; sbMuted = true; } }
@@ -106,9 +115,14 @@
       if (armed) return;
       armed = true;
       loadDefense();
-      // report the document title so the tab strip stays current
+      // Report the document title so the tab strip stays current. This script also
+      // runs inside the page's frames (WebView2 injects it into every frame), and a
+      // frame's title is not the tab's: YouTube's sign-in frames made the tab title
+      // flip back and forth.
+      var topFrame = false;
+      try { topFrame = window.top === window; } catch (e) {}
       var reportTitle = function () {
-        if (window.WL_TAB_ID && document.title) {
+        if (topFrame && window.WL_TAB_ID && document.title) {
           api("/api/report-title?tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "") +
               "&title=" + encodeURIComponent(document.title));
         }

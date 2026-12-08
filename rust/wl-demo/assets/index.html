@@ -106,14 +106,14 @@
     <h2 class="section-title">Unified local search</h2>
     <div class="section-desc"><code>wl-search</code></div>
     <div class="field">
-      <label for="search-q">One box: history · bookmarks · tabs · downloads · engines</label>
-      <input type="text" id="search-q" value="rust" placeholder="try: rust · bug 2013888 · !yt wolf">
+      <label for="search-q">One box: history · bookmarks · tabs · downloads</label>
+      <input type="text" id="search-q" value="rust" placeholder="try: rust · bug 2013888">
     </div>
     <div class="actions">
       <button id="search-run" class="btn">Search locally</button>
     </div>
     <div class="result" id="search-out"></div>
-    <div class="note">Suggestions are computed from your data and <b>never sent anywhere until Enter</b>. <code>!bang</code> keywords route to user-configured engines (DuckDuckGo, Startpage, Wikipedia, YouTube, GitHub, SearXNG).</div>
+    <div class="note">Suggestions are computed from your data and <b>never sent anywhere until Enter</b>.</div>
   </section>
 
   <!-- ================= Session ================= -->
@@ -224,8 +224,7 @@ $('search-run').onclick = async () => {
   const items = d.results.map(r =>
     `<li><span class="kind">${esc(r.kind)}</span> <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
      <span class="kind">· score ${r.score}</span></li>`).join('');
-  const bang = d.bang ? `<div class="note">bang → <b>${esc(d.bang.engine)}</b>: <code>${esc(d.bang.url)}</code></div>` : '';
-  $('search-out').innerHTML = (items ? `<ul>${items}</ul>` : '<span class="note">no local matches</span>') + bang;
+  $('search-out').innerHTML = items ? `<ul>${items}</ul>` : '<span class="note">no local matches</span>';
 };
 
 /* ---------- session bench ---------- */

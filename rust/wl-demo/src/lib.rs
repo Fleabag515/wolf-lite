@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use wl_adblock::BlockingEngine;
+
+pub mod suggest;
 use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
 use wl_sponsorblock::{
     active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
@@ -90,6 +92,9 @@ pub struct Settings {
     /// Windows: keep a Start menu shortcut so WolfLite shows up in Start search.
     #[serde(default = "default_true")]
     pub start_menu: bool,
+    /// Address bar: search predictions from DuckDuckGo as you type (not for addresses).
+    #[serde(default = "default_true")]
+    pub search_suggestions: bool,
 }
 
 /// What the injected youtube.js does on YouTube and YouTube Music.
@@ -176,6 +181,7 @@ impl Default for Settings {
             update_check: true,
             youtube: YouTubeSettings::default(),
             start_menu: true,
+            search_suggestions: true,
         }
     }
 }
@@ -201,6 +207,59 @@ pub struct HistoryEntry {
     pub title: String,
     pub url: String,
     pub ts: u64,
+}
+
+/// A YouTube video played in a tab (watch page or pop-out player), for the start
+/// page's "Continue watching". Kept in memory, like browsing history.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Watched {
+    pub id: String,
+    pub title: String,
+    pub channel: String,
+    /// Seconds watched and the video's length (0 when unknown).
+    pub t: f64,
+    pub dur: f64,
+    pub ts: u64,
+}
+
+/// Videos remembered for "Continue watching".
+const WATCHED_MAX: usize = 24;
+
+fn is_video_id(s: &str) -> bool {
+    (6..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Text from a page: control characters removed, at most `max` characters.
+fn clean_text(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
+}
+
+impl Components {
+    /// Note that `id` is playing at `t` seconds. A video already in the list moves to the front.
+    pub fn record_watch(&self, id: &str, title: &str, channel: &str, t: f64, dur: f64) {
+        let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
+        let dur = if dur.is_finite() { dur.max(0.0) } else { 0.0 };
+        let mut list = self.watched.lock().unwrap();
+        // A video reopened but not started yet reports 0 s: keep where you got to.
+        if t < 1.0 && list.iter().any(|w| w.id == id) {
+            return;
+        }
+        let mut w = match list.iter().position(|w| w.id == id) {
+            Some(i) => list.remove(i),
+            None => Watched { id: id.to_string(), title: String::new(), channel: String::new(), t: 0.0, dur: 0.0, ts: 0 },
+        };
+        w.title = title.to_string();
+        if !channel.is_empty() {
+            w.channel = channel.to_string();
+        }
+        w.t = t;
+        if dur > 0.0 {
+            w.dur = dur;
+        }
+        w.ts = now_secs();
+        list.insert(0, w);
+        list.truncate(WATCHED_MAX);
+    }
 }
 
 /// Demo rule-set counts for the stats page (honest: this is the shell's
@@ -259,6 +318,14 @@ pub enum ShellCommand {
     YouTube { json: String },
     /// Add (true) or remove (false) the Windows Start menu shortcut.
     StartMenu { on: bool },
+    /// The address bar's suggestions panel, in logical px of the chrome page
+    /// (x, y, width, height), drawn over the page; None when it closes.
+    ChromeOverlay { rect: Option<[u32; 4]> },
+    /// A toolbar shortcut ("t", "w" or "l") pressed while a page had focus. Sent by
+    /// the shell itself, never by the server.
+    Shortcut { key: String },
+    /// A page in `tab_id` entered (`on`) or left fullscreen. Sent by the shell itself.
+    Fullscreen { tab_id: u64, on: bool },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -270,6 +337,9 @@ pub struct TabInfo {
     /// True while this tab occupies the right split pane.
     #[serde(default)]
     pub split: bool,
+    /// The address `title` was reported for (a new page's title can arrive before it finishes loading).
+    #[serde(skip)]
+    pub title_url: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -329,15 +399,53 @@ pub struct SbState {
     pub cache: Mutex<SegmentCache>,
     /// Live skip configuration; edited by the settings UI.
     pub config: Mutex<SkipConfig>,
+    /// When each video was last looked up, so a cache miss is fetched once
+    /// rather than on every playback poll.
+    pub asked: Mutex<std::collections::HashMap<String, u64>>,
 }
+
+/// A video SponsorBlock had nothing for is asked about again after this long.
+const SB_RETRY_SECS: u64 = 600;
 
 impl SbState {
     pub fn new() -> Self {
         SbState {
-            client: SbClient::new(),
+            // Unit tests never reach the real service: nothing listens on port 9.
+            client: if cfg!(test) { SbClient::with_endpoint("http://127.0.0.1:9") } else { SbClient::new() },
             cache: Mutex::new(SegmentCache::load(&cache_path()).unwrap_or_default()),
             config: Mutex::new(SkipConfig::default()),
+            asked: Mutex::new(Default::default()),
         }
+    }
+
+    /// A video is playing whose segments aren't cached: look them up on a
+    /// background thread (the same hash-prefix query), at most once per
+    /// `SB_RETRY_SECS`. Returns whether a lookup started. Nothing is sent
+    /// when every skip category is turned off.
+    pub fn lookup_soon(self: &Arc<Self>, video_id: &str) -> bool {
+        if !is_video_id(video_id) || self.config.lock().unwrap().enabled.is_empty() {
+            return false;
+        }
+        let now = now_unix();
+        {
+            let mut asked = self.asked.lock().unwrap();
+            if asked.get(video_id).is_some_and(|&at| now.saturating_sub(at) < SB_RETRY_SECS) {
+                return false;
+            }
+            if asked.len() >= 1000 {
+                asked.retain(|_, at| now.saturating_sub(*at) < SB_RETRY_SECS);
+            }
+            asked.insert(video_id.to_string(), now);
+        }
+        let me = Arc::clone(self);
+        let id = video_id.to_string();
+        std::thread::spawn(move || {
+            if me.segments_for(&id).is_err() {
+                // Offline or the service failed: try again in about 30 seconds, not 10 minutes.
+                me.asked.lock().unwrap().insert(id, now_unix().saturating_sub(SB_RETRY_SECS - 30));
+            }
+        });
+        true
     }
 
     /// Fresh segments for a video: cache first, live k-anonymity query on miss.
@@ -451,6 +559,8 @@ pub struct Components {
     pub index: Mutex<SearchIndex>,
     pub next_doc_id: Mutex<u64>,
     pub history: Mutex<Vec<HistoryEntry>>,
+    /// YouTube videos played this session, most recent first.
+    pub watched: Mutex<Vec<Watched>>,
     pub current: Mutex<(u64, String)>,
     pub settings: Mutex<Settings>,
     pub defense_patterns: Vec<DefensePattern>,
@@ -511,6 +621,7 @@ impl Components {
             index: Mutex::new(seeded_index()),
             next_doc_id: Mutex::new(10_000),
             history: Mutex::new(ImportedHistoryStore::load()),
+            watched: Mutex::new(Vec::new()),
             current: Mutex::new((0, String::new())),
             settings: Mutex::new(settings),
             defense_patterns: rule_patterns(DEMO_RULES),
@@ -520,6 +631,7 @@ impl Components {
                 title: "New Tab".to_string(),
                 active: true,
                 split: false,
+                title_url: String::new(),
             }]),
             next_tab_id: Mutex::new(1),
             tab_tokens: Mutex::new(Default::default()),
@@ -575,7 +687,8 @@ impl Components {
         *self.index.lock().unwrap() = idx;
     }
 
-    fn record_visit(&self, url: &str) {
+    /// Record a visit. `title` is the page's title when it is already known, else the address.
+    fn record_visit(&self, url: &str, title: &str) {
         let mut id = self.next_doc_id.lock().unwrap();
         *id += 1;
         let doc_id = *id;
@@ -587,7 +700,7 @@ impl Components {
         self.index.lock().unwrap().add(SearchDoc {
             id: doc_id,
             kind: DocKind::History,
-            title: url.to_string(),
+            title: title.to_string(),
             url: url.to_string(),
             keywords: vec![],
             timestamp: now,
@@ -596,7 +709,7 @@ impl Components {
         history.insert(
             0,
             HistoryEntry {
-                title: url.to_string(),
+                title: title.to_string(),
                 url: url.to_string(),
                 ts: now,
             },
@@ -1245,6 +1358,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             "text/css; charset=utf-8",
             include_str!("../assets/ui.css"),
         ),
+        "/suggest.js" => respond(
+            &mut stream,
+            "200 OK",
+            "text/javascript; charset=utf-8",
+            include_str!("../assets/suggest.js"),
+        ),
 
         "/api/block" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
@@ -1323,16 +1442,23 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         "/api/report-load" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
             let tab_id: Option<u64> = query_get(&params, "tab_id").and_then(|v| v.parse().ok());
-            if !url.is_empty() {
-                comps.record_visit(&url);
+            // phase=start: the tab began loading `url`. Noting the address now lets the
+            // page's title, which often arrives before loading finishes, be matched to it.
+            let started = query_get(&params, "phase") == Some("start");
+            let mut title = None;
+            if let Some(id) = tab_id {
+                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id) {
+                    if tab.title_url == url && !tab.title.is_empty() {
+                        title = Some(tab.title.clone());
+                    }
+                    tab.url = url.clone();
+                }
+            }
+            if !url.is_empty() && !started {
+                comps.record_visit(&url, title.as_deref().unwrap_or(&url));
                 let mut cur = comps.current.lock().unwrap();
                 cur.0 += 1;
                 cur.1 = url.clone();
-            }
-            if let Some(id) = tab_id {
-                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id) {
-                    tab.url = url.clone();
-                }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
@@ -1344,8 +1470,17 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             }
             let title: String = query_get(&params, "title").unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect();
             if !title.is_empty() {
+                let mut url = None;
                 if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
-                    tab.title = title;
+                    tab.title = title.clone();
+                    tab.title_url = tab.url.clone();
+                    url = Some(tab.url.clone());
+                }
+                // History records a visit by its address; give its latest entry the page's title.
+                if let Some(url) = url.filter(|u| !u.is_empty()) {
+                    if let Some(h) = comps.history.lock().unwrap().iter_mut().take(50).find(|h| h.url == url) {
+                        h.title = title;
+                    }
                 }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
@@ -1378,6 +1513,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     title: "New Tab".to_string(),
                     active: !background,
                     split: false,
+                    title_url: String::new(),
                 });
             }
             if let Some(tx) = &comps.shell_tx {
@@ -1560,6 +1696,18 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         // Chrome webview height in logical px (the extensions shelf grows it).
+        // The address bar's suggestions panel opened, changed size (x, y, w, h in CSS px
+        // of the chrome page) or closed (h=0).
+        "/api/window/overlay" => {
+            let n = |k: &str| query_get(&params, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let (x, y, w, h) = (n("x").min(8000), n("y").clamp(40, 400), n("w").min(8000), n("h").min(1200));
+            let rect = (w > 0 && h > 0).then_some([x, y, w, h]);
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::ChromeOverlay { rect });
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
         "/api/window/chrome" => {
             let h: u32 = query_get(&params, "h").and_then(|v| v.parse().ok()).unwrap_or(84).clamp(40, 400);
             if let Some(tx) = &comps.shell_tx {
@@ -1666,6 +1814,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let t: f64 = query_get(&params, "t")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0);
+            // What's playing, for the start page's "Continue watching".
+            let title = clean_text(query_get(&params, "title").unwrap_or(""), 200);
+            if is_video_id(video) && !title.is_empty() {
+                let dur: f64 = query_get(&params, "d").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                comps.record_watch(video, &title, &clean_text(query_get(&params, "ch").unwrap_or(""), 100), t, dur);
+            }
             let segments = comps
                 .sb
                 .cache
@@ -1674,10 +1828,14 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 .get_fresh(video, now_unix(), wl_sponsorblock::DEFAULT_TTL_SECS)
                 .cloned();
             match segments {
-                None => json_ok(
-                    &mut stream,
-                    serde_json::json!({ "action": "none", "reason": "not cached" }),
-                ),
+                None => {
+                    // Look it up now; the next poll (a fraction of a second later) uses it.
+                    let fetching = comps.sb.lookup_soon(video);
+                    json_ok(
+                        &mut stream,
+                        serde_json::json!({ "action": "none", "reason": if fetching { "fetching" } else { "not cached" } }),
+                    )
+                }
                 Some(v) => {
                     let cfg = comps.sb.config.lock().unwrap().clone();
                     let skip = active_skip_segment(&v.segments, t, &cfg);
@@ -1695,6 +1853,48 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             }
         }
 
+        // Address bar suggestions from your history, bookmarks and tabs (worked out here),
+        // and whether web predictions are on.
+        "/api/suggest" => {
+            let q = query_get(&params, "q").unwrap_or("");
+            let local = {
+                let history = comps.history.lock().unwrap();
+                let bookmarks = comps.bookmarks.lock().unwrap();
+                let tabs = comps.tabs.lock().unwrap();
+                suggest::local(q, &history, &bookmarks, &tabs, now_secs())
+            };
+            let web = comps.settings.lock().unwrap().search_suggestions && suggest::web::should_ask(q);
+            json_ok(&mut stream, serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web }));
+        }
+
+        // Search predictions from DuckDuckGo, only while that setting is on.
+        "/api/suggest/web" => {
+            let q = query_get(&params, "q").unwrap_or("").to_string();
+            let on = comps.settings.lock().unwrap().search_suggestions;
+            let items = if on { suggest::web::suggestions(&q) } else { Vec::new() };
+            json_ok(&mut stream, serde_json::json!({ "q": q, "items": items }));
+        }
+
+        // The search predictions setting: GET state, /set?on=0|1 to change.
+        "/api/suggest/setting" | "/api/suggest/setting/set" => {
+            let mut save_error: Option<String> = None;
+            let on = {
+                let mut st = comps.settings.lock().unwrap();
+                if route == "/api/suggest/setting/set" {
+                    if let Some(v) = query_get(&params, "on") {
+                        let previous = st.search_suggestions;
+                        st.search_suggestions = v == "1";
+                        if let Err(e) = st.save() {
+                            st.search_suggestions = previous;
+                            save_error = Some(format!("could not save settings: {e}"));
+                        }
+                    }
+                }
+                st.search_suggestions
+            };
+            json_ok(&mut stream, serde_json::json!({ "on": on, "error": save_error }));
+        }
+
         "/api/search" => {
             let q = query_get(&params, "q").unwrap_or("");
             let results = comps
@@ -1702,7 +1902,6 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 .lock()
                 .unwrap()
                 .search(q, &SearchOptions::default());
-            let bang = wl_search::resolve_bang(q);
             json_ok(
                 &mut stream,
                 serde_json::json!({
@@ -1713,7 +1912,6 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                         "url": s.doc.url,
                         "score": s.score,
                     })).collect::<Vec<_>>(),
-                    "bang": bang.map(|(b, url)| serde_json::json!({ "engine": b.name, "url": url })),
                 }),
             );
         }
@@ -1745,6 +1943,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 incoming.update_check = cur.update_check;
                 incoming.youtube = cur.youtube.clone();
                 incoming.start_menu = cur.start_menu;
+                incoming.search_suggestions = cur.search_suggestions;
             }
             let mut cur = comps.settings.lock().unwrap();
             return match incoming.save() {
@@ -1992,6 +2191,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
 
         "/api/history/clear" => {
             comps.history.lock().unwrap().clear();
+            comps.watched.lock().unwrap().clear();
             ImportedHistoryStore::clear();
             comps.rebuild_index();
             comps.next_doc_id.lock().unwrap().clone_from(&10_000);
@@ -2016,13 +2216,28 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/recents" => {
+            // Recent web pages, newest first: each address once, WolfLite's own pages left out.
+            let limit: usize = query_get(&params, "limit").and_then(|v| v.parse().ok()).unwrap_or(8).min(50);
             let history = comps.history.lock().unwrap();
+            let mut seen = std::collections::HashSet::new();
             let items: Vec<_> = history
                 .iter()
-                .take(8)
-                .map(|h| serde_json::json!({ "title": h.title, "url": h.url }))
+                .filter(|h| {
+                    let Some(rest) = h.url.strip_prefix("https://").or_else(|| h.url.strip_prefix("http://")) else { return false };
+                    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                    !is_local_host(authority.rsplit('@').next().unwrap_or(""))
+                })
+                .filter(|h| seen.insert(h.url.clone()))
+                .take(limit)
+                .map(|h| serde_json::json!({ "title": h.title, "url": h.url, "ts": h.ts }))
                 .collect();
             json_ok(&mut stream, serde_json::json!({ "recents": items }));
+        }
+
+        // Videos played this session, newest first (start page, app pages only).
+        "/api/watching" => {
+            let list = comps.watched.lock().unwrap().clone();
+            json_ok(&mut stream, serde_json::json!({ "videos": list }));
         }
 
         "/api/session/bench" => {
@@ -2386,6 +2601,33 @@ mod tests {
     }
 
     #[test]
+    fn address_bar_suggestions_are_app_only_and_predictions_follow_the_setting() {
+        let port = start_server();
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1
+Host: 127.0.0.1:{port}
+{hdr}
+"));
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(p, ""))).unwrap();
+        // A web page can't read your history through them, or change the setting.
+        let page = "Origin: https://evil.example
+Sec-Fetch-Site: cross-site
+";
+        for p in ["/api/suggest?q=git", "/api/suggest/web?q=wolf", "/api/suggest/setting/set?on=0"] {
+            assert!(get(p, page).starts_with("HTTP/1.1 403"), "{p}");
+        }
+        get("/api/report-load?tab_id=1&url=https%3A%2F%2Fgithub.com%2Fsuggest-test%2Fpage", "");
+        let v = json("/api/suggest?q=github.com%2Fsugg");
+        assert_eq!(v["autofill"]["url"], "https://github.com/suggest-test/");
+        assert_eq!(v["web"], false, "an address is never sent for predictions");
+        assert_eq!(json("/api/suggest?q=wolf+facts")["web"], true, "on by default");
+        assert_eq!(json("/api/suggest/setting/set?on=0")["on"], false);
+        assert_eq!(json("/api/suggest?q=wolf+facts")["web"], false);
+        assert_eq!(json("/api/suggest/web?q=wolf+facts")["items"], serde_json::json!([]), "off: nothing is asked");
+        assert_eq!(json("/api/suggest/setting/set?on=1")["on"], true);
+        assert!(get("/suggest.js", "").contains("WLSuggest"));
+    }
+
+    #[test]
     fn start_menu_switch_is_app_only_and_saved() {
         let port = start_server();
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
@@ -2485,6 +2727,84 @@ mod tests {
         let ok = ask("https://www.youtube.com", &tok);
         assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
         assert!(body_of(&ok).contains("\"action\""));
+    }
+
+    fn tab1_token(port: u16) -> String {
+        let r = request(port, &format!("GET /api/tab-token?id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["token"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn sponsorblock_looks_up_a_new_video_once_instead_of_waiting_for_a_cache_nobody_fills() {
+        let port = start_server();
+        let tok = tab1_token(port);
+        let ask = |video: &str| {
+            let r = request(port, &format!("GET /api/sb/decision?video={video}&t=5&tab_id=1&tok={tok} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
+            serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()
+        };
+        assert_eq!(ask("lookupVid01")["reason"], "fetching", "a playing video that isn't cached is looked up");
+        assert_eq!(ask("lookupVid01")["reason"], "not cached", "and only once, not on every poll");
+        assert_eq!(ask("bad%21id%2Fx")["reason"], "not cached", "nothing is fetched for a malformed id");
+    }
+
+    #[test]
+    fn videos_you_play_are_remembered_for_the_start_page_and_only_it_can_read_them() {
+        let port = start_server();
+        let tok = tab1_token(port);
+        let play = |q: &str| {
+            let r = request(port, &format!("GET /api/sb/decision?tab_id=1&tok={tok}&{q} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
+            assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        };
+        play("video=firstVideo1&t=30&d=600&title=First%20one&ch=Chan%20A");
+        play("video=secondVid02&t=10&d=300&title=Second%0Aone&ch=Chan%20B");
+        play("video=firstVideo1&t=95.5&d=600&title=First%20one&ch=Chan%20A");
+        play("video=secondVid02&t=0&d=300&title=Second%0Aone&ch=Chan%20B"); // reopened, not started yet
+        play("video=firstVideo1&t=96&d=600&title=First%20one&ch=Chan%20A");
+        play("video=noTitleVid1&t=50&d=100"); // no title (a short, an ad): not remembered
+        let get = |hdr: &str| request(port, &format!("GET /api/watching HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let v: serde_json::Value = serde_json::from_str(body_of(&get(""))).unwrap();
+        let list = v["videos"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "{v}");
+        assert_eq!(list[0]["id"], "firstVideo1", "most recent first, no duplicates");
+        assert_eq!(list[0]["t"], 96.0);
+        assert_eq!(list[0]["dur"], 600.0);
+        assert_eq!(list[1]["t"], 10.0, "reopening a video without playing it keeps your place");
+        assert_eq!(list[1]["title"], "Secondone", "control characters removed");
+        assert_eq!(list[1]["channel"], "Chan B");
+        // a web page cannot read what you watched
+        assert!(get("Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"));
+        assert!(get("Origin: https://evil.example\r\n").starts_with("HTTP/1.1 403"));
+        // clearing history clears it too
+        assert!(request(port, &format!("GET /api/history/clear HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).starts_with("HTTP/1.1 200"));
+        assert_eq!(body_of(&get("")), r#"{"videos":[]}"#);
+    }
+
+    #[test]
+    fn recent_pages_have_real_titles_appear_once_and_leave_out_wolflites_own_pages() {
+        let port = start_server();
+        let tok = tab1_token(port);
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        for u in ["https://example.com/a", "http://127.0.0.1:8090/start", "https://example.com/a", "https://example.org/b"] {
+            assert!(get(&format!("/api/report-load?tab_id=1&url={}", u.replace(':', "%3A").replace('/', "%2F")), "").starts_with("HTTP/1.1 200"));
+        }
+        let page = "Origin: https://example.org\r\nSec-Fetch-Site: cross-site\r\n";
+        assert!(get(&format!("/api/report-title?tab_id=1&tok={tok}&title=Example%20B"), page).starts_with("HTTP/1.1 200"));
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/recents", ""))).unwrap();
+        let urls: Vec<&str> = v["recents"].as_array().unwrap().iter().map(|r| r["url"].as_str().unwrap()).collect();
+        assert_eq!(urls, ["https://example.org/b", "https://example.com/a"]);
+        assert_eq!(v["recents"][0]["title"], "Example B");
+
+        // The usual order: loading starts, the title arrives, loading finishes.
+        assert!(get("/api/report-load?tab_id=1&phase=start&url=https%3A%2F%2Fexample.net%2Fc", "").starts_with("HTTP/1.1 200"));
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/recents", ""))).unwrap();
+        assert_eq!(v["recents"][0]["url"], "https://example.org/b", "starting to load is not a visit yet");
+        assert!(get(&format!("/api/report-title?tab_id=1&tok={tok}&title=Example%20C"), page).starts_with("HTTP/1.1 200"));
+        assert_eq!(v["recents"][1]["title"], "https://example.com/a", "an earlier page keeps its own entry");
+        assert!(get("/api/report-load?tab_id=1&url=https%3A%2F%2Fexample.net%2Fc", "").starts_with("HTTP/1.1 200"));
+        let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/recents", ""))).unwrap();
+        assert_eq!(v["recents"][0]["url"], "https://example.net/c");
+        assert_eq!(v["recents"][0]["title"], "Example C");
+        assert_eq!(v["recents"][1]["title"], "Example B", "the previous page's title is untouched");
     }
 
     #[test]

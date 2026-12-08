@@ -26,10 +26,22 @@
   // {watchNextResponse}], streamed). They are removed as the page parses them, so the
   // player never schedules the ad, and nothing is buffered or re-sent. Hooks are
   // installed at document start and check the switch at use time.
-  var AD_KEYS = ["adPlacements", "playerAds", "adSlots", "adBreakHeartbeatParams"];
+  // On www.youtube.com only the ad schedule goes (plus the first page's playerAds):
+  // YouTube notices when its other ad fields are missing there, and answers with an
+  // "Ad blockers are not allowed" message. uBlock Origin leaves them too. YouTube
+  // Music doesn't check, so all of them go.
+  var WWW = host === "www.youtube.com";
+  var AD_KEYS = WWW ? ["adPlacements"] : ["adPlacements", "playerAds", "adSlots", "adBreakHeartbeatParams"];
   function strip(t) {
-    if (t && typeof t === "object") AD_KEYS.forEach(function (k) { if (k in t) delete t[k]; });
+    if (!t || typeof t !== "object") return;
+    AD_KEYS.forEach(function (k) { if (k in t) delete t[k]; });
+    // The message itself can come with the video's data.
+    var m = t.auxiliaryUi && t.auxiliaryUi.messageRenderers;
+    if (m && m.enforcementMessageViewModel) delete m.enforcementMessageViewModel;
   }
+  // What YouTube's own ad_status.js sets. WolfLite blocks doubleclick.net, where that
+  // file comes from, and a page that can't load it is taken for an ad blocker.
+  if (WWW) window.google_ad_status = 1;
   function pruneAds(o) {
     if (!S.block_ads || !o || typeof o !== "object") return o;
     if (Array.isArray(o)) {
@@ -45,7 +57,10 @@
     Object.defineProperty(window, "ytInitialPlayerResponse", {
       configurable: true,
       get: function () { return initialPlayer; },
-      set: function (v) { initialPlayer = pruneAds(v); },
+      set: function (v) {
+        initialPlayer = pruneAds(v);
+        if (S.block_ads && v && typeof v === "object") delete v.playerAds;
+      },
     });
   } catch (e) {}
   var parse = JSON.parse;
@@ -68,8 +83,27 @@
   }
   window.addEventListener("playing", skipAd, true);
   window.addEventListener("timeupdate", skipAd, true);
+  // If YouTube shows its "Ad blockers are not allowed" message anyway, it's hidden at
+  // once (AD_RULES), then closed the way its own X closes it, so the page scrolls
+  // again. The video YouTube paused for it plays on; one you paused stays paused.
+  var lastPlaying = 0;
+  window.addEventListener("timeupdate", function (e) { if (e && e.target && !e.target.paused) lastPlaying = Date.now(); }, true);
+  function closeNag() {
+    if (!S.block_ads) return;
+    var m = document.querySelector("ytd-enforcement-message-view-model");
+    if (!m) return;
+    var d = m.closest && m.closest("tp-yt-paper-dialog");
+    if (d && typeof d.close === "function") d.close();
+    m.remove();
+    var p = document.getElementById("movie_player");
+    var v = p && p.querySelector && p.querySelector("video");
+    if (v && v.paused && Date.now() - lastPlaying < 3000) {
+      var r = v.play();
+      if (r && r.catch) r.catch(function () {});
+    }
+  }
   // An ad can also stall before it plays (no events), still showing its Skip button.
-  setInterval(skipAd, 500);
+  setInterval(function () { skipAd(); closeNag(); }, 500);
 
   // Run fn(<html>) now, or as soon as the document element exists.
   function withRoot(fn) {
@@ -140,7 +174,10 @@
     "ytd-player-legacy-desktop-watch-ads-renderer", "ytd-merch-shelf-renderer",
     'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
     ".ytp-ad-overlay-container", ".ytp-ad-image-overlay", ".ytp-featured-product", "ytd-mealbar-promo-renderer",
-    "ytmusic-mealbar-promo-renderer", "ytmusic-statement-banner-renderer"];
+    "ytmusic-mealbar-promo-renderer", "ytmusic-statement-banner-renderer",
+    // the "Ad blockers are not allowed" message and the shade behind it
+    "tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)",
+    "body:has(ytd-enforcement-message-view-model) tp-yt-iron-overlay-backdrop"];
   var MINI_CONTROLS =
     ".ytp-player-minimized .ytp-chrome-bottom { display: block !important; z-index: 100 !important; }\n" +
     ".ytp-player-minimized:not(:hover) .ytp-chrome-bottom { opacity: 0 !important; }\n" +
@@ -383,12 +420,12 @@
     if (text) e.textContent = text;
     return e;
   }
-  function makeIcon(d, viewBox) {
+  function makeIcon(d, viewBox, size) {
     var NS = "http://www.w3.org/2000/svg";
     var svg = document.createElementNS(NS, "svg");
     svg.setAttribute("viewBox", viewBox);
-    svg.setAttribute("width", "100%");
-    svg.setAttribute("height", "100%");
+    svg.setAttribute("width", size || "100%");
+    svg.setAttribute("height", size || "100%");
     var path = document.createElementNS(NS, "path");
     path.setAttribute("fill", "currentColor");
     path.setAttribute("d", d);
@@ -403,7 +440,16 @@
     var btn = el("button", "ytp-button ytx-mini-button");
     btn.title = btn.ariaLabel = "Miniplayer (i)";
     btn.style.color = "#fff";
-    btn.append(makeIcon("M25 17h-8v6h8v-6zm4 8V11c0-1.1-.9-2-2-2H9c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 0H9V11h18v14z", "0 0 36 36"));
+    // Draw the icon the way the fullscreen button next to it is drawn. YouTube's newer
+    // player pads a 24 px icon inside each button; a full-size icon there sat 12 px
+    // right and 8 px low. The older player fills the button with a 36-unit icon.
+    var ref = fs.querySelector("svg");
+    if (ref && ref.getAttribute("viewBox") === "0 0 24 24") {
+      btn.append(makeIcon("M19 7h-8v6h8V7zm2-4H3c-1.1 0-2 .9-2 2v14c0 1.1.9 1.98 2 1.98h18c1.1 0 2-.88 2-1.98V5c0-1.1-.9-2-2-2zm0 16.01H3V4.98h18v14.03z",
+        "0 0 24 24", ref.getAttribute("width") || "24"));
+    } else {
+      btn.append(makeIcon("M25 17h-8v6h8v-6zm4 8V11c0-1.1-.9-2-2-2H9c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 0H9V11h18v14z", "0 0 36 36"));
+    }
     fs.before(btn);
   }
 

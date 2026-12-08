@@ -35,7 +35,7 @@ pub struct SearchDoc {
     pub kind: DocKind,
     pub title: String,
     pub url: String,
-    /// Extra match terms (site-search keywords, tags). Bangs use "!" prefix.
+    /// Extra match terms (site keywords, tags).
     pub keywords: Vec<String>,
     /// Unix seconds (recency boost for history/tabs).
     pub timestamp: u64,
@@ -134,7 +134,7 @@ impl SearchIndex {
         }
 
         let mut score = 0i64;
-        // Exact keyword hit (site-search keywords, !bangs, tags) dominates.
+        // Exact keyword hit (site keywords, tags) dominates.
         for kw in &doc.keywords {
             if kw.eq_ignore_ascii_case(raw_query) {
                 score += 100;

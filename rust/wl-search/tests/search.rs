@@ -1,4 +1,4 @@
-use wl_search::{resolve_bang, DocKind, SearchDoc, SearchIndex, SearchOptions};
+use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
 
 fn doc(id: u64, kind: DocKind, title: &str, url: &str, ts: u64) -> SearchDoc {
     SearchDoc {
@@ -48,7 +48,7 @@ fn seed() -> SearchIndex {
         "https://searx.example/",
         1_000_000,
     );
-    kw.keywords = vec!["searx".into(), "!se".into()];
+    kw.keywords = vec!["searx".into(), "se".into()];
     idx.add(kw);
     idx
 }
@@ -112,30 +112,4 @@ fn results_are_sorted_and_limited() {
     let mut sorted = scores.clone();
     sorted.sort_by(|a, b| b.cmp(a));
     assert_eq!(scores, sorted);
-}
-
-#[test]
-fn bangs_resolve_to_engine_urls() {
-    let (bang, url) = resolve_bang("!yt rust conf").unwrap();
-    assert_eq!(bang.keyword, "yt");
-    assert_eq!(
-        url,
-        "https://www.youtube.com/results?search_query=rust%20conf"
-    );
-
-    let (bang, url) = resolve_bang("!d").unwrap();
-    assert_eq!(bang.keyword, "d");
-    assert!(url.ends_with("?q="));
-
-    assert!(resolve_bang("not a bang").is_none());
-    assert!(resolve_bang("!unknown x").is_none());
-}
-
-#[test]
-fn bang_encoding_is_url_safe() {
-    let (_, url) = resolve_bang("!d c++ & rust?").unwrap();
-    assert!(url.contains("c%2B%2B%20%26%20rust%3F"));
-    // The encoded tail must contain no raw unsafe characters.
-    let tail = url.rsplit("?q=").next().unwrap();
-    assert!(!tail.contains(' ') && !tail.contains('&') && !tail.contains('?'));
 }
