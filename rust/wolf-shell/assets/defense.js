@@ -44,19 +44,24 @@
         });
       } catch (e) { return false; }
     };
-    var of_ = window.fetch;
-    window.fetch = function (i, init) {
-      var u = typeof i === "string" ? i : (i && (i.url || i.href)) || "";
-      if (blocked(u)) return Promise.reject(new Error("wl-blocked"));
-      return of_.apply(this, arguments);
-    };
-    var oo = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (m, u) { this.__wl = blocked(String(u)); return oo.apply(this, arguments); };
-    var os_ = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.send = function () {
-      if (this.__wl) throw new Error("wl-blocked");
-      return os_.apply(this, arguments);
-    };
+    // Proxies of the real functions, which read as native code: sites such as YouTube
+    // look at whether fetch has been replaced.
+    var X = XMLHttpRequest.prototype, stopped = new WeakSet();
+    if (typeof window.fetch === "function") {
+      window.fetch = new Proxy(window.fetch, { apply: function (t, self, a) {
+        var i = a[0], u = typeof i === "string" ? i : (i && (i.url || i.href)) || "";
+        if (blocked(u)) return Promise.reject(new Error("wl-blocked"));
+        return Reflect.apply(t, self, a);
+      } });
+    }
+    X.open = new Proxy(X.open, { apply: function (t, self, a) {
+      if (blocked(String(a[1]))) stopped.add(self); else stopped.delete(self);
+      return Reflect.apply(t, self, a);
+    } });
+    X.send = new Proxy(X.send, { apply: function (t, self, a) {
+      if (stopped.has(self)) throw new Error("wl-blocked");
+      return Reflect.apply(t, self, a);
+    } });
     var scrub = function (root) {
       if (!root || !root.querySelectorAll) return;
       root.querySelectorAll("img[src],script[src],iframe[src],source[src],video[src],audio[src],link[href]").forEach(function (el) {

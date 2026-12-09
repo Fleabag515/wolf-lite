@@ -78,12 +78,12 @@ Two tabs side by side, from the split button in the toolbar. Click it again to g
 
 **Ads are removed**, which is on by default:
 
-- **Video ads never start.** YouTube sends its ad schedule along with each video's data, and WolfLite deletes it before YouTube's player reads it. If an ad plays anyway, it's skipped.
+- **Video ads never start, and videos start at once.** WolfLite asks YouTube for each video's data without ads. If ad data comes anyway, WolfLite removes it before YouTube's player reads it, and an ad that still plays is skipped.
 - **Sponsored videos, search ads, banners and promos are hidden**, with no gaps left in the grid.
 - **Sponsor segments** inside videos (sponsor reads, self-promotion, intros and more) are skipped with SponsorBlock.
-- **No "Ad blockers are not allowed" popup.** WolfLite removes only the ad data YouTube doesn't check for. If YouTube shows the message anyway, WolfLite closes it and your video keeps playing.
+- **No "Ad blockers are not allowed" popup.** YouTube plants made-up ad data in its pages and checks whether something removes it. WolfLite leaves that alone and only touches a video's real data. If YouTube shows the message anyway, WolfLite closes it and your video keeps playing.
 
-YouTube changes how it delivers ads, and how it spots ad blockers, from time to time, so this may need a WolfLite update when it does. Ad removal is WolfLite's own code, not uBlock Origin's.
+YouTube changes how it delivers ads, and how it spots ad blockers, from time to time, so this may need a WolfLite update when it does. If YouTube stops honoring the no-ads request, WolfLite notices and falls back by itself: ads stay removed, but videos take a few seconds longer to start until an update. Ad removal is WolfLite's own code, not uBlock Origin's, though how YouTube behaves was partly learned from uBlock Origin's public rules.
 
 YouTube's home and channel pages also become an even grid. You pick the **thumbnail size** (120 to 480 px), and WolfLite fits as many videos per row as your window allows, then re-fits when you resize the window. Below 240 px, each card's title and avatar shrink along with it, so small thumbnails still show readable titles. A preview under the slider shows the real size as you drag. Everything is in **Settings → YouTube**, and changes apply to open tabs right away:
 

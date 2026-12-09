@@ -7,6 +7,16 @@
 // a change live, so the app can push new settings into open tabs.
 (function () {
   var host = location.hostname;
+  if (!host) {
+    // A blank frame a page makes (about:blank, srcdoc, blob:) has a fetch of its own
+    // that the page's hooks don't cover, and YouTube uses such frames to get around
+    // page scripts. Inside YouTube, video data fetched there is cleaned the same way.
+    try {
+      var up = window.parent !== window && !window.__wlYTFrame && window.parent.__wlYTFrame;
+      if (up) { up(window); Object.defineProperty(window, "__wlYTFrame", { value: up }); }
+    } catch (e) {}
+    return;
+  }
   if (host !== "www.youtube.com" && host !== "music.youtube.com") return;
   if (window.__wlYT) return;
   var api = window.__wlApi; // defense.js's local-server bridge (fetch, or IPC on Linux)
@@ -19,29 +29,58 @@
   };
   var S = Object.assign({}, DEFAULTS);
 
-  // ---- Ads. WolfLite's own rules, not uBlock Origin's.
-  // Video ads arrive as fields of the player response: in the page
-  // (ytInitialPlayerResponse), and when you move between videos in the replies to
-  // /youtubei/v1/player or /youtubei/v1/get_watch (an array: [{playerResponse},
-  // {watchNextResponse}], streamed). They are removed as the page parses them, so the
-  // player never schedules the ad, and nothing is buffered or re-sent. Hooks are
-  // installed at document start and check the switch at use time.
-  // On www.youtube.com only the ad schedule goes (plus the first page's playerAds):
-  // YouTube notices when its other ad fields are missing there, and answers with an
-  // "Ad blockers are not allowed" message. uBlock Origin leaves them too. YouTube
-  // Music doesn't check, so all of them go.
+  // ---- Ads. WolfLite's own code; what YouTube does was learned with a test rig and
+  // from uBlock Origin's public rules.
+  // Video ads arrive as fields of a video's data: written into the first page
+  // (ytInitialPlayerResponse), and fetched when you move between videos
+  // (/youtubei/v1/player, or /youtubei/v1/get_watch, which streams).
+  // 1. Taking the fields out is not enough any more. YouTube's servers know an ad was
+  //    due and hold the video back for the ad's length (a black, buffering player),
+  //    and an ad nobody watched is due again on the next video. So the request for
+  //    the data says no ads are wanted: a flag in its "params". The reply then has no
+  //    ad fields, and the video starts at once. See FLAGS.
+  // 2. Ad fields that come anyway (the first page's data, or a flag YouTube stopped
+  //    honoring) are still removed, from those replies only and on the way in: the
+  //    keys are renamed in the text as it streams past, so nothing is buffered and
+  //    nothing is sent again.
+  // 3. YouTube tests for ad blockers: it parses made-up replies with "adPlacements"
+  //    and the other fields in them (through JSON.parse and Response.json) and looks
+  //    whether they are still there. It also fetches one with a request that claims
+  //    to be for /youtubei/v1/player but is answered from a data: address. A blocker
+  //    that edits everything the page parses, or believes the request, fails, and is
+  //    answered with "Ad blockers are not allowed". So JSON.parse and Response.json
+  //    are never touched, and a reply is picked by the address it really came from.
+  //    The hooks are proxies of the real functions, which read as native code.
+  // Hooks are installed at document start and check the switch at use time.
+  // On www.youtube.com adBreakHeartbeatParams stays (uBlock Origin leaves it too);
+  // YouTube Music loses it as well.
   var WWW = host === "www.youtube.com";
-  var AD_KEYS = WWW ? ["adPlacements"] : ["adPlacements", "playerAds", "adSlots", "adBreakHeartbeatParams"];
+  var AD_KEYS = ["adPlacements", "adSlots", "playerAds"].concat(WWW ? [] : ["adBreakHeartbeatParams"]);
+  // The "Ad blockers are not allowed" message can come with a video's data too.
+  var KEYS = AD_KEYS.concat("enforcementMessageViewModel");
+  // Each key is renamed to random letters of the same length (new on every page), so
+  // a reply keeps its size.
+  var RENAMED = {}, KEY_RE = new RegExp('"(' + KEYS.join("|") + ')"', "g"), LONGEST = 0;
+  KEYS.forEach(function (k) {
+    for (var r = ""; r.length < k.length;) r += String.fromCharCode(97 + Math.floor(Math.random() * 26));
+    RENAMED[k] = r;
+    LONGEST = Math.max(LONGEST, k.length + 2);
+  });
+  function rename(text) { return text.replace(KEY_RE, function (m, k) { return '"' + RENAMED[k] + '"'; }); }
+  // Text arrives in pieces, and a key can be cut in two: how much of this piece is whole.
+  function wholeUpTo(text) {
+    var i = text.lastIndexOf('"');
+    if (i < 0 || text.length - i >= LONGEST) return text.length;
+    var tail = text.slice(i);
+    return KEYS.some(function (k) { return ('"' + k + '"').indexOf(tail) === 0; }) ? i : text.length;
+  }
+  // The same for data that is already an object: the first page's, or an XHR read as JSON.
   function strip(t) {
     if (!t || typeof t !== "object") return;
     AD_KEYS.forEach(function (k) { if (k in t) delete t[k]; });
-    // The message itself can come with the video's data.
     var m = t.auxiliaryUi && t.auxiliaryUi.messageRenderers;
     if (m && m.enforcementMessageViewModel) delete m.enforcementMessageViewModel;
   }
-  // What YouTube's own ad_status.js sets. WolfLite blocks doubleclick.net, where that
-  // file comes from, and a page that can't load it is taken for an ad blocker.
-  if (WWW) window.google_ad_status = 1;
   function pruneAds(o) {
     if (!S.block_ads || !o || typeof o !== "object") return o;
     if (Array.isArray(o)) {
@@ -52,23 +91,164 @@
     }
     return o;
   }
+  // What YouTube's own ad_status.js sets. WolfLite blocks doubleclick.net, where that
+  // file comes from, and a page that can't load it is taken for an ad blocker.
+  if (WWW) window.google_ad_status = 1;
+
+  // The "no ads" flags, in the order they are tried: protobuf bytes (base64) added to
+  // the request's params. The first gives the same data as a normal request minus the
+  // ads; the second also books the view as one from a channel page. YouTube has
+  // closed such doors before (a refused request answers UNPLAYABLE, "This content
+  // isn't available"), so a refusal is checked: the same video is asked for again
+  // with the next flag, then with none. What works is kept for the rest of the page.
+  // With none left, ads are still removed (2. above), but videos start late.
+  var FLAGS = ["oAEBogYBLg", "eAFgAQ"];
+  var at = 0;        // the flag in use; FLAGS.length = none
+  var back = -1;     // while a refusal is being checked: the flag to return to if the video itself is the problem
+  var asked = "";    // the video last asked for
+  var refused = "";  // the last video whose refusal was checked, so it isn't checked twice
+  function flagged(params) {
+    try {
+      var raw = params ? atob(decodeURIComponent(params).replace(/-/g, "+").replace(/_/g, "/")) : "", flag = atob(FLAGS[at]);
+      if (raw.slice(-flag.length) === flag) return params; // already there
+      return btoa(raw + flag).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    } catch (e) { return params; }
+  }
+  // YouTube builds each request as an object and turns it into text (JSON.stringify):
+  // the flag goes into a watch page's requests for a video's data there. A get_watch
+  // request carries the player's request inside, next to the one for the related list.
+  function ask(o) {
+    if (!S.block_ads || !WWW || at >= FLAGS.length || !o || typeof o !== "object") return o;
+    var c = o.context && o.context.client, both = !!(o.playerRequest && o.watchNextRequest), req = both ? o.playerRequest : o;
+    if (!c || c.clientName !== "WEB" || !req.videoId || !req.playbackContext) return o;
+    if (/^YAHIAQ/.test(req.params || "")) return o; // a hover preview: those have no ads
+    asked = req.videoId;
+    // copies: YouTube's own objects are left as they are
+    var mine = Object.assign({}, req, { params: flagged(req.params) });
+    return both ? Object.assign({}, o, { playerRequest: mine }) : mine;
+  }
+  // The player loads a video again, once it has it: that asks for the video's data
+  // again, with whatever flag is in use. It keeps its place in the video and in a playlist.
+  function again(id, start) {
+    var tries = 0, timer = setInterval(function () {
+      var p = document.getElementById("movie_player"), r = p && p.getPlayerResponse && p.getPlayerResponse();
+      var here = r && r.videoDetails && r.videoDetails.videoId === id && p.loadVideoById;
+      if (here) {
+        var t = Math.max(start || 0, (p.getCurrentTime && p.getCurrentTime()) || 0);
+        if (t > 0.5 && !r.videoDetails.isLive) p.loadVideoById(id, t); else p.loadVideoById(id);
+      }
+      if (here || ++tries > 300) clearInterval(timer);
+    }, 50);
+  }
+  // A video's data came in, saying whether it can be played: "OK", "UNPLAYABLE", ...
+  // (id: the video, when the reply names it early enough)
+  function replied(status, id) {
+    if (id !== asked && (id || status !== "OK")) return; // some other video's: a preview, say
+    if (status === "OK") { back = -1; return; } // if a flag was in doubt, the one in use now works
+    var checking = back >= 0;
+    if (status !== "UNPLAYABLE" && status !== "ERROR") { if (checking) { at = back; back = -1; } return; }
+    if (!checking && (at >= FLAGS.length || !asked || asked === refused)) return;
+    if (!checking) { back = at; refused = asked; }
+    if (at >= FLAGS.length) { at = back; back = -1; return; } // refused with no flag too: it's the video, not the flag
+    at++;
+    again(asked);
+  }
+  // The first page's data comes inside the page, where no flag can be put. Its ads are
+  // removed, and the player is told to load the video again, which asks with the flag.
   try {
     var initialPlayer;
     Object.defineProperty(window, "ytInitialPlayerResponse", {
       configurable: true,
       get: function () { return initialPlayer; },
       set: function (v) {
+        var had = S.block_ads && v && typeof v === "object" && AD_KEYS.some(function (k) { return k in v; });
         initialPlayer = pruneAds(v);
-        if (S.block_ads && v && typeof v === "object") delete v.playerAds;
+        if (!had || !WWW || at >= FLAGS.length) return;
+        var id = v.videoDetails && v.videoDetails.videoId, start = v.playerConfig && v.playerConfig.playbackStartConfig;
+        if (id) again(id, (start && start.startSeconds) || 0);
       },
     });
   } catch (e) {}
-  var parse = JSON.parse;
-  JSON.parse = function () { return pruneAds(parse.apply(this, arguments)); };
-  if (window.Response && Response.prototype.json) {
-    var readJson = Response.prototype.json;
-    Response.prototype.json = function () { return readJson.apply(this, arguments).then(pruneAds); };
+  // YouTube's own addresses that answer with a video's data.
+  var AD_PATH = /^\/(?:youtubei\/v1\/(?:player|get_watch|navigation\/resolve_url)|watch|playlist)$/;
+  function carriesAds(u) {
+    try {
+      var x = new URL(u, location.href);
+      return x.origin === location.origin && AD_PATH.test(x.pathname);
+    } catch (e) { return false; }
   }
+  // The same reply with its ad keys renamed, still streaming. Only text is touched.
+  // A video's own reply also says, near its start, whether the video can be played.
+  var STATUS = /"playabilityStatus":\{"status":"(\w+)"/, VIDEO = /"videoDetails":\{"videoId":"([\w-]+)"/;
+  var MAIN = /^\/youtubei\/v1\/(?:player|get_watch)$/;
+  function cleaned(win, res, urlOf) {
+    try {
+      if (!S.block_ads || !res || !res.body || res.status < 200 || res.status > 599) return res;
+      // where it really came from, read with the browser's own getter (see 3.)
+      var from = urlOf.call(res);
+      if (!from || !carriesAds(from)) return res;
+      if (!/json|text\//i.test(res.headers.get("content-type") || "")) return res;
+      var hold = "", head = MAIN.test(new URL(from).pathname) ? "" : null, status = "";
+      var look = function (end) {
+        if (head === null) return;
+        var m = !status && STATUS.exec(head), id = null;
+        if (m) status = m[1];
+        if (status) id = VIDEO.exec(head);
+        if (!id && !end && head.length < 300000) return; // the video's name comes a little later
+        if (status) replied(status, id ? id[1] : "");
+        head = null;
+      };
+      var body = res.body.pipeThrough(new win.TextDecoderStream()).pipeThrough(new win.TransformStream({
+        transform: function (chunk, c) {
+          if (head !== null) { head += chunk; look(false); }
+          var s = rename(hold + chunk), i = wholeUpTo(s);
+          hold = s.slice(i);
+          if (i) c.enqueue(s.slice(0, i));
+        },
+        flush: function (c) { look(true); if (hold) c.enqueue(hold); },
+      })).pipeThrough(new win.TextEncoderStream());
+      var out = new win.Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      ["url", "type", "redirected"].forEach(function (k) { Object.defineProperty(out, k, { value: k === "url" ? from : res[k] }); });
+      return out;
+    } catch (e) { return res; }
+  }
+  function hook(win) {
+    try {
+      var urlOf = win.Response && (Object.getOwnPropertyDescriptor(win.Response.prototype, "url") || {}).get;
+      if (typeof win.fetch === "function" && urlOf) {
+        win.fetch = new Proxy(win.fetch, { apply: function (t, self, a) {
+          var p = Reflect.apply(t, self, a), u = a[0];
+          u = typeof u === "string" ? u : (u && (u.url || u.href)) || ""; // a string, a Request or a URL
+          return S.block_ads && carriesAds(String(u)) ? p.then(function (res) { return cleaned(win, res, urlOf); }) : p;
+        } });
+      }
+      win.JSON.stringify = new Proxy(win.JSON.stringify, { apply: function (t, self, a) {
+        try { a[0] = ask(a[0]); } catch (e) {}
+        return Reflect.apply(t, self, a);
+      } });
+      var X = win.XMLHttpRequest && win.XMLHttpRequest.prototype, ours = new WeakSet(), last = new WeakMap();
+      if (!X) return;
+      X.open = new Proxy(X.open, { apply: function (t, self, a) {
+        try { if (carriesAds(String(a[1]))) ours.add(self); else ours.delete(self); } catch (e) {}
+        return Reflect.apply(t, self, a);
+      } });
+      ["response", "responseText"].forEach(function (name) {
+        var d = Object.getOwnPropertyDescriptor(X, name);
+        if (!d || !d.get) return;
+        Object.defineProperty(X, name, { configurable: true, enumerable: d.enumerable, set: d.set, get: new Proxy(d.get, { apply: function (t, self, a) {
+          var v = Reflect.apply(t, self, a);
+          if (!S.block_ads || !ours.has(self)) return v;
+          if (typeof v !== "string") return pruneAds(v);
+          var was = last.get(self);
+          if (!was || was[0] !== v) last.set(self, was = [v, rename(v)]);
+          // still loading: a key cut in two waits for its other half
+          return self.readyState === 4 ? was[1] : was[1].slice(0, wholeUpTo(was[1]));
+        } }) });
+      });
+    } catch (e) {}
+  }
+  hook(window);
+  try { Object.defineProperty(window, "__wlYTFrame", { value: hook }); } catch (e) {}
   // If an ad plays anyway (YouTube changes its formats often), jump to its end and
   // press Skip. The ad shares the <video> with the real video, so nothing else
   // about it (volume, speed) is touched.
@@ -164,13 +344,14 @@
   };
   // Ad slots: sponsored cards in feeds and search, the home masthead, watch-page
   // sidebar and companion ads, product shelves, player overlays and Premium promos.
+  // Not #player-ads itself: YouTube looks whether that box is hidden. What it holds is.
   var AD_RULES = [
     "ytd-ad-slot-renderer", "ytd-rich-item-renderer:has(ytd-ad-slot-renderer)",
     "ytd-rich-section-renderer:has(ytd-ad-slot-renderer)", "ytd-in-feed-ad-layout-renderer",
     "#masthead-ad", "ytd-banner-promo-renderer", "ytd-video-masthead-ad-v3-renderer", "ytd-statement-banner-renderer",
     "ytd-primetime-promo-renderer", "ytd-brand-video-singleton-renderer", "ytd-brand-video-shelf-renderer",
     "ytd-promoted-sparkles-web-renderer", "ytd-promoted-sparkles-text-search-renderer", "ytd-promoted-video-renderer",
-    "ytd-display-ad-renderer", "ytd-search-pyv-renderer", "ytd-companion-slot-renderer", "#player-ads",
+    "ytd-display-ad-renderer", "ytd-search-pyv-renderer", "ytd-companion-slot-renderer",
     "ytd-player-legacy-desktop-watch-ads-renderer", "ytd-merch-shelf-renderer",
     'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
     ".ytp-ad-overlay-container", ".ytp-ad-image-overlay", ".ytp-featured-product", "ytd-mealbar-promo-renderer",
