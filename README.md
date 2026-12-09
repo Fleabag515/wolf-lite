@@ -215,7 +215,9 @@ node --test wolf-shell/js-tests/*.test.js    # tests for the page scripts
 cargo run --release -p wl-adblock --example bench
 ```
 
-CI runs the tests on Windows and Linux for every change, and builds Linux packages and release drafts. To publish a release, see [`docs/UPDATES.md`](docs/UPDATES.md).
+CI runs the tests on Windows and Linux for every change, and builds Linux packages and release drafts.
+
+Two checks run the page scripts in a real, hidden browser instead of a fake page: dimming on a local test page, and ad removal on real YouTube. They aren't part of CI. Reach for the second one when YouTube's ads or slow starts come back: see [`rust/wolf-shell/js-tests/live/`](rust/wolf-shell/js-tests/live/). To publish a release, see [`docs/UPDATES.md`](docs/UPDATES.md).
 
 ## License
 

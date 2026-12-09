@@ -1,0 +1,121 @@
+<!doctype html>
+<!-- The page dim-live.js opens. Each part is one way a site recolors what dim.js has
+     already dimmed; run() changes the page the way a site would and reports the colors
+     the browser ends up painting. -->
+<html><head><meta charset="utf-8"><title>dim test</title>
+<style>
+  body { background: #fff; margin: 20px; font: 14px sans-serif; }
+  /* YouTube's seek-bar dot: red, and yellow while its player has the class for an ad */
+  .player { background: #111; padding: 20px; width: 300px; }
+  .dot { width: 40px; height: 40px; border-radius: 50%; background: #f03; }
+  .player.ad .dot { background: #fc0; }
+  /* a site that fades its backgrounds (and something else along with them) */
+  .fade { transition: background-color .3s, opacity .3s; background: #fff; padding: 10px; width: 300px; }
+  .fade.off { background: #222; opacity: .5; }
+  /* a state carried by an attribute, not a class */
+  .tab { background: #333; color: #ccc; display: inline-block; padding: 6px 12px; }
+  .tab[aria-selected="true"] { background: #fff; color: #000; }
+  .pseudo::before { content: ""; display: block; width: 30px; height: 10px; background: #fff; }
+  /* a big page, recolored from the top */
+  .cell { display: inline-block; width: 6px; height: 6px; background: #fafafa; }
+  body[data-mode="b"] .cell.odd { background: #181818; }
+</style></head>
+<body>
+  <div class="player ad" id="player"><div class="dot" id="dot"></div></div>
+  <div class="fade" id="fade">fades</div>
+  <div id="tabs"><span class="tab" id="t1" aria-selected="true">one</span><span class="tab" id="t2" aria-selected="false">two</span></div>
+  <div class="pseudo" id="ps1"></div><div class="pseudo" id="ps2"></div>
+  <div id="grid"></div>
+<script>
+  var cells = "";
+  for (var i = 0; i < 6000; i++) cells += '<i class="cell' + (i % 2 ? " odd" : "") + '"></i>';
+  document.getElementById("grid").innerHTML = cells;
+  window.WL_PORT = 1; window.WL_DIM = 30; // what the shell sets before its scripts: dimming at 30%
+</script>
+<script src="dim.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const bg = (el) => getComputedStyle(el).backgroundColor;
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const frames = async (n) => { for (let i = 0; i < n; i++) await frame(); };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const brightness = (c) => { const m = c.match(/[\d.]+/g).map(Number); return Math.round(0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]); };
+  async function run() {
+    const out = {};
+    await frames(3);
+    out.body = bg(document.body);
+
+    // the dot: dimmed while yellow, then the ad ends, then another ad
+    out.dotDuringAd = bg($("dot"));
+    $("player").classList.remove("ad");
+    await frames(2);
+    out.dotAfterAd = bg($("dot"));
+    out.dotStillMarked = $("dot").hasAttribute("data-wl-dim");
+    $("player").classList.add("ad");
+    await frames(2);
+    out.dotNextAd = bg($("dot"));
+    $("player").classList.remove("ad");
+    await frames(2);
+    out.dotAtEnd = bg($("dot"));
+
+    // a fading background, checked six times without changing: it must stay exactly as it is
+    const f = $("fade"), seen = new Set();
+    for (let i = 0; i < 6; i++) { f.setAttribute("data-x", i); await frame(); seen.add(bg(f)); await frame(); seen.add(bg(f)); }
+    out.fadeColorsSeenWhileUnchanged = [...seen];
+    // it turns dark: the site's own fades (color and opacity) must run
+    f.classList.add("off");
+    await frames(3);
+    out.opacityMidFade = Number(getComputedStyle(f).opacity);
+    await sleep(450);
+    out.fadeDark = bg(f);
+    out.fadeDarkOpacity = getComputedStyle(f).opacity;
+    // and light again: never brighter than the dimmed color on the way
+    f.classList.remove("off");
+    let brightest = 0;
+    for (let i = 0; i < 25; i++) { await frame(); brightest = Math.max(brightest, brightness(bg(f))); }
+    await sleep(300);
+    out.brightestOnTheWayBack = brightest;
+    out.fadeLightAgain = bg(f);
+
+    // a state carried by an attribute
+    out.tabsAtFirst = [bg($("t1")), bg($("t2"))];
+    $("t1").setAttribute("aria-selected", "false"); $("t2").setAttribute("aria-selected", "true");
+    await frames(2);
+    out.tabsSwitched = [bg($("t1")), bg($("t2"))];
+    $("t2").setAttribute("aria-selected", "false"); $("t1").setAttribute("aria-selected", "true");
+    await frames(2);
+    out.tabsSwitchedBack = [bg($("t1")), bg($("t2"))];
+
+    // ::before rules are shared, and checking again adds none
+    out.pseudoColor = getComputedStyle($("ps1"), "::before").backgroundColor;
+    out.pseudoRules = $("wl-dim-style").sheet.cssRules.length;
+    for (let i = 0; i < 5; i++) { $("ps1").setAttribute("data-x", i); await frames(2); }
+    out.pseudoRulesAfterFiveChecks = $("wl-dim-style").sheet.cssRules.length;
+
+    // a change on <body> with 6000 dimmed cells below it: followed over a few frames, none of them long
+    out.cellsDimmed = document.querySelectorAll(".cell[data-wl-dim]").length;
+    let last = performance.now(), worst = 0, n = 0;
+    const tick = (t) => { worst = Math.max(worst, t - last); last = t; if (++n < 90) requestAnimationFrame(tick); };
+    requestAnimationFrame((t) => { last = t; requestAnimationFrame(tick); });
+    await frames(2);
+    const t0 = performance.now();
+    document.body.setAttribute("data-mode", "b");
+    let followedAt = null;
+    for (let i = 0; i < 80; i++) {
+      await frame();
+      if (followedAt === null && document.querySelectorAll(".cell.odd[data-wl-dim]").length === 0) followedAt = Math.round(performance.now() - t0);
+    }
+    out.darkCellsStillDimmed = document.querySelectorAll(".cell.odd[data-wl-dim]").length;
+    out.lightCellsDimmed = document.querySelectorAll(".cell:not(.odd)[data-wl-dim]").length;
+    out.msUntilAllFollowed = followedAt;
+    out.longestFrameMs = Math.round(worst);
+
+    // off: nothing of ours left
+    window.__wlDim(0);
+    out.marksLeftWhenOff = document.querySelectorAll("[data-wl-dim],[data-wl-dim-g],[data-wl-dim-p],[data-wl-dim-w]").length;
+    out.bodyWhenOff = bg(document.body);
+    out.dotWhenOff = bg($("dot"));
+    return out;
+  }
+</script>
+</body></html>
