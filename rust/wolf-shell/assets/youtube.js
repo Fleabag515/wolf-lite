@@ -120,7 +120,10 @@
   function ask(o) {
     if (!S.block_ads || !WWW || at >= FLAGS.length || !o || typeof o !== "object") return o;
     var c = o.context && o.context.client, both = !!(o.playerRequest && o.watchNextRequest), req = both ? o.playerRequest : o;
-    if (!c || c.clientName !== "WEB" || !req.videoId || !req.playbackContext) return o;
+    // Only the player's own request says how the video will be played (contentPlaybackContext).
+    // The related list's request has a videoId too, and its params mean something else.
+    var plays = req.playbackContext && req.playbackContext.contentPlaybackContext;
+    if (!c || c.clientName !== "WEB" || !req.videoId || !plays) return o;
     if (/^YAHIAQ/.test(req.params || "")) return o; // a hover preview: those have no ads
     asked = req.videoId;
     // copies: YouTube's own objects are left as they are

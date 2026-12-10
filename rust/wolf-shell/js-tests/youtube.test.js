@@ -111,6 +111,7 @@ function fetching(href, replies, extra) {
   return Object.assign(p, { sent, last: () => sent[sent.length - 1] });
 }
 const WEB = { client: { clientName: "WEB", clientVersion: "2" } };
+const PLAYS = { contentPlaybackContext: { vis: 0 } }; // what marks a request as the player's own
 const AD_DATA = { responseContext: {}, playabilityStatus: { status: "OK" }, adPlacements: [{ x: "é" }], adSlots: [2], playerAds: [3], adBreakHeartbeatParams: "h", videoDetails: { videoId: "abc", title: "Ünïcode ✓" } };
 // A player as YouTube's page has it, showing `id`; the list returned collects what it is told to load.
 function player(p, id) {
@@ -125,20 +126,22 @@ function player(p, id) {
 test("ads: a watch page asks for a video's data without ads; other requests, and YouTube's own objects, are left alone", () => {
   const p = page("https://www.youtube.com/watch?v=abc"), str = p.ctx.JSON.stringify;
   // moving to another video: one request for the player's data and the related list
-  const combined = { context: WEB, playerRequest: { videoId: "abc", playbackContext: { vis: 0 } }, watchNextRequest: { videoId: "abc" } };
+  const combined = { context: WEB, playerRequest: { videoId: "abc", playbackContext: PLAYS }, watchNextRequest: { videoId: "abc" } };
   assert.strictEqual(JSON.parse(str(combined)).playerRequest.params, "oAEBogYBLg", "the flag is the request's params");
   assert.deepStrictEqual(JSON.parse(str(combined)).watchNextRequest, { videoId: "abc" });
   assert.strictEqual(combined.playerRequest.params, undefined, "YouTube's own object is not changed");
   // the player asking by itself, with params of its own (a video opened from search): the flag is added to them
-  const own = { context: WEB, videoId: "abc", playbackContext: {}, params: "ugUEEgJlbg%3D%3D" };
+  const own = { context: WEB, videoId: "abc", playbackContext: PLAYS, params: "ugUEEgJlbg%3D%3D" };
   const merged = Buffer.from(JSON.parse(str(own)).params, "base64url");
   assert.deepStrictEqual(merged, Buffer.concat([Buffer.from("ugUEEgJlbg==", "base64"), Buffer.from("oAEBogYBLg", "base64url")]), "both sets of protobuf fields, theirs first");
   assert.strictEqual(own.params, "ugUEEgJlbg%3D%3D");
   // not for these
   const same = (o, why) => assert.deepStrictEqual(JSON.parse(str(o)), o, why);
-  same({ context: WEB, videoId: "abc", playbackContext: {}, params: "YAHIAQE%3D" }, "a hover preview already has no ads");
-  same({ context: { client: { clientName: "WEB_EMBEDDED_PLAYER" } }, videoId: "abc", playbackContext: {} }, "an embedded player");
-  same({ context: WEB, playerRequest: { videoId: "abc", playbackContext: {} }, params: "x" }, "Shorts");
+  same({ context: WEB, videoId: "abc", playbackContext: PLAYS, params: "YAHIAQE%3D" }, "a hover preview already has no ads");
+  same({ context: { client: { clientName: "WEB_EMBEDDED_PLAYER" } }, videoId: "abc", playbackContext: PLAYS }, "an embedded player");
+  same({ context: WEB, playerRequest: { videoId: "abc", playbackContext: PLAYS }, params: "x" }, "Shorts");
+  same({ context: WEB, videoId: "abc", racyCheckOk: false, captionsRequested: false }, "the related list's own request");
+  same({ context: WEB, videoId: "abc", playbackContext: { vis: 0, lactMilliseconds: "-1" }, params: "x" }, "also when it says a little about playback");
   same({ context: WEB, browseId: "FEwhat_to_watch" }, "the home page");
   assert.strictEqual(str({ a: [1, "x"] }, null, 1), JSON.stringify({ a: [1, "x"] }, null, 1), "anything else, with every argument passed on");
   assert.strictEqual(str(undefined), undefined);
@@ -149,7 +152,7 @@ test("ads: a watch page asks for a video's data without ads; other requests, and
   // turned off, and on YouTube Music: requests as YouTube wrote them
   p.ctx.__wlYT({ block_ads: false });
   same(combined, "ad removal off");
-  same({ context: { client: { clientName: "WEB" } }, videoId: "abc", playbackContext: {} }, "ad removal off");
+  same({ context: { client: { clientName: "WEB" } }, videoId: "abc", playbackContext: PLAYS }, "ad removal off");
   const music = page("https://music.youtube.com/watch?v=abc");
   assert.deepStrictEqual(JSON.parse(music.ctx.JSON.stringify(own)), own);
 });
@@ -244,7 +247,7 @@ test("ads: if YouTube refuses the flag, the next one is tried, then none; a vide
   const p = fetching("https://www.youtube.com/watch?v=abc", replies);
   const loads = player(p, "abc");
   // what a request for video `id` would carry, and what happens when YouTube answers it with `status`
-  const flag = (id) => JSON.parse(p.ctx.JSON.stringify({ context: WEB, videoId: id, playbackContext: {} })).params;
+  const flag = (id) => JSON.parse(p.ctx.JSON.stringify({ context: WEB, videoId: id, playbackContext: PLAYS })).params;
   const answer = async (status, id) => {
     loads.showing = id;
     replies["/youtubei/v1/player"] = reply(status, id);
@@ -272,7 +275,7 @@ test("ads: if YouTube refuses the flag, the next one is tried, then none; a vide
 
   // a video that can't be played whatever is asked: both flags and no flag are tried, then all is as before
   const q = fetching("https://www.youtube.com/watch?v=abc", replies), again = player(q, "abc");
-  const qflag = (id) => JSON.parse(q.ctx.JSON.stringify({ context: WEB, videoId: id, playbackContext: {} })).params;
+  const qflag = (id) => JSON.parse(q.ctx.JSON.stringify({ context: WEB, videoId: id, playbackContext: PLAYS })).params;
   const qanswer = async (status, id) => { replies["/youtubei/v1/player"] = reply(status, id); await (await q.ctx.fetch("/youtubei/v1/player")).text(); q.tickTimers(); };
   qflag("abc");
   await qanswer("UNPLAYABLE", "abc");
@@ -328,7 +331,7 @@ test("ads: an XHR for video data is cleaned too, and so is a blank frame YouTube
   vm.runInContext(src, blank);
   assert.notStrictEqual(blank.fetch, before, "its fetch is hooked");
   assert.ok(!("adPlacements" in JSON.parse(await (await blank.fetch("/youtubei/v1/player")).text())));
-  assert.strictEqual(JSON.parse(blank.JSON.stringify({ context: WEB, videoId: "abc", playbackContext: {} })).params, "oAEBogYBLg");
+  assert.strictEqual(JSON.parse(blank.JSON.stringify({ context: WEB, videoId: "abc", playbackContext: PLAYS })).params, "oAEBogYBLg");
   assert.strictEqual(blank.__wlYT, undefined, "and nothing else of the YouTube script runs there");
   // a blank frame anywhere else is left alone
   const elsewhere = { location: { hostname: "", href: "about:blank" }, parent: page("https://example.com/").ctx, fetch: before, JSON: { stringify: JSON.stringify }, Object };
