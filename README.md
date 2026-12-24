@@ -46,7 +46,7 @@
 
 ### Start page and search
 
-<img src="docs/media/start.jpg" width="900" alt="WolfLite's start page: a large clock over a night sky, a search box, a row of site shortcuts, four YouTube videos with progress bars under Continue watching, then recent pages and bookmarks">
+<img src="docs/media/start.jpg" width="900" alt="WolfLite's start page after a restart: the bookmarks bar, a large clock over a night sky, a search box, a row of site shortcuts, the tabs from last time, and four YouTube videos with progress bars under Continue watching">
 
 Every new tab opens on a night sky with the time, one search box and a row of shortcuts. Below that:
 
