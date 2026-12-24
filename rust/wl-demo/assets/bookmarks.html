@@ -22,10 +22,20 @@
 
   .btn-icon.danger:hover { color: var(--danger); background: var(--danger-soft); }
 
+  .list-row { cursor: default; }
   .list-row:hover { background: var(--surface-2); }
   .row-icon { color: var(--text-3); }
-  a.list-row-title { display: block; color: var(--text); }
+  a.list-row-title { display: block; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   a.list-row-title:hover { text-decoration: underline; text-underline-offset: 2px; }
+  .list-row-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list-row input { height: 28px; }
+  .folder { cursor: pointer; }
+  .folder .turn { width: 12px; height: 12px; margin-right: -4px; color: var(--text-3); transition: transform var(--dur-fast) var(--ease); }
+  .folder.open .turn { transform: rotate(90deg); }
+  .inside { margin-left: 28px; }
+  .inside .none { padding: var(--space-3) var(--space-4); color: var(--text-3); font-size: var(--fs-sm); }
+  .before { box-shadow: 0 -2px 0 var(--accent); }
+  .into { background: var(--accent-soft) !important; }
 
   .empty { margin-top: 0; padding: var(--space-10) var(--space-6); font-size: var(--fs-base); }
   .empty .icon { display: block; margin: 0 auto var(--space-3); color: var(--text-3); }
@@ -39,12 +49,13 @@
       <a class="btn btn-ghost btn-sm" href="/start"><svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#home"/></svg>Start</a>
     </nav>
   </header>
-  <div class="meta">Bookmarks feed the unified search index. Use the star in the address bar to save a page.</div>
+  <div class="meta">The star in the address bar, or Ctrl+D, saves a page. Drag a row to move it, or onto a folder to put it in there. Ctrl+Shift+B shows or hides the bar.</div>
   <div class="toolbar">
     <label class="search">
       <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#search"/></svg>
-      <input type="search" placeholder="Filter bookmarks" aria-label="Filter bookmarks">
+      <input type="search" id="find" placeholder="Find a bookmark" aria-label="Find a bookmark">
     </label>
+    <button class="btn secondary" id="new"><svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#folder"/></svg>New folder</button>
   </div>
   <div id="list"></div>
 <script>
@@ -52,37 +63,94 @@ const api = (p) => fetch('http://127.0.0.1:' + window.WL_PORT + p).then(r => r.j
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const safeUrl = (u) => /^(https?:\/\/|about:)/i.test(String(u)) ? String(u) : '#';
 
-async function load() {
-  const d = await api('/api/bookmarks');
-  const list = document.getElementById('list');
-  list.innerHTML = d.bookmarks.length
-    ? '<div class="list">' + d.bookmarks.map(b => `<div class="list-row">
-        <svg class="icon row-icon" aria-hidden="true"><use href="/icons.svg#globe"/></svg>
-        <div class="list-row-main"><a class="list-row-title" href="${esc(safeUrl(b.url))}">${esc(b.title.length > 60 ? b.title.slice(0, 60) + '…' : b.title)}</a>
-        <div class="list-row-meta">${esc(b.url)}</div></div>
-        <button class="btn-icon danger" data-url="${esc(b.url)}" title="Remove bookmark" aria-label="Remove bookmark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#trash"/></svg></button></div>`).join('') + '</div>'
-    : '<div class="empty"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#bookmark"/></svg>No bookmarks yet. Use the star in the address bar to save a page.</div>';
-  list.querySelectorAll('[data-url]').forEach(b => b.onclick = async () => {
-    if (b.disabled) return;          // toggle is not idempotent: a second click would re-add it
-    b.disabled = true;
-    await api('/api/bookmarks/toggle?url=' + encodeURIComponent(b.dataset.url));
-    load();
-  });
-}
-load().then(applyFilter);
+const change = (what, q) => api('/api/bookmarks/' + what + '?' + new URLSearchParams(q)).then(load);
+const list = document.getElementById('list'), find = document.getElementById('find');
+const icon = (n, c = '') => `<svg class="icon ${c}" aria-hidden="true"><use href="/icons.svg#${n}"/></svg>`;
+const button = (act, pic, say, c = '') => `<button class="btn-icon ${c}" data-act="${act}" title="${say}" aria-label="${say}">${icon(pic)}</button>`;
+const count = (l) => l.reduce((n, b) => n + (b.items ? count(b.items) : 1), 0);
+let marks = [], renaming = 0;
+const open = new Set();   // the folders that are open
 
-function applyFilter() {
-  const q = (document.querySelector('input[type=search],input[type=text]') || {value: ''}).value.trim().toLowerCase();
-  const rows = document.querySelectorAll('#list .list-row');
-  let shown = 0;
-  rows.forEach(r => { const hit = !q || r.textContent.toLowerCase().includes(q); r.hidden = !hit; if (hit) shown++; });
-  let n = document.getElementById('nomatch');
-  if (rows.length && !shown) {
-    if (!n) { n = document.createElement('div'); n.id = 'nomatch'; n.className = 'empty'; document.getElementById('list').appendChild(n); }
-    n.textContent = 'No matches.';
-  } else if (n) n.remove();
+function seek(id, l = marks, parent = 0) {
+  for (const b of l) {
+    const r = b.id === id ? { b, parent } : b.items && seek(id, b.items, b.id);
+    if (r) return r;
+  }
 }
-document.addEventListener('input', e => { if (e.target.matches('input')) applyFilter(); });
+function rows(l, q) {
+  return l.map(b => {
+    if (b.items) {
+      const inside = rows(b.items, q), shown = open.has(b.id) || !!q;
+      if (q && !inside) return '';
+      const n = count(b.items);
+      return `<div class="list-row folder${shown ? ' open' : ''}" data-id="${b.id}" draggable="${b.id !== renaming}">${icon('chevron-right', 'turn')}${icon('folder', 'row-icon')}
+        <div class="list-row-main">${name(b, `<div class="list-row-title">${esc(b.title)}</div>`)}<div class="list-row-meta">${n === 1 ? '1 bookmark' : n + ' bookmarks'}</div></div>
+        ${button('rename', 'edit', 'Rename')}${button('remove', 'trash', 'Remove the folder and what is in it', 'danger')}</div>
+        ${shown ? `<div class="inside">${inside || '<div class="none">Nothing in it yet</div>'}</div>` : ''}`;
+    }
+    if (q && !(b.title + ' ' + b.url).toLowerCase().includes(q)) return '';
+    return `<div class="list-row" data-id="${b.id}" draggable="${b.id !== renaming}">${icon('globe', 'row-icon')}
+      <div class="list-row-main">${name(b, `<a class="list-row-title" draggable="false" href="${esc(safeUrl(b.url))}">${esc(b.title)}</a>`)}<div class="list-row-meta">${esc(b.url)}</div></div>
+      ${button('rename', 'edit', 'Rename')}${button('remove', 'trash', 'Remove', 'danger')}</div>`;
+  }).join('');
+}
+const name = (b, normal) => b.id === renaming ? `<input type="text" id="name" value="${esc(b.title)}" aria-label="Name" spellcheck="false">` : normal;
+
+function draw() {
+  const q = find.value.trim().toLowerCase(), html = rows(marks, q);
+  list.innerHTML = html ? '<div class="list">' + html + '</div>'
+    : '<div class="empty">' + icon('bookmark', 'icon-lg') + (marks.length ? 'Nothing found.' : 'No bookmarks yet. Use the star in the address bar to save a page.') + '</div>';
+  const n = document.getElementById('name');
+  if (!n) return;
+  n.focus();
+  n.select();
+  const id = renaming;
+  n.onkeydown = (e) => { if (e.key === 'Enter') n.blur(); if (e.key === 'Escape') { n.value = ''; n.blur(); } };
+  n.onblur = () => { renaming = 0; const t = n.value.trim(); if (t && t !== seek(id).b.title) change('edit', { id, title: t }); else draw(); };
+}
+async function load() { marks = (await api('/api/bookmarks')).bookmarks; draw(); }
+load();
+find.addEventListener('input', draw);
+document.getElementById('new').onclick = async () => {
+  find.value = '';
+  renaming = (await api('/api/bookmarks/folder?title=New%20folder')).id;
+  load();
+};
+list.addEventListener('click', (e) => {
+  const r = e.target.closest('.list-row'), act = e.target.closest('[data-act]'), id = r && +r.dataset.id;
+  if (!r || e.target.closest('a, input')) return;
+  if (act && act.dataset.act === 'remove') return change('remove', { id });
+  if (act) { renaming = id; return draw(); }
+  if (r.classList.contains('folder')) { open.has(id) ? open.delete(id) : open.add(id); draw(); }
+});
+
+/* dragging: onto a folder puts it in there, onto the upper edge of a row moves it before that */
+let dragged = 0;
+const unmark = () => list.querySelectorAll('.before, .into').forEach(r => r.classList.remove('before', 'into'));
+function place(e) {
+  const r = e.target.closest('.list-row');
+  if (!r || +r.dataset.id === dragged) return null;
+  const box = r.getBoundingClientRect(), y = (e.clientY - box.top) / box.height;
+  return { r, into: r.classList.contains('folder') && y > .25 };
+}
+list.addEventListener('dragstart', (e) => { const r = e.target.closest('.list-row'); dragged = r ? +r.dataset.id : 0; e.dataTransfer.effectAllowed = 'move'; });
+list.addEventListener('dragend', () => { dragged = 0; unmark(); });
+list.addEventListener('dragover', (e) => {
+  if (!dragged) return;
+  e.preventDefault();
+  unmark();
+  const p = place(e);
+  if (p) p.r.classList.add(p.into ? 'into' : 'before');
+});
+list.addEventListener('drop', (e) => {
+  if (!dragged) return;
+  e.preventDefault();
+  const p = place(e), id = p && +p.r.dataset.id;
+  if (p) change('move', p.into ? { id: dragged, in: id } : { id: dragged, in: seek(id).parent, before: id });
+});
+// Changed in the toolbar meanwhile.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !renaming) load(); });
+window.addEventListener('focus', () => { if (!renaming) load(); });
 </script>
 </body>
 </html>

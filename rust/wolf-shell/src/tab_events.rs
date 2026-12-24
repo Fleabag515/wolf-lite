@@ -36,20 +36,7 @@ use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
 use wry::WebViewExtWindows;
 
-/// The toolbar shortcut a key press stands for, if any (`vk` is a Windows virtual-key code).
-pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
-    // Ctrl+Alt is AltGr on many keyboards: that types a character, it isn't a shortcut.
-    if !ctrl || alt {
-        return None;
-    }
-    match (vk, shift) {
-        (0x54, false) => Some("t"),     // T: new tab
-        (0x54, true) => Some("reopen"), // Shift+T: the tab closed last
-        (0x57, false) => Some("w"),     // W: close tab
-        (0x4C, false) => Some("l"),     // L: address bar
-        _ => None,
-    }
-}
+use crate::{address_change, shortcuts::shortcut};
 
 /// What to do with a page's request for a new window.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,18 +57,6 @@ pub fn new_window(uri: &str, user_initiated: bool, sized: bool) -> NewWindow {
         NewWindow::Tab
     } else {
         NewWindow::Popup
-    }
-}
-
-/// A page changed its own address from `before` to `now`: `None` if it's the same,
-/// `Some(true)` for a new page (a visit for history), `Some(false)` if only the part
-/// after '#' changed.
-pub fn address_change(before: &str, now: &str) -> Option<bool> {
-    let page = |u: &str| u.split('#').next().unwrap_or("").to_string();
-    if before == now {
-        None
-    } else {
-        Some(page(before) != page(now))
     }
 }
 
@@ -199,19 +174,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ctrl_t_w_l_and_ctrl_shift_t_are_shortcuts() {
-        assert_eq!(shortcut(0x54, true, false, false), Some("t"));
-        assert_eq!(shortcut(0x57, true, false, false), Some("w"));
-        assert_eq!(shortcut(0x4C, true, false, false), Some("l"));
-        assert_eq!(shortcut(0x54, false, false, false), None, "a plain T is typing");
-        assert_eq!(shortcut(0x54, true, true, false), Some("reopen"));
-        assert_eq!(shortcut(0x57, true, true, false), None, "Ctrl+Shift+W is something else");
-        assert_eq!(shortcut(0x4C, true, false, true), None, "Ctrl+Alt (AltGr) types a character");
-        assert_eq!(shortcut(0x52, true, false, false), None, "Ctrl+R stays with WebView2");
-        assert_eq!(shortcut(0x43, true, false, false), None, "Ctrl+C copies");
-    }
-
-    #[test]
     fn links_open_as_tabs_sign_in_windows_stay_popups_and_unasked_windows_are_blocked() {
         assert_eq!(new_window("https://github.com/x", true, false), NewWindow::Tab);
         assert_eq!(new_window("HTTP://example.com/", true, false), NewWindow::Tab);
@@ -219,15 +181,5 @@ mod tests {
         assert_eq!(new_window("about:blank", true, false), NewWindow::Popup);
         assert_eq!(new_window("https://ads.example.com/", false, false), NewWindow::Block);
         assert_eq!(new_window("https://ads.example.com/", false, true), NewWindow::Block);
-    }
-
-    #[test]
-    fn a_new_address_is_a_visit_but_a_jump_within_the_page_is_not() {
-        let a = "https://www.youtube.com/watch?v=aaa";
-        assert_eq!(address_change(a, "https://www.youtube.com/watch?v=bbb"), Some(true));
-        assert_eq!(address_change("https://www.youtube.com/", a), Some(true));
-        assert_eq!(address_change("https://en.wikipedia.org/wiki/Wolf", "https://en.wikipedia.org/wiki/Wolf#Diet"), Some(false));
-        assert_eq!(address_change("https://x.org/a#one", "https://x.org/a#two"), Some(false));
-        assert_eq!(address_change(a, a), None);
     }
 }

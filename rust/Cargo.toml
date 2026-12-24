@@ -1,8 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["wl-session", "wl-adblock", "wl-sponsorblock", "wl-search", "wl-import", "wl-update", "wl-demo", "wolf-shell"]
+members = ["wl-session", "wl-adblock", "wl-sponsorblock", "wl-search", "wl-import", "wl-update", "wl-net", "wl-demo", "wolf-shell"]
 
 [workspace.package]
 edition = "2021"
 license = "MPL-2.0"
-version = "0.2.6"
+version = "0.3.0"
+
+# Small and quick to load. WolfLite itself computes little; the web engine does the work.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true

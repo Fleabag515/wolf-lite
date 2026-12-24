@@ -119,6 +119,8 @@
   .videos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
   @media (max-width: 900px) { .videos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .video { display: block; min-width: 0; }
+  .videos:empty, .chips:empty { display: none; }
+  .videos:not(:empty) + .chips:not(:empty) { margin-top: var(--space-4); }
   .thumb {
     position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-lg);
     background: linear-gradient(135deg, #24305e, #121733); border: 1px solid var(--glass-line);
@@ -173,6 +175,7 @@
       <a href="/bookmarks">Bookmarks</a>
       <a href="/history">History</a>
       <a href="/addons">Add-ons</a>
+      <a href="#" id="private" role="button" title="Ctrl+Shift+N">Private window</a>
       <a href="/import">Import</a>
       <a href="/settings">Settings</a>
       <a href="/about">About</a>
@@ -197,9 +200,10 @@
       <section id="watching" hidden><h2>Continue watching</h2><div class="videos" id="videos"></div></section>
       <section id="last" hidden>
         <div class="head"><h2>Tabs from last time</h2><a href="#" id="reopen-all" role="button" hidden></a></div>
+        <div class="videos" id="last-videos"></div>
         <div class="chips wide" id="last-chips"></div>
       </section>
-      <section id="closed" hidden><h2>Recently closed</h2><div class="chips wide" id="closed-chips"></div></section>
+      <section id="closed" hidden><h2>Recently closed</h2><div class="videos" id="closed-videos"></div><div class="chips wide" id="closed-chips"></div></section>
       <div class="cols">
         <section id="recent" hidden><h2>Recently visited</h2><div class="list" id="recents"></div></section>
         <section id="marks" hidden><h2>Bookmarks</h2><div class="chips" id="chips"></div></section>
@@ -301,6 +305,32 @@ const LINKS = [
 $('links').innerHTML = LINKS.map(([t, u]) =>
   `<a href="${esc(u)}" title="${esc(t)}"><b>${esc(t.charAt(0))}</b>${esc(t)}</a>`).join('');
 
+// The YouTube video an address leads to, if any.
+function videoId(u) {
+  try {
+    const x = new URL(u);
+    if (x.hostname === 'youtu.be') return x.pathname.slice(1);
+    if (!/^(www|m)\.youtube\.com$/.test(x.hostname)) return null;
+    return x.pathname === '/watch' ? x.searchParams.get('v') : (x.pathname.match(/^\/shorts\/([\w-]+)/) || [])[1];
+  } catch { return null; }
+}
+// Started but not finished: at least 10 seconds in, more than 20 seconds left.
+const started = (v) => v.t >= 10 && (!v.dur || v.t < v.dur - 20);
+// A video as YouTube shows it: its picture, its length and how far you got. `tab`: the tab
+// from last time, or the closed one, that it was in.
+function card(v, tab) {
+  const go = new URL(tab ? tab.url : 'https://www.youtube.com/watch?v=' + encodeURIComponent(v.id));
+  if (started(v) && go.pathname === '/watch') go.searchParams.set('t', Math.floor(v.t) + 's');
+  const pct = v.dur ? Math.min(100, Math.round((v.t || 0) / v.dur * 100)) : 0;
+  const meta = [v.channel, v.dur && started(v) ? clock(v.dur - v.t) + ' left' : ''].filter(Boolean).join(' · ');
+  // A tab says "(3) Title - YouTube".
+  const title = v.title || (tab ? tab.title.replace(/^\(\d+\+?\)\s*/, '').replace(/ - YouTube$/, '') : '');
+  return `<a class="video" href="${esc(go.href)}"${tab ? ` data-closed="${Number(tab.id)}"` : ''} title="${esc(title)}">
+      <div class="thumb"><img src="https://i.ytimg.com/vi/${encodeURIComponent(v.id)}/mqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
+        ${v.dur ? `<em>${clock(v.dur)}</em><div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+      <div class="vt">${esc(title)}</div><div class="vc">${esc(meta)}</div></a>`;
+}
+
 async function fill() {
   const [w, r, b, c] = await Promise.all([
     api('/api/watching').catch(() => ({ videos: [] })),
@@ -309,17 +339,9 @@ async function fill() {
     api('/api/tabs/closed').catch(() => ({})),
   ]);
 
-  // Started but not finished: at least 10 seconds in, more than 20 seconds left.
-  const videos = (w.videos || []).filter(v => v.t >= 10 && (!v.dur || v.t < v.dur - 20)).slice(0, 4);
-  $('videos').innerHTML = videos.map(v => {
-    const id = encodeURIComponent(v.id);
-    const pct = v.dur ? Math.min(100, Math.round(v.t / v.dur * 100)) : 0;
-    const meta = [v.channel, v.dur ? clock(v.dur - v.t) + ' left' : ''].filter(Boolean).join(' · ');
-    return `<a class="video" href="https://www.youtube.com/watch?v=${id}&t=${Math.floor(v.t)}s" title="${esc(v.title)}">
-      <div class="thumb"><img src="https://i.ytimg.com/vi/${id}/mqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
-        ${v.dur ? `<em>${clock(v.dur)}</em><div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
-      <div class="vt">${esc(v.title)}</div><div class="vc">${esc(meta)}</div></a>`;
-  }).join('');
+  const seen = new Map((w.videos || []).map(v => [v.id, v]));
+  const videos = [...seen.values()].filter(started).slice(0, 4);
+  $('videos').innerHTML = videos.map(v => card(v)).join('');
   $('watching').hidden = !videos.length;
 
   const recents = (r.recents || []).filter(x => !/^https?:\/\/(www\.)?youtube\.com\/watch/.test(x.url));
@@ -331,21 +353,33 @@ async function fill() {
   }).join('');
   $('recent').hidden = !recents.length;
 
-  const marks = (b.bookmarks || []).filter(m => safeUrl(m.url) !== '#').slice(0, 8);
+  const flat = (l) => l.flatMap(m => m.items ? flat(m.items) : m);
+  const marks = flat(b.bookmarks || []).filter(m => safeUrl(m.url) !== '#').slice(0, 8);
   $('chips').innerHTML = marks.map(m =>
     `<a class="chip" href="${esc(m.url)}" title="${esc(m.url)}">${mono(m.url, m.title)}<span>${esc(m.title || host(m.url))}</span></a>`).join('');
   $('marks').hidden = !marks.length;
 
-  // The tabs from last time, until they are brought back, and tabs you closed: while the
-  // former are offered, only those closed since.
-  const last = c.last || [], closed = (c.closed || []).filter(t => !last.length || t.ts >= c.last_ts).slice(0, last.length ? 4 : 8);
+  // The tabs from last time, until they are brought back, and tabs you closed, then or now.
+  const last = c.last || [], closed = c.closed || [];
   const chip = (t) => `<a class="chip" href="${esc(safeUrl(t.url))}" data-closed="${Number(t.id)}" title="${esc(t.title + '\n' + t.url)}">${mono(t.url, t.title)}<span>${esc(t.title || host(t.url))}</span></a>`;
-  $('last-chips').innerHTML = last.slice(0, 8).map(chip).join('');
+  // YouTube videos among them look like the ones above, and none is shown twice.
+  const shown = new Set(videos.map(v => v.id));
+  const lay = (name, tabs, most) => {
+    const cards = [], chips = [];
+    for (const t of tabs) {
+      const id = videoId(t.url);
+      if (!id) chips.push(chip(t));
+      else if (!shown.has(id)) { shown.add(id); cards.push(card({ id, ...seen.get(id) }, t)); }
+    }
+    $(name + '-videos').innerHTML = cards.slice(0, most).join('');
+    $(name + '-chips').innerHTML = chips.slice(0, most).join('');
+    return cards.length + chips.length;
+  };
+  const lastShown = lay('last', last, 8);
   $('reopen-all').hidden = last.length < 2;
   $('reopen-all').textContent = `Reopen all ${last.length}`;
-  $('last').hidden = !last.length;
-  $('closed-chips').innerHTML = closed.map(chip).join('');
-  $('closed').hidden = !closed.length;
+  $('last').hidden = !lastShown && last.length < 2;
+  $('closed').hidden = !lay('closed', closed, last.length ? 4 : 8);
 
   document.body.classList.toggle('quiet', !videos.length && !recents.length && !marks.length && !last.length && !closed.length);
 }
@@ -354,9 +388,10 @@ document.querySelector('.dash').addEventListener('click', async (e) => {
   const a = e.target.closest('[data-closed]');
   if (!a || e.ctrlKey || e.shiftKey) return;
   e.preventDefault();
-  const r = await api('/api/tabs/reopen?here=1&id=' + a.dataset.closed).catch(() => ({}));
-  navTo(r.url || a.href);
+  await api('/api/tabs/reopen?here=1&id=' + a.dataset.closed).catch(() => {});   // off the list
+  navTo(a.href);
 });
+$('private').addEventListener('click', (e) => { e.preventDefault(); api('/api/window/private'); });
 // All of them, in place of this start page.
 $('reopen-all').addEventListener('click', (e) => {
   e.preventDefault();

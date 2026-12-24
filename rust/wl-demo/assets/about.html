@@ -36,10 +36,10 @@
     <img src="/wolf-mark.svg" alt="WolfLite">
     <div>
       <h1 class="title">WolfLite</h1>
-      <div class="small faint version">Version 0.1.0</div>
+      <div class="small faint version" id="version">&nbsp;</div>
     </div>
   </header>
-  <p class="lead tagline">LibreWolf, minus the weight. Component demo shell.</p>
+  <p class="lead tagline">A small, private web browser.</p>
 
   <section class="section" aria-labelledby="principles-title">
     <h2 class="section-title" id="principles-title">Principles</h2>
@@ -47,25 +47,25 @@
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title">No telemetry</div>
-          <div class="list-row-meta">No usage data, view counts or user IDs leave this machine.</div>
+          <div class="list-row-meta">No usage data, crash reports or account. Nothing says who you are.</div>
         </div>
       </div>
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title">Built-in blocking</div>
-          <div class="list-row-meta">Network and cosmetic filtering run natively, with no extension to install.</div>
+          <div class="list-row-meta">Requests to the big ad and tracking networks are stopped before they are made, with no add-on to install.</div>
         </div>
       </div>
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title">SponsorBlock</div>
-          <div class="list-row-meta">Sponsor segments are skipped using a 4-character hash prefix, so the video ID stays on this machine.</div>
+          <div class="list-row-meta">Sponsor segments are skipped. Only the first 4 characters of a hash are sent to find them, so the video stays your business.</div>
         </div>
       </div>
       <div class="list-row">
         <div class="list-row-main">
-          <div class="list-row-title">Local-first search</div>
-          <div class="list-row-meta">History, bookmarks, tabs and downloads are searched on this machine. Suggestions are never sent until you press Enter.</div>
+          <div class="list-row-title">Search</div>
+          <div class="list-row-meta">Your history, bookmarks and tabs are searched on this computer. Predictions come from DuckDuckGo and can be turned off in Settings.</div>
         </div>
       </div>
     </div>
@@ -81,8 +81,9 @@
     <div class="legal">
       <p><b>WolfLite</b> code: Mozilla Public License 2.0.</p>
       <p><b>Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from <a href="https://sponsor.ajay.app/">https://sponsor.ajay.app/</a></b></p>
-      <p>Engine lineage: <b>adblock</b> crate (Brave adblock-rust, MPL-2.0) — the same lineage Firefox ships in-tree as etp_engine. Build tooling base: LibreWolf (MPL-2.0). Filter lists are runtime data under their own licenses.</p>
-      <p><b>WolfLite is not affiliated with Mozilla or the LibreWolf project.</b></p>
+      <p>Pages are shown by the web engine of your system: Microsoft Edge WebView2 on Windows, WebKitGTK on Linux.</p>
+      <p>Tor is made by the <a href="https://www.torproject.org/">Tor Project</a> and comes from there when you switch on "Hide my address" in a private window. It isn't part of WolfLite.</p>
+      <p><b>WolfLite is not affiliated with Mozilla, the LibreWolf project or the Tor Project.</b></p>
     </div>
   </section>
 
@@ -92,12 +93,12 @@
 <script>
 (async () => {
   const s = await fetch('http://127.0.0.1:' + window.WL_PORT + '/api/stats').then(r => r.json());
+  document.getElementById('version').textContent = 'Version ' + s.version;
   document.getElementById('stats').innerHTML = [
-    ['Network filter rules (demo set)', s.network_rules],
-    ['Cosmetic rules (demo set)', s.cosmetic_rules],
-    ['SponsorBlock cache (hash prefixes)', s.sb_cache_prefixes],
+    ['Ad and tracking networks blocked', s.networks],
+    ['Videos with known sponsor segments', s.sb_cache_prefixes],
     ['History entries this session', s.history_entries],
-    ['Blocking exceptions', s.exceptions],
+    ['Sites where nothing is blocked', s.exceptions],
   ].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join('');
 })();
 </script>

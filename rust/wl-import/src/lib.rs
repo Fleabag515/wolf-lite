@@ -5,7 +5,8 @@
 //!
 //! Passwords, cookies and payment data are deliberately NOT read.
 
-use rusqlite::{Connection, OpenFlags};
+mod sqlite;
+use sqlite::Db;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,8 @@ pub struct Item {
     pub title: String,
     pub url: String,
     pub ts: u64,
+    /// The folder a bookmark was in, outermost first. Empty for the bookmarks bar itself.
+    pub folder: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -235,9 +238,12 @@ pub fn parse_profiles_ini(ini: &str) -> Vec<(String, String, bool)> {
     out
 }
 
-/// Flatten a Chromium `Bookmarks` JSON file.
+const OTHER: &str = "Other bookmarks";
+const MOBILE: &str = "Mobile bookmarks";
+
+/// The bookmarks in a Chromium `Bookmarks` JSON file, each with the folder it is in.
 pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
-    fn walk(v: &serde_json::Value, out: &mut Vec<Item>) {
+    fn walk(v: &serde_json::Value, folder: &[String], out: &mut Vec<Item>) {
         match v["type"].as_str() {
             Some("url") => {
                 if let Some(url) = v["url"].as_str().filter(|u| is_web_url(u)) {
@@ -246,12 +252,16 @@ pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
                         title: v["name"].as_str().unwrap_or(url).to_string(),
                         url: url.to_string(),
                         ts: webkit_to_unix(added),
+                        folder: folder.to_vec(),
                     });
                 }
             }
             _ => {
-                if let Some(kids) = v["children"].as_array() {
-                    kids.iter().for_each(|k| walk(k, out));
+                for k in v["children"].as_array().into_iter().flatten() {
+                    match (k["type"].as_str(), k["name"].as_str()) {
+                        (Some("folder"), Some(name)) => walk(k, &[folder, &[name.to_string()]].concat(), out),
+                        _ => walk(k, folder, out),
+                    }
                 }
             }
         }
@@ -259,7 +269,14 @@ pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
     let mut out = Vec::new();
     if let Ok(root) = serde_json::from_str::<serde_json::Value>(json) {
         if let Some(roots) = root["roots"].as_object() {
-            roots.values().for_each(|r| walk(r, &mut out));
+            for (name, r) in roots {
+                let folder = match name.as_str() {
+                    "bookmark_bar" => vec![],
+                    "synced" => vec![MOBILE.to_string()],
+                    _ => vec![OTHER.to_string()],
+                };
+                walk(r, &folder, &mut out);
+            }
         }
     }
     out
@@ -271,7 +288,7 @@ pub fn webkit_to_unix(t: i64) -> u64 {
 }
 
 /// Copy a (possibly locked) SQLite DB, plus its WAL, to a temp file and open it read-only.
-fn open_copy(src: &Path) -> Result<(Connection, Vec<PathBuf>), String> {
+fn open_copy(src: &Path) -> Result<(Db, Vec<PathBuf>), String> {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!("wl-import-{}-{}.sqlite", std::process::id(), n));
@@ -284,9 +301,7 @@ fn open_copy(src: &Path) -> Result<(Connection, Vec<PathBuf>), String> {
             made.push(tw);
         }
     }
-    let conn = Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .or_else(|_| Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_ONLY))
-        .map_err(|e| e.to_string())?;
+    let conn = Db::open(&tmp, true).or_else(|_| Db::open(&tmp, false))?;
     made.push(PathBuf::from(format!("{}-shm", tmp.display())));
     Ok((conn, made))
 }
@@ -303,21 +318,41 @@ fn firefox_bookmark_count(dir: &Path) -> Option<usize> {
 
 fn firefox_bookmarks(dir: &Path) -> Result<Vec<Item>, String> {
     let (conn, files) = open_copy(&dir.join("places.sqlite"))?;
-    let r = (|| -> rusqlite::Result<Vec<Item>> {
-        let mut st = conn.prepare(
-            "SELECT COALESCE(b.title, p.title, p.url), p.url, COALESCE(b.dateAdded, 0)
+    let r = (|| {
+        // Each folder: its name, and the folder it is in. The outermost ones have fixed marks.
+        let folders: std::collections::HashMap<i64, (i64, String, String)> = conn
+            .rows("SELECT id, parent, COALESCE(title, ''), COALESCE(guid, '') FROM moz_bookmarks WHERE type = 2", None, |r| Some((r.int(0), (r.int(1), r.text(2)?, r.text(3)?))))?
+            .into_iter()
+            .collect();
+        // None: under "tags", which lists bookmarks that are somewhere else too.
+        let path = |mut id: i64| {
+            let mut out = Vec::new();
+            for _ in 0..100 {
+                let Some((parent, name, guid)) = folders.get(&id) else { break };
+                match guid.as_str() {
+                    "root________" | "toolbar_____" => break,
+                    "tags________" => return None,
+                    "menu________" => out.push("Bookmarks menu".to_string()),
+                    "unfiled_____" => out.push(OTHER.to_string()),
+                    "mobile______" => out.push(MOBILE.to_string()),
+                    _ => out.push(name.clone()),
+                }
+                id = *parent;
+            }
+            out.reverse();
+            Some(out)
+        };
+        conn.rows(
+            "SELECT COALESCE(b.title, p.title, p.url), p.url, COALESCE(b.dateAdded, 0), b.parent
              FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk
-             WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok(Item { title: r.get(0)?, url: r.get(1)?, ts: (r.get::<_, i64>(2)?.max(0) / 1_000_000) as u64 })
-        })?;
-        // one unreadable row must not abort the whole import
-        Ok(rows.filter_map(Result::ok).collect())
+             WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%') ORDER BY b.parent, b.position",
+            None,
+            |r| Some(Item { folder: path(r.int(3))?, title: r.text(0)?, url: r.text(1)?, ts: (r.int(2).max(0) / 1_000_000) as u64 }),
+        )
     })();
     drop(conn);
     cleanup(files);
-    r.map_err(|e| e.to_string())
+    r
 }
 
 fn query_history(dir: &Path, firefox: bool, limit: usize) -> Result<Vec<Item>, String> {
@@ -333,19 +368,14 @@ fn query_history(dir: &Path, firefox: bool, limit: usize) -> Result<Vec<Item>, S
           ORDER BY last_visit_time DESC LIMIT ?1", 0)
     };
     let (conn, files) = open_copy(&dir.join(file))?;
-    let r = (|| -> rusqlite::Result<Vec<Item>> {
-        let mut st = conn.prepare(sql)?;
-        let rows = st.query_map([limit as i64], |r| {
-            let t: i64 = r.get(2)?;
-            let ts = if div == 1 { (t / 1_000_000).max(0) as u64 } else { webkit_to_unix(t) };
-            Ok(Item { title: r.get(0)?, url: r.get(1)?, ts })
-        })?;
-        // one unreadable row must not abort the whole import
-        Ok(rows.filter_map(Result::ok).collect())
-    })();
+    let r = conn.rows(sql, Some(limit as i64), |r| {
+        let t = r.int(2);
+        let ts = if div == 1 { (t / 1_000_000).max(0) as u64 } else { webkit_to_unix(t) };
+        Some(Item { title: r.text(0)?, url: r.text(1)?, ts, folder: vec![] })
+    });
     drop(conn);
     cleanup(files);
-    r.map_err(|e| e.to_string())
+    r
 }
 
 /// Read one profile. `history_limit` caps how many recent visits are taken.
@@ -380,14 +410,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chromium_bookmarks_flatten_nested_folders() {
+    fn chromium_bookmarks_come_with_their_folders() {
         let j = r#"{"roots":{"bookmark_bar":{"type":"folder","children":[
             {"type":"url","name":"Rust","url":"https://rust-lang.org","date_added":"13300000000000000"},
-            {"type":"folder","children":[{"type":"url","name":"Local","url":"chrome://settings"},
+            {"type":"folder","name":"Dev","children":[{"type":"url","name":"Local","url":"chrome://settings"},
                                         {"type":"url","name":"GH","url":"https://github.com"}]}]},
-            "other":{"type":"folder","children":[]}}}"#;
+            "other":{"type":"folder","name":"x","children":[{"type":"folder","name":"In","children":[{"type":"url","name":"O","url":"https://o.test"}]}]}}}"#;
         let b = parse_chromium_bookmarks(j);
-        assert_eq!(b.len(), 2, "chrome:// urls are skipped");
+        assert_eq!(b.len(), 3, "chrome:// urls are skipped");
+        assert_eq!(b.iter().map(|b| b.folder.join("/")).collect::<Vec<_>>(), ["", "Dev", "Other bookmarks/In"]);
         assert_eq!(b[0].url, "https://rust-lang.org");
         assert!(b[0].ts > 1_600_000_000);
     }
@@ -419,22 +450,25 @@ mod tests {
     fn reads_chromium_and_firefox_history_from_real_sqlite() {
         let dir = std::env::temp_dir().join(format!("wl-import-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let c = Connection::open(dir.join("History")).unwrap();
-        c.execute_batch("CREATE TABLE urls(url TEXT,title TEXT,last_visit_time INTEGER,hidden INTEGER);
-            INSERT INTO urls VALUES('https://a.test','A',13300000000000000,0),('chrome://x','X',1,0),('https://h.test','H',1,1);").unwrap();
+        let c = Db::open(&dir.join("History"), true).unwrap();
+        c.run("CREATE TABLE urls(url TEXT,title TEXT,last_visit_time INTEGER,hidden INTEGER);
+            INSERT INTO urls VALUES('https://a.test','A',13300000000000000,0),('chrome://x','X',1,0),('https://h.test','H',1,1);");
         drop(c);
         let h = query_history(&dir, false, 10).unwrap();
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].url, "https://a.test");
 
-        let f = Connection::open(dir.join("places.sqlite")).unwrap();
-        f.execute_batch("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);
-            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER);
+        let f = Db::open(&dir.join("places.sqlite"), true).unwrap();
+        f.run("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);
+            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER,parent INTEGER,position INTEGER,guid TEXT);
             INSERT INTO moz_places VALUES(1,'https://f.test','F',1700000000000000);
-            INSERT INTO moz_bookmarks VALUES(1,1,1,'Fav',1700000000000000);").unwrap();
+            INSERT INTO moz_bookmarks VALUES(1,2,NULL,'',0,0,0,'root________'),(2,2,NULL,'menu',0,1,0,'menu________'),(3,2,NULL,'toolbar',0,1,1,'toolbar_____'),
+              (4,2,NULL,'tags',0,1,2,'tags________'),(5,2,NULL,'News',0,3,0,'abc'),(6,2,NULL,'a tag',0,4,0,'def'),
+              (11,1,1,'Fav',1700000000000000,5,0,'g'),(12,1,1,NULL,1700000000000000,6,0,'h');");
         drop(f);
         assert_eq!(query_history(&dir, true, 10).unwrap()[0].ts, 1_700_000_000);
-        assert_eq!(firefox_bookmarks(&dir).unwrap()[0].title, "Fav");
+        let b = firefox_bookmarks(&dir).unwrap();
+        assert_eq!(b.iter().map(|b| (b.title.as_str(), b.folder.join("/"))).collect::<Vec<_>>(), [("Fav", "News".to_string())], "in its folder, and not again under its tag");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -462,9 +496,9 @@ Name=default
 IsRelative=1
 Path=abc.default
 ").unwrap();
-        let c = Connection::open(ff.join("abc.default/places.sqlite")).unwrap();
-        c.execute_batch("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);
-            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER);").unwrap();
+        let c = Db::open(&ff.join("abc.default/places.sqlite"), true).unwrap();
+        c.run("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);
+            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER,parent INTEGER,position INTEGER,guid TEXT);");
         drop(c);
 
         let found = scan_candidates(&linux_candidates(&home, &home.join(".config")));

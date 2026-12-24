@@ -6,10 +6,10 @@
 //! Chrome one must be signed with the key its id is made from.
 
 use std::io::Read;
-use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use wl_net::{agent, ureq};
 
 const MOZILLA: &str = "https://addons.mozilla.org/api/v5/addons";
 const CHROME: &str = "https://clients2.google.com/service/update2/crx";
@@ -48,20 +48,6 @@ pub struct Package {
     pub public_key: Option<Vec<u8>>,
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        // The older kind of address first: where the newer kind (IPv6) is offered but goes
-        // nowhere, every request would wait for it to time out.
-        .resolver(|host: &str| {
-            let mut all: Vec<std::net::SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(host)?.collect();
-            all.sort_by_key(|a| a.is_ipv6());
-            Ok(all)
-        })
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(30))
-        .user_agent("WolfLite")
-        .build()
-}
 
 fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()

@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A small, private web browser for Windows and Linux.</b><br>
-  One 9 MB file. YouTube without ads. The big ad and tracking networks blocked. Nothing sent home.
+  One 3 MB file. YouTube without ads. The big ad and tracking networks blocked. Nothing sent home.
 </p>
 
 <p align="center">
@@ -35,9 +35,10 @@
 
 ## Why WolfLite
 
-- **Small.** The whole browser is a single file of about 9 MB. It uses the web engine your system already has (Microsoft Edge WebView2 on Windows, WebKitGTK on Linux), so there is nothing else to download.
-- **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer.
-- **Blocking built in.** The browser itself blocks the biggest ad and tracking networks (Google Analytics and Tag Manager, DoubleClick, Facebook, Criteo, Taboola, Outbrain and others), with no extension to find and trust. For now this is a short starter list. The blocking engine already handles the full EasyList and EasyPrivacy lists in tests, and loading them in the app is the next step. YouTube's ads are removed separately ([see below](#youtube-without-ads)).
+- **Small.** The whole browser is a single file of about 3 MB. It uses the web engine your system already has (Microsoft Edge WebView2 on Windows, WebKitGTK on Linux), so there is nothing else to download.
+- **Quick.** Ads and trackers are stopped before they are asked for, so pages full of them load sooner. A new tab is there at once, and tabs you aren't looking at take up less memory.
+- **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer. A [private window](#private-windows) keeps nothing at all, and can hide your address from the sites you visit.
+- **Blocking built in.** WolfLite stops requests to about 120 ad and tracking networks before they are made (Google Analytics and Tag Manager, DoubleClick, Criteo, Taboola, Outbrain and others), with no extension to find and trust. It's a short list of the big ones, kept by hand. If you want more, [add uBlock Origin](#add-ons-the-ones-made-for-firefox-included) on Windows. YouTube's ads are removed separately ([see below](#youtube-without-ads)).
 - **Easy on the eyes.** Bright pages can be dimmed, at the strength you choose, without breaking their images or colors.
 - **A calmer YouTube.** No video ads or sponsored videos, an even grid at the thumbnail size you choose, Shorts and clutter gone, and sponsor segments skipped.
 
@@ -45,15 +46,16 @@
 
 ### Start page and search
 
-<img src="docs/media/start.jpg" width="900" alt="WolfLite's start page: a large clock over a night sky, a search box, a row of site shortcuts, four YouTube videos with progress bars under Continue watching, then recent pages and bookmarks">
+<img src="docs/media/start.jpg" width="900" alt="WolfLite's start page after a restart: the bookmarks bar, a large clock over a night sky, a search box, a row of site shortcuts, the tabs from last time, and four YouTube videos with progress bars under Continue watching">
 
 Every new tab opens on a night sky with the time, one search box and a row of shortcuts. Below that:
 
 - **Continue watching:** the YouTube videos you were watching, on their pages or in the pop-out player, each with a bar showing how far you got. Click one to pick up where you stopped.
+- **Tabs from last time** and **recently closed** ones, with a picture and how far you got if it's a YouTube video.
 - **Recently visited:** the pages you opened last, with their titles.
 - **Bookmarks.**
 
-WolfLite keeps the list of videos on your computer only until you close it, and clearing your history clears it too. Websites can't read it.
+After a restart you find all of that again. It stays on your computer, clearing your history clears it, and websites can't read it. If you'd rather have WolfLite forget it all when it closes, there's a switch in Settings → Tabs and history.
 
 Type an address to go there, or type anything else and press Enter to search the web with DuckDuckGo. There's nothing special to learn. As you type, in the address bar or on the start page, WolfLite suggests:
 
@@ -93,10 +95,37 @@ uBlock Origin, Dark Reader, Bitwarden, Violentmonkey, Stylus, Privacy Badger, Cl
 
 - **<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>** reopens the tab you closed last, in its old place.
 - **After a restart**, the start page offers the tabs you had open: all of them at once, or just the ones you want. Each one loads when you switch to it, so getting thirty tabs back takes no time.
-- **Settings → Tabs** makes WolfLite start with them right away, or turns remembering them off.
+- **Settings → Tabs and history** makes WolfLite start with them right away, or turns remembering them off.
 - The **History page** lists recently closed tabs too.
 
-Only addresses and titles are kept, on your computer. Clearing your history clears them.
+Only addresses, titles and how far each video got are kept, on your computer. Clearing your history clears them.
+
+### Bookmarks
+
+<img src="docs/media/bookmarks.jpg" width="900" alt="The bookmarks bar under WolfLite's toolbar, with a folder open as a menu over the Rust website: three bookmarks, a folder inside it, and a line that opens all of them in tabs">
+
+The **star** in the address bar (<kbd>Ctrl</kbd>+<kbd>D</kbd>) saves the page, in the folder you choose. The **bookmarks bar** under the toolbar holds the ones you want at hand:
+
+- **Folders** open as menus, with folders in them if you like. One click opens everything in a folder as tabs.
+- **Drag** bookmarks to sort them or to put them in a folder. A right-click edits or removes one, or opens it in a private window.
+- **Hide the bar** or show it with the bookmark button in the toolbar, or with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>.
+
+The **Bookmarks page** has all of them, to search and tidy up. Bookmarks imported from another browser keep their folders.
+
+### Private windows
+
+<img src="docs/media/private.jpg" width="900" alt="A private window, in violet, with the switch Hide my address turned on and the label Private, through Tor in its title bar">
+
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> (or <kbd>P</kbd>) opens a second window, in violet so that you can't mix the two up. It keeps nothing: no history, cookies, logins, searches or closed tabs, and it's all gone when you close it. Only the bookmarks you add and the files you download stay. Add-ons don't run there.
+
+On Windows it also looks up the names of sites over an encrypted connection, so your internet provider and the Wi-Fi you're on can't read them on the way, and it blocks trackers more strictly than usual.
+
+**Hide my address** is a switch on the window's first page. The window then goes through the [Tor network](https://www.torproject.org/), which is free and run by volunteers: sites see one of its addresses instead of yours, and your provider sees only that you use Tor.
+
+- The first time, WolfLite gets the Tor Project's own program from them (24 MB, on Linux 34 MB) and accepts only exactly the file it knows. After that, connecting takes a few seconds.
+- Pages load more slowly, and some sites ask whether you're human.
+- Where Tor isn't connected, nothing loads: there's no other way out of that window. Unencrypted pages are opened at their encrypted address.
+- It isn't Tor Browser. Sites can still recognise your computer by how its browser looks, and you by what you sign in to. If your safety depends on not being found, use [Tor Browser](https://www.torproject.org/download/).
 
 ### Split view
 
@@ -138,17 +167,16 @@ YouTube's home and channel pages also become an even grid. You pick the **thumbn
 
 <img src="docs/media/history.jpg" width="900" alt="WolfLite's history page: a filter box, a clear button and a list of visited pages">
 
-History is stored on your computer only. Filter it, or clear all of it with one button. History you imported from another browser is cleared along with it.
+History is stored on your computer only. WolfLite remembers the last 1,000 pages after it closes, or none if you prefer. Filter it, or clear all of it with one button. History you imported from another browser is cleared along with it.
 
 ### And also
 
-- **Import** bookmarks and history from Chrome, Edge, Brave, Vivaldi, Opera, Firefox and LibreWolf. On Linux this includes their Flatpak and Snap versions.
+- **Import** bookmarks, with their folders, and history from Chrome, Edge, Brave, Vivaldi, Opera, Firefox and LibreWolf. On Linux this includes their Flatpak and Snap versions.
 - **One-click updates.** When there's a newer version, a small pop-up says what changed and an **Update** button stays in the toolbar. One click installs it whenever it suits you: WolfLite closes, opens again a few seconds later, and your tabs are back. WolfLite checks at most once a day and only installs an update whose signature matches a key built into the app. You can turn the check off in Settings.
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
-- **Bookmarks**: use the star in the address bar.
-- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. On Windows they work wherever you are. On Linux, all but reload work while the toolbar has focus.
-- **Links that open a new window open as tabs** on Windows, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups a site opens without you clicking are blocked.
-- **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. On Windows, the address bar follows you from video to video. On Linux, it still shows the first page you opened in that tab.
+- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are; on Linux, reload only works while the toolbar has focus.
+- **Links that open a new window open as tabs**, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups a site opens without you clicking are blocked.
+- **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. The address bar follows you from video to video, and shows the video's address while it plays in the small player.
 
 ## What leaves your computer
 
@@ -159,6 +187,8 @@ History is stored on your computer only. Filter it, or clear all of it with one 
 | The first 4 characters of a hash of the YouTube video ID, so the video itself stays private | When a YouTube video plays | Settings → SponsorBlock |
 | Requests for the thumbnails of videos you were watching, from YouTube's image server | When the start page shows Continue watching | Clear your history, or close WolfLite |
 | Requests to Mozilla's add-on catalogue, with no identifiers. For an add-on from the Chrome Web Store, to Google | When you open the Add-ons page, search there or add something. Once a day if you have add-ons, to look for newer versions: that one names the add-ons | Don't use add-ons; Settings → Updates turns off the daily check |
+| In a private window on Windows: the names of the sites you open, to Cloudflare or Quad9, encrypted | When you open them there | Use a normal window |
+| In a private window that hides your address: everything, to the Tor network. The first time, one download from the Tor Project | Once you switch it on | Leave it off |
 | Whatever your add-ons send | Up to each add-on | Switch it off or remove it on the Add-ons page |
 | What you type in the address bar or the start page's search box, except web addresses, for search predictions from DuckDuckGo | As you type | Settings → Search |
 
@@ -260,20 +290,21 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 |---|---|
 | `rust/wolf-shell` | The browser window: tabs, split view, toolbar, updates, Start menu entry |
 | `rust/wl-demo` | The local server behind the browser's own pages and settings (the name is historical) |
-| `rust/wl-adblock` | Ad and tracker blocking on the MPL-licensed [`adblock`](https://crates.io/crates/adblock) engine: network rules and hidden page elements. The app currently loads a starter rule set. |
+| `rust/wl-demo/src/blocking.rs` | What is blocked: the list of ad and tracking networks (`assets/ad-networks.txt`) and its rules. The shell applies them to every request, before it's made |
+| `rust/wl-demo/src/tor.rs` | "Hide my address": gets the Tor Project's program and runs it for a private window |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
-| `rust/wl-search` | Local search over history, bookmarks and tabs |
-| `rust/wl-session` | Compressed, crash-safe session storage, and import of Firefox sessions |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
+| `rust/wl-net` | The one way out for WolfLite's own requests |
 | `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |
 | `rust/wl-demo/src/addons/` | Add-ons: Mozilla's catalogue and the Chrome Web Store, unpacking, and adapting Firefox add-ons to the engine (with `assets/addon-shim.js`) |
-| `rust/wolf-shell/assets/*.js` | Scripts added to pages: blocking (`defense.js`), dimming (`dim.js`), YouTube ad removal and features (`youtube.js`), "Add to WolfLite" on store pages (`stores.js`) |
+| `rust/wolf-shell/assets/*.js` | Scripts added to pages: empty ad boxes and sponsor segments (`defense.js`), dimming (`dim.js`), YouTube ad removal and features (`youtube.js`), "Add to WolfLite" on store pages (`stores.js`) |
 
 ## The Firefox-based edition
 
 WolfLite began as **"LibreWolf, minus the weight"**: a trimmed Firefox build with blocking built into the engine instead of added as an extension. That build still exists and is compiled in CI. The window above is the part you can download and use today.
 
 - **Engine-level blocking.** Firefox ships an ad-block engine in its own source (`etp_engine`, from Firefox 158) that is switched off. WolfLite turns it on with EasyList, EasyPrivacy and uBlock Origin lists. The patches are in [`patches/wl-native-blocking/`](patches/wl-native-blocking/).
+- **Its parts.** `rust/wl-adblock` (the MPL-licensed [`adblock`](https://crates.io/crates/adblock) engine with the full filter lists), `rust/wl-search` (local search) and `rust/wl-session` (compressed session storage, and import of Firefox sessions) are for that edition. The window above doesn't use them.
 - **Smaller.** WolfLite packages one language (en-US) instead of about 100, and adds a trimmed build configuration ([`firefox/mozconfig.lite`](firefox/mozconfig.lite)).
 
 First full CI build (Linux x86_64) compared with LibreWolf 161.0-1:
@@ -308,6 +339,6 @@ Two checks run the page scripts in a real, hidden browser instead of a fake page
 
 ## License
 
-WolfLite is licensed under the **Mozilla Public License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). No GPL code from uBlock Origin is included: the blocking engine is the MPL-licensed `adblock` crate, and filter lists are loaded as data.
+WolfLite is licensed under the **Mozilla Public License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). No GPL code from uBlock Origin is included: the list of ad networks is WolfLite's own, the Firefox-based edition uses the MPL-licensed `adblock` crate, and filter lists are loaded as data.
 
-WolfLite uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0. WolfLite is not affiliated with Mozilla, the LibreWolf project, Google or YouTube. The screenshots and tour show public pages from Wikipedia, rust-lang.org and YouTube (its signed-out home page and NASA's channel), recorded with a throwaway test profile.
+WolfLite uses [SponsorBlock](https://sponsor.ajay.app/) data licensed under CC BY-NC-SA 4.0. WolfLite is not affiliated with Mozilla, the LibreWolf project, the Tor Project, Google or YouTube. Tor is a trademark of The Tor Project; it isn't part of WolfLite and comes from them when you switch it on. The screenshots and tour show public pages from Wikipedia, rust-lang.org and YouTube (its signed-out home page and NASA's channel), recorded with a throwaway test profile.

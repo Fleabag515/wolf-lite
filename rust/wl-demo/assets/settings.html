@@ -6,6 +6,7 @@
 <title>WolfLite — settings</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
+  .list-row-meta { white-space: normal; }
   /* Settings page: a centered preferences column built from ui.css components. Tokens only. */
   body {
     max-width: 680px; margin: 0 auto;
@@ -135,8 +136,8 @@
     </div>
   </div>
 
-  <h2 class="overline">Tabs</h2>
-  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed WolfLite are offered on the start page the next time.</p>
+  <h2 class="overline">Tabs and history</h2>
+  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed WolfLite, those you had closed before, and the videos you were watching are offered on the start page the next time.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -147,8 +148,8 @@
     </div>
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title">Remember tabs after closing WolfLite</div>
-        <div class="list-row-meta" id="tabs-meta">Addresses and titles, kept only on this computer. Clearing your history clears them too</div>
+        <div class="list-row-title">Remember tabs and history after closing WolfLite</div>
+        <div class="list-row-meta" id="tabs-meta">The pages you visited, your tabs and how far each video got, kept only on this computer. Clearing your history clears them too</div>
       </div>
       <label class="switch"><input type="checkbox" id="tabs-remember"><span class="slider"></span></label>
     </div>
@@ -290,12 +291,12 @@
   </div>
 
   <h2 class="overline">Content blocking</h2>
-  <p class="page-note">The shell filters at the app layer (engine selectors and request filtering). The Firefox product enforces the same lists at the network layer via etp_engine.</p>
+  <p class="page-note">Requests to about 120 ad and tracking networks are stopped before they leave your computer. If a site doesn't work properly because of that, add it here.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title">Sites where blocking is disabled</div>
-        <div class="list-row-meta">Per-site exceptions take effect on the next page load.</div>
+        <div class="list-row-title">Sites where nothing is blocked</div>
+        <div class="list-row-meta">Reload the site after adding it</div>
       </div>
     </div>
     <ul class="exceptions" id="exceptions"></ul>

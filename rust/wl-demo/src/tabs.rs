@@ -1,5 +1,6 @@
 //! Tabs you can get back: the ones you closed (Ctrl+Shift+T, "Recently closed") and the
-//! ones that were open when WolfLite last closed.
+//! ones that were open when WolfLite last closed. And the YouTube videos you watched, with
+//! how far you got.
 //!
 //! What is open is written to `tabs.json` in the data folder a moment after it changes
 //! and again when WolfLite closes, so a crash loses a second or two at most. Only the
@@ -9,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{data_dir, is_local_host, load_json, now_secs, write_atomic, TabInfo};
+use crate::{data_dir, is_local_host, load_json, now_secs, write_atomic, TabInfo, Watched};
 
 /// Closed tabs remembered.
 const CLOSED_MAX: usize = 40;
@@ -41,6 +42,7 @@ struct File {
     last: Vec<SavedTab>,
     last_active: Option<usize>,
     closed: Vec<SavedTab>,
+    watched: Vec<Watched>,
     saved_at: u64,
 }
 
@@ -73,6 +75,8 @@ pub struct TabMemory {
     pub last_ts: u64,
     /// Closed one by one, newest first.
     pub closed: Vec<SavedTab>,
+    /// The videos as the last run left them, for the start of this one.
+    pub watched: Vec<Watched>,
     next_id: u64,
     /// What this run last wrote to the file; None until it has.
     written: Option<File>,
@@ -80,7 +84,7 @@ pub struct TabMemory {
 
 impl Default for TabMemory {
     fn default() -> Self {
-        TabMemory { last: Vec::new(), last_is_fresh: false, last_active: None, last_ts: 0, closed: Vec::new(), next_id: 1, written: None }
+        TabMemory { last: Vec::new(), last_is_fresh: false, last_active: None, last_ts: 0, closed: Vec::new(), watched: Vec::new(), next_id: 1, written: None }
     }
 }
 
@@ -91,7 +95,9 @@ impl TabMemory {
         for list in [&mut f.open, &mut f.last, &mut f.closed] {
             list.retain(|t| is_web_page(&t.url));
         }
-        let mut m = TabMemory { closed: f.closed, ..Default::default() };
+        f.watched.retain(|w| crate::is_video_id(&w.id));
+        f.watched.truncate(crate::WATCHED_MAX);
+        let mut m = TabMemory { closed: f.closed, watched: f.watched, ..Default::default() };
         if f.open.is_empty() {
             // Only the start page was open: what was offered before is still offered.
             (m.last, m.last_active) = (f.last, f.last_active);
@@ -161,8 +167,8 @@ impl TabMemory {
     }
 
     /// Writes the file if something in it changed. Titles alone (some pages change theirs
-    /// every second) are written at most once a minute, unless `now`.
-    pub fn save(&mut self, open: &[TabInfo], now: bool) -> std::io::Result<()> {
+    /// every second) and how far a video got are written at most once a minute, unless `now`.
+    pub fn save(&mut self, open: &[TabInfo], watched: &[Watched], now: bool) -> std::io::Result<()> {
         let saved: Vec<&TabInfo> = open.iter().filter(|t| is_web_page(&t.url)).collect();
         let file = File {
             active: saved.iter().position(|t| t.active),
@@ -174,11 +180,14 @@ impl TabMemory {
             last: self.last.clone(),
             last_active: self.last_active,
             closed: self.closed.clone(),
+            watched: watched.to_vec(),
             saved_at: self.written.as_ref().map_or(0, |w| w.saved_at),
         };
         if let Some(w) = &self.written {
             let addresses = |f: &File| -> Vec<Vec<String>> {
-                [&f.open, &f.last, &f.closed].iter().map(|l| l.iter().map(|t| t.url.clone()).collect()).collect()
+                let mut all: Vec<Vec<String>> = [&f.open, &f.last, &f.closed].iter().map(|l| l.iter().map(|t| t.url.clone()).collect()).collect();
+                all.push(f.watched.iter().map(|w| w.id.clone()).collect());
+                all
             };
             let only_titles = file.active == w.active && addresses(&file) == addresses(w);
             if file == *w || only_titles && !now && now_secs().saturating_sub(w.saved_at) < 60 {
@@ -203,7 +212,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new() }
+        TabInfo { id, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()
@@ -259,24 +268,24 @@ pub(crate) mod tests {
     fn what_was_open_is_offered_after_a_restart_until_other_tabs_replace_it() {
         let _turn = turn();
         let open = [tab(1, "http://127.0.0.1:8090/start", false), tab(2, "https://a.test/", false), tab(3, "https://b.test/", true)];
-        TabMemory::load().save(&open, true).unwrap();
+        TabMemory::load().save(&open, &[], true).unwrap();
 
         // Only the start page was open that time: still offered after yet another start.
         for _ in 0..2 {
             let mut m = TabMemory::load();
             assert_eq!(urls(&m.last), ["https://a.test/", "https://b.test/"]);
-            m.save(&open[..1], true).unwrap();
+            m.save(&open[..1], &[], true).unwrap();
         }
         // Ctrl+Shift+T brings them all back, the same one in front.
         let mut m = TabMemory::load();
         assert_eq!(m.take_newest().active, Some(1));
-        m.save(&open, true).unwrap();
+        m.save(&open, &[], true).unwrap();
 
         // Not brought back, and other pages opened: those are offered next, and the old
         // ones are still under "Recently closed".
         let mut m = TabMemory::load();
         assert_eq!(m.last.len(), 2);
-        m.save(&[tab(9, "https://c.test/", true)], true).unwrap();
+        m.save(&[tab(9, "https://c.test/", true)], &[], true).unwrap();
         let mut m = TabMemory::load();
         assert_eq!(urls(&m.last), ["https://c.test/"]);
         assert_eq!(m.closed.len(), 2);
@@ -291,7 +300,7 @@ pub(crate) mod tests {
     #[test]
     fn picking_one_tab_from_last_time_leaves_the_others_and_the_one_in_front() {
         let _turn = turn();
-        TabMemory::load().save(&[tab(1, "https://a.test/", false), tab(2, "https://b.test/", true)], true).unwrap();
+        TabMemory::load().save(&[tab(1, "https://a.test/", false), tab(2, "https://b.test/", true)], &[], true).unwrap();
         let mut m = TabMemory::load();
         let first = m.last[0].id;
         assert_eq!(m.take(first).unwrap().url, "https://a.test/");
@@ -300,20 +309,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_video_in_the_small_player_is_what_its_tab_comes_back_with() {
+        let _turn = turn();
+        let mut t = tab(1, "https://www.youtube.com/results?search_query=x", true);
+        assert_eq!(t.address(), t.url);
+        t.playing = Some("abc_DEF-123".into());
+        assert_eq!(t.address(), "https://www.youtube.com/watch?v=abc_DEF-123");
+        for (page, own) in [("https://www.youtube.com/watch?v=other000000", true), ("https://example.com/", true), ("https://www.youtube.com.evil.test/", true), ("https://www.youtube.com/", false)] {
+            let t = TabInfo { url: page.into(), ..t.clone() };
+            assert_eq!(t.address() == page, own, "{page}");
+        }
+        let mut m = TabMemory::load();
+        m.note_closed(&t.shown(), 0);
+        assert_eq!(urls(&m.closed), ["https://www.youtube.com/watch?v=abc_DEF-123"]);
+    }
+
+    #[test]
+    fn what_you_watched_is_there_on_the_next_start() {
+        let _turn = turn();
+        let v = |id: &str, t: f64| Watched { id: id.into(), title: "A video".into(), t, dur: 600.0, ..Default::default() };
+        let mut m = TabMemory::load();
+        m.save(&[], &[v("abc_DEF-123", 30.0)], false).unwrap();
+        m.save(&[], &[v("abc_DEF-123", 31.0)], false).unwrap();
+        assert_eq!(TabMemory::load().watched, [v("abc_DEF-123", 30.0)], "how far it got can wait");
+        m.save(&[], &[v("other_00000", 1.0), v("abc_DEF-123", 31.0), v("<bad>", 1.0)], false).unwrap();
+        assert_eq!(TabMemory::load().watched, [v("other_00000", 1.0), v("abc_DEF-123", 31.0)], "another video can't");
+        // The file as WolfLite 0.2 wrote it.
+        std::fs::write(path(), r#"{"open":[],"closed":[],"saved_at":5}"#).unwrap();
+        assert!(TabMemory::load().watched.is_empty());
+    }
+
+    #[test]
     fn the_file_is_written_when_addresses_change_and_not_for_every_new_title() {
         let _turn = turn();
         let mut m = TabMemory::load();
         let mut t = tab(1, "https://a.test/", true);
-        m.save(&[t.clone()], false).unwrap();
+        m.save(&[t.clone()], &[], false).unwrap();
         let on_disk = || std::fs::read_to_string(path()).unwrap();
         assert!(on_disk().contains("Page 1"));
         t.title = "(1) Page 1".into();
-        m.save(&[t.clone()], false).unwrap();
+        m.save(&[t.clone()], &[], false).unwrap();
         assert!(!on_disk().contains("(1) Page 1"), "a title alone can wait");
-        m.save(&[t.clone()], true).unwrap();
+        m.save(&[t.clone()], &[], true).unwrap();
         assert!(on_disk().contains("(1) Page 1"), "but not when WolfLite closes");
         t.url = "https://a.test/next".into();
-        m.save(&[t], false).unwrap();
+        m.save(&[t], &[], false).unwrap();
         assert!(on_disk().contains("a.test/next"));
 
         m.clear();

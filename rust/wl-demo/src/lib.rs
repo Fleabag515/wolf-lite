@@ -1,67 +1,69 @@
-//! WolfLite component server.
+//! The local server behind WolfLite's own pages (toolbar, start page, settings and so on) and
+//! everything it remembers: tabs, history, bookmarks, settings, add-ons.
 //!
-//! Serves the real components over a small std-only HTTP API:
-//! - wl-adblock: blocking decisions + cosmetic selectors (engine owns a
-//!   dedicated thread; queries go through message-passing — the ownership
-//!   model the in-tree XPCOM service will use, since adblock::Engine is !Send)
-//! - wl-sponsorblock: live k-anonymity queries + TTL cache + skip decisions
-//! - wl-search: unified local search, fed live by browsing history
-//! - wl-session: save/restore bench on the compressed store
-//! - navigation plumbing for the wolf-shell windowed browser:
-//!   goto/next-nav (long poll)/current-url/page-defense
+//! It listens on 127.0.0.1 only and answers only its own pages; websites can reach the few
+//! routes in PAGE_API with the secret of their tab. What it wants done with the window goes to
+//! the shell as a [`ShellCommand`].
 //!
-//! `spawn(port)` starts everything on background threads and returns a handle.
+//! `spawn(port)` starts it on background threads and returns a handle.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, UNIX_EPOCH};
-
-use wl_adblock::BlockingEngine;
+use std::time::{Duration, UNIX_EPOCH};
 
 pub mod addons;
+pub mod blocking;
+pub mod bookmarks;
 pub mod suggest;
 pub mod tabs;
-use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
+pub mod tor;
 use wl_sponsorblock::{
     active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
     SegmentCache, SkipConfig, DEFAULT_PREFIX_CHARS,
 };
 
-pub mod pages {
-    pub const DEMO: &str = include_str!("../assets/index.html");
-    pub const CHROME: &str = include_str!("../assets/chrome.html");
-    pub const START: &str = include_str!("../assets/start.html");
-    pub const HISTORY: &str = include_str!("../assets/history.html");
-    pub const SETTINGS: &str = include_str!("../assets/settings.html");
-    pub const ABOUT: &str = include_str!("../assets/about.html");
-    pub const BOOKMARKS: &str = include_str!("../assets/bookmarks.html");
-    pub const IMPORT: &str = include_str!("../assets/import.html");
-    pub const ADDONS: &str = include_str!("../assets/addons.html");
+/// A page or script in the program, packed by build.rs.
+#[derive(Clone, Copy)]
+pub struct Packed(pub &'static [u8]);
+
+impl Packed {
+    pub fn text(self) -> String {
+        let mut out = String::new();
+        let _ = flate2::read::GzDecoder::new(self.0).read_to_string(&mut out);
+        out
+    }
 }
 
-const DEMO_RULES: &str = "\
-||doubleclick.net^
-||google-analytics.com^
-||googletagmanager.com^
-||connect.facebook.net^
-||scorecardresearch.com^
-||hotjar.com^
-||criteo.com^
-||criteo.net^
-||outbrain.com^
-||taboola.com^
-||ads.example^$script
-||tracker.example^
-@@||cdn.example^$domain=news.example
-example.org##.ad-slot
-example.org##.banner-ad
-##.sponsored-content
-##.ad-banner
-##.tracking-pixel
-example.com#@#.promo-box
-";
+/// `packed!("name.js")`: a file that the build script of this crate packs.
+#[macro_export]
+macro_rules! packed {
+    ($name:literal) => {
+        $crate::Packed(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".gz")))
+    };
+}
+
+/// WolfLite's own pages, and what they are made with.
+fn page(route: &str) -> Option<(&'static str, Packed)> {
+    const HTML: &str = "text/html; charset=utf-8";
+    Some(match route {
+        "/chrome" => (HTML, packed!("chrome.html")),
+        "/" | "/start" if is_private() => (HTML, packed!("private.html")),
+        "/" | "/start" => (HTML, packed!("start.html")),
+        "/history" => (HTML, packed!("history.html")),
+        "/settings" => (HTML, packed!("settings.html")),
+        "/about" => (HTML, packed!("about.html")),
+        "/import" => (HTML, packed!("import.html")),
+        "/bookmarks" => (HTML, packed!("bookmarks.html")),
+        "/addons" => (HTML, packed!("addons.html")),
+        "/ui.css" => ("text/css; charset=utf-8", packed!("ui.css")),
+        "/suggest.js" => ("text/javascript; charset=utf-8", packed!("suggest.js")),
+        "/icons.svg" => ("image/svg+xml", packed!("icons.svg")),
+        "/wolf-mark.svg" | "/favicon.ico" => ("image/svg+xml", packed!("wolf-mark.svg")),
+        _ => return None,
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Settings (persisted) + browsing history
@@ -107,6 +109,9 @@ pub struct Settings {
     /// Light, dark, or whatever the computer is set to.
     #[serde(default)]
     pub theme: Theme,
+    /// The bookmarks bar under the toolbar. Not set: it shows once there are bookmarks.
+    #[serde(default)]
+    pub bookmarks_bar: Option<bool>,
 }
 
 /// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
@@ -234,6 +239,7 @@ impl Default for Settings {
             remember_tabs: true,
             restore_tabs: false,
             theme: Theme::System,
+            bookmarks_bar: None,
         }
     }
 }
@@ -254,7 +260,7 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryEntry {
     pub title: String,
     pub url: String,
@@ -262,8 +268,9 @@ pub struct HistoryEntry {
 }
 
 /// A YouTube video played in a tab (watch page or pop-out player), for the start
-/// page's "Continue watching". Kept in memory, like browsing history.
-#[derive(Debug, Clone, serde::Serialize)]
+/// page's "Continue watching". Kept with the tabs from last time, if those are kept.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Watched {
     pub id: String,
     pub title: String,
@@ -281,6 +288,10 @@ fn is_video_id(s: &str) -> bool {
     (6..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn watch_address(video: &str) -> String {
+    format!("https://www.youtube.com/watch?v={video}")
+}
+
 /// Text from a page: control characters removed, at most `max` characters.
 fn clean_text(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
@@ -289,6 +300,9 @@ fn clean_text(s: &str, max: usize) -> String {
 impl Components {
     /// Note that `id` is playing at `t` seconds. A video already in the list moves to the front.
     pub fn record_watch(&self, id: &str, title: &str, channel: &str, t: f64, dur: f64) {
+        if is_private() {
+            return;
+        }
         let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
         let dur = if dur.is_finite() { dur.max(0.0) } else { 0.0 };
         let mut list = self.watched.lock().unwrap();
@@ -314,25 +328,6 @@ impl Components {
     }
 }
 
-/// Demo rule-set counts for the stats page (honest: this is the shell's
-/// demo rule set, not EasyList — see /api/stats consumers).
-fn rule_counts(rules: &str) -> (usize, usize) {
-    let mut network = 0;
-    let mut cosmetic = 0;
-    for line in rules.lines() {
-        let l = line.trim();
-        if l.is_empty() || l.starts_with('!') || l.starts_with("@@") && l.contains("##") {
-            continue;
-        }
-        if l.contains("##") || l.contains("#@#") {
-            cosmetic += 1;
-        } else if !l.starts_with("@@") {
-            network += 1;
-        }
-    }
-    (network, cosmetic)
-}
-
 // ---------------------------------------------------------------------------
 // Shell integration: tabs, bookmarks, window commands
 // ---------------------------------------------------------------------------
@@ -351,6 +346,22 @@ pub enum ShellCommand {
     /// Split view: show `left` and `right` side-by-side; `right: None`
     /// returns to a single visible tab (SearchBrowser-parity feature).
     SplitLayout { left: u64, right: Option<u64> },
+    /// The tab goes from one of WolfLite's pages to a website, or back. Sent by the shell itself.
+    Backdrop { tab_id: u64, url: String },
+    /// Again, after it has stopped.
+    StartTor,
+    /// The mouse is on the button for a new tab.
+    NewTabSoon,
+    /// The sites on which nothing is blocked are others now.
+    Unblocked,
+    /// Open a private window, at `url` if there is one.
+    PrivateWindow {
+        url: String,
+        /// It goes through Tor.
+        tor: bool,
+        /// It takes the place of the one it is opened from.
+        instead: bool,
+    },
     WindowMinimize,
     WindowMaximizeToggle,
     WindowClose,
@@ -389,7 +400,12 @@ pub enum ShellCommand {
     AddonWindowSize { width: u32, height: u32 },
     /// Time to see whether the toolbar is still there. Sent by the shell itself.
     ToolbarCheck,
+    /// Its process has ended. Sent by the shell itself.
+    ToolbarGone,
 }
+
+/// The height of the window in logical px, kept up to date by the shell.
+pub static WINDOW_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TabInfo {
@@ -406,56 +422,29 @@ pub struct TabInfo {
     /// The address `title` was reported for (a new page's title can arrive before it finishes loading).
     #[serde(skip)]
     pub title_url: String,
+    /// The video in YouTube's small player. The page around it is the home page or a search,
+    /// so its address says nothing about what you are watching.
+    #[serde(skip)]
+    pub playing: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Bookmark {
-    pub title: String,
-    pub url: String,
-    pub ts: u64,
+impl TabInfo {
+    /// The address to show, copy, bookmark and come back to: the video in YouTube's small
+    /// player, or else the page.
+    pub fn address(&self) -> String {
+        let around = self.url.strip_prefix("https://www.youtube.com/").is_some_and(|path| !path.starts_with("watch"));
+        match &self.playing {
+            Some(video) if around => watch_address(video),
+            _ => self.url.clone(),
+        }
+    }
+    /// This tab, with that address.
+    fn shown(&self) -> TabInfo {
+        TabInfo { url: self.address(), ..self.clone() }
+    }
 }
 
 /// Commands the web-server sends to the native shell (tao/wry window owner).
-// ---------------------------------------------------------------------------
-// Blocking engine thread (adblock::Engine is !Send — it lives here alone)
-// ---------------------------------------------------------------------------
-
-pub enum EngineQuery {
-    Block {
-        url: String,
-        page: String,
-        rtype: String,
-        reply: Sender<bool>,
-    },
-    Hide {
-        page: String,
-        reply: Sender<Vec<String>>,
-    },
-}
-
-fn spawn_engine() -> Sender<EngineQuery> {
-    let (tx, rx) = mpsc::channel::<EngineQuery>();
-    std::thread::spawn(move || {
-        let engine = BlockingEngine::from_lists(vec![DEMO_RULES.to_string()]);
-        for q in rx {
-            match q {
-                EngineQuery::Block {
-                    url,
-                    page,
-                    rtype,
-                    reply,
-                } => {
-                    let _ = reply.send(engine.block_request(&url, &page, &rtype));
-                }
-                EngineQuery::Hide { page, reply } => {
-                    let _ = reply.send(engine.hide_selectors_for(&page));
-                }
-            }
-        }
-    });
-    tx
-}
-
 // ---------------------------------------------------------------------------
 // SponsorBlock state (client + TTL cache behind a mutex)
 // ---------------------------------------------------------------------------
@@ -541,7 +530,9 @@ impl SbState {
             .lock()
             .unwrap()
             .put(&hash_prefix(video_id, DEFAULT_PREFIX_CHARS), videos, now);
-        let _ = self.cache.lock().unwrap().save(&cache_path());
+        if !is_private() {
+            let _ = self.cache.lock().unwrap().save(&cache_path());
+        }
         Ok(hit)
     }
 }
@@ -557,79 +548,18 @@ fn cache_path() -> std::path::PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// Navigation state (shell plumbing)
-// ---------------------------------------------------------------------------
-
-#[derive(Default)]
-
-
-/// Network-filter patterns for the shell's in-page defense script.
-/// Honest scope: the shell filters at the app layer (fetch/XHR/element src);
-/// network-layer blocking is etp_engine's job in the real product.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DefensePattern {
-    /// 'h' = hostname suffix, 'c' = URL contains
-    pub t: &'static str,
-    pub v: String,
-}
-
-pub fn rule_patterns(rules: &str) -> Vec<DefensePattern> {
-    let mut out = Vec::new();
-    for line in rules.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('!') || line.starts_with("@@") {
-            continue; // comments and allow rules never filter network here
-        }
-        // cosmetic rules and their exceptions (##, #@#, #?#, #$#) hide elements, not requests
-        if line.contains("##") || line.contains("#@#") || line.contains("#?#") || line.contains("#$#") {
-            continue;
-        }
-        let (base, opts) = match line.split_once('$') {
-            Some((b, o)) => (b, o),
-            None => (line, ""),
-        };
-        // options that narrow a rule to certain pages or negate it: skip rather than over-block
-        if opts.split(',').any(|o| o.starts_with("domain=") || o.starts_with('~') || o == "badfilter") {
-            continue;
-        }
-        if let Some(rest) = base.strip_prefix("||") {
-            let end = rest.find(|c| matches!(c, '/' | '^' | '*' | ':' | '?')).unwrap_or(rest.len());
-            let host = rest[..end].to_ascii_lowercase();
-            let tail = rest[end..].trim_matches(|c| matches!(c, '^' | '*'));
-            if host.is_empty() {
-                continue;
-            }
-            if tail.is_empty() || tail == "/" {
-                out.push(DefensePattern { t: "h", v: host });
-            } else {
-                // host plus a path: match it as a substring of the full address
-                out.push(DefensePattern { t: "c", v: format!("{host}{}", tail.trim_end_matches('^')) });
-            }
-        } else {
-            let v = base.trim_end_matches('^').trim_start_matches('|').to_string();
-            if !v.is_empty() && !v.contains('*') {
-                out.push(DefensePattern { t: "c", v });
-            }
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
 // Shared components
 // ---------------------------------------------------------------------------
 
 pub struct Components {
-    pub engine_tx: Sender<EngineQuery>,
     pub sb: Arc<SbState>,
-    pub index: Mutex<SearchIndex>,
-    pub next_doc_id: Mutex<u64>,
     pub history: Mutex<Vec<HistoryEntry>>,
+    /// Goes up with every visit; and where it was when they were last written down, and when.
+    visits: std::sync::atomic::AtomicU64,
+    visits_saved: Mutex<(u64, u64)>,
     /// YouTube videos played this session, most recent first.
     pub watched: Mutex<Vec<Watched>>,
-    pub current: Mutex<(u64, String)>,
     pub settings: Mutex<Settings>,
-    pub defense_patterns: Vec<DefensePattern>,
     /// Open tabs (chrome UI state); the native shell owns the webviews.
     pub tabs: Mutex<Vec<TabInfo>>,
     pub next_tab_id: Mutex<u64>,
@@ -646,7 +576,13 @@ pub struct Components {
     updated: bool,
     pub addons: addons::Addons,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
-    pub bookmarks: Mutex<Vec<Bookmark>>,
+    pub bookmarks: Mutex<bookmarks::Bookmarks>,
+    /// The address of the start page.
+    start_url: String,
+    /// The tab the window has made already for the next new one.
+    ready_tab: Mutex<Option<u64>>,
+    /// Counts what happened, for those who wait for it (/api/state).
+    news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
     /// Channel to the native shell — None in the standalone demo server.
     pub shell_tx: Option<Sender<ShellCommand>>,
@@ -676,7 +612,11 @@ impl Components {
     }
 
     pub fn with_shell(shell_tx: Option<Sender<ShellCommand>>, start_url: &str, after_update: bool) -> Arc<Self> {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        if is_private() {
+            // Nothing is kept, and what you type stays here until you press Enter.
+            settings = Settings { remember_tabs: false, restore_tabs: false, update_check: false, search_suggestions: false, ..settings };
+        }
         let sb = Arc::new(SbState::new());
         // Apply persisted SB categories to the live config.
         {
@@ -687,7 +627,7 @@ impl Components {
                 .collect();
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
-        let bookmarks = BookmarksStore::load();
+        let bookmarks = bookmarks::Bookmarks::load();
         let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
         if after_update && !settings.remember_tabs {
             memory.forget_file(); // it was only for the restart
@@ -708,6 +648,7 @@ impl Components {
                 active: again.active == Some(i),
                 split: false,
                 asleep: again.active != Some(i),
+                playing: None,
             })
             .collect();
         if !open.iter().any(|t| t.active) {
@@ -719,18 +660,18 @@ impl Components {
                 split: false,
                 asleep: false,
                 title_url: String::new(),
+                playing: None,
             });
         }
+        let watched = std::mem::take(&mut memory.watched);
+        let remember = settings.remember_tabs;
         let comps = Arc::new(Components {
-            engine_tx: spawn_engine(),
+            visits: Default::default(),
+            visits_saved: Default::default(),
             sb,
-            index: Mutex::new(seeded_index()),
-            next_doc_id: Mutex::new(10_000),
-            history: Mutex::new(ImportedHistoryStore::load()),
-            watched: Mutex::new(Vec::new()),
-            current: Mutex::new((0, String::new())),
+            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start")) }),
+            watched: Mutex::new(watched),
             settings: Mutex::new(settings),
-            defense_patterns: rule_patterns(DEMO_RULES),
             next_tab_id: Mutex::new(open.len() as u64),
             tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
@@ -738,12 +679,14 @@ impl Components {
             memory: Mutex::new(memory),
             restarting: Default::default(),
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
-            addons: addons::Addons::load(),
+            addons: if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
+            news: Default::default(),
+            start_url: start_url.to_string(),
+            ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
-        comps.rebuild_index();
         // (Not in tests, where these would save and fetch in the middle of another one.)
         if comps.shell_tx.is_some() && !cfg!(test) {
             // What is open, written down shortly after it changes.
@@ -752,6 +695,7 @@ impl Components {
                 std::thread::sleep(Duration::from_millis(1500));
                 let Some(c) = c.upgrade() else { break };
                 c.save_tabs(false);
+                c.save_visits(false);
             });
             // Background update check: shortly after start, then at most daily.
             let c = Arc::clone(&comps);
@@ -788,11 +732,13 @@ impl Components {
 
     /// Opens a new tab in front.
     fn open_tab(&self, url: String) -> u64 {
-        let id = self.new_tab_id();
+        // A new tab the window has ready is only shown.
+        let ready = Some(&url).filter(|u| **u == self.start_url).and_then(|_| self.ready_tab.lock().unwrap().take());
+        let id = ready.unwrap_or_else(|| self.new_tab_id());
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: true, title_url: String::new() });
+            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
         }
         self.show_tab(id);
         id
@@ -840,7 +786,7 @@ impl Components {
                 }
                 // A single tab goes back to its old place, a whole set to the end.
                 let at = if n == 1 { t.at.min(tabs.len()) } else { tabs.len() };
-                tabs.insert(at, TabInfo { id, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true });
+                tabs.insert(at, TabInfo { id, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
             }
         }
         if let Some(id) = show {
@@ -849,64 +795,126 @@ impl Components {
         n
     }
 
+    /// Something changed: whoever waits for news looks again.
+    fn touch(&self) {
+        *self.news.0.lock().unwrap() += 1;
+        self.news.1.notify_all();
+    }
+
+    fn toolbar_state(&self) -> serde_json::Value {
+        let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
+        serde_json::json!({ "tabs": self.shown_tabs(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private() })
+    }
+
+    fn dim_state(&self) -> serde_json::Value {
+        let st = self.settings.lock().unwrap();
+        let level = if st.dim_on { st.dim_strength } else { 0 };
+        serde_json::json!({ "on": st.dim_on, "strength": st.dim_strength, "media": st.dim_media, "level": level })
+    }
+
+    fn update_state(&self) -> serde_json::Value {
+        let enabled = self.settings.lock().unwrap().update_check;
+        let st = self.update.lock().unwrap();
+        serde_json::json!({
+            "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
+            "available": st.available, "error": st.error, "busy": st.busy,
+            "progress": st.progress, "updated": self.updated, "password": update_kind() == wl_update::DEB,
+        })
+    }
+
+    /// Does the bookmarks bar show?
+    fn marks_bar(&self) -> bool {
+        let chosen = self.settings.lock().unwrap().bookmarks_bar;
+        chosen.unwrap_or_else(|| !self.bookmarks.lock().unwrap().tree().is_empty())
+    }
+
+    /// The open tabs, each with the address to show for it.
+    fn shown_tabs(&self) -> Vec<TabInfo> {
+        self.tabs.lock().unwrap().iter().map(TabInfo::shown).collect()
+    }
+
     /// Writes down what is open, if the setting says so (`now`: WolfLite is closing).
     fn save_tabs(&self, now: bool) {
         if !self.settings.lock().unwrap().remember_tabs && !self.restarting.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let open = self.tabs.lock().unwrap().clone();
-        if let Err(e) = self.memory.lock().unwrap().save(&open, now) {
+        let (open, watched) = (self.shown_tabs(), self.watched.lock().unwrap().clone());
+        if let Err(e) = self.memory.lock().unwrap().save(&open, &watched, now) {
             eprintln!("WolfLite: could not save the open tabs: {e}");
         }
     }
 
-    /// Rebuild the search index from seeds + bookmarks + session history.
-    fn rebuild_index(&self) {
-        let mut idx = seeded_index();
-        let mut id = 5_000;
-        for b in self.bookmarks.lock().unwrap().iter() {
-            id += 1;
-            idx.add(SearchDoc {
-                id,
-                kind: DocKind::Bookmark,
-                title: b.title.clone(),
-                url: b.url.clone(),
-                keywords: vec![],
-                timestamp: b.ts,
-            });
+    /// Writes down the pages visited, if the setting says so: at most once a minute, unless
+    /// `now` (WolfLite is closing).
+    fn save_visits(&self, now: bool) {
+        let visits = self.visits.load(std::sync::atomic::Ordering::Relaxed);
+        let mut saved = self.visits_saved.lock().unwrap();
+        if visits == saved.0 || !now && now_secs() < saved.1 + 60 || !self.settings.lock().unwrap().remember_tabs {
+            return;
         }
-        for h in self.history.lock().unwrap().iter() {
-            id += 1;
-            idx.add(SearchDoc {
-                id,
-                kind: DocKind::History,
-                title: h.title.clone(),
-                url: h.url.clone(),
-                keywords: vec![],
-                timestamp: h.ts,
-            });
+        let newest: Vec<HistoryEntry> = self.history.lock().unwrap().iter().take(HistoryFiles::VISITS_MAX).cloned().collect();
+        match serde_json::to_vec(&newest).map_err(Into::into).and_then(|v| write_atomic(&HistoryFiles::visits(), &v)) {
+            Ok(()) => *saved = (visits, now_secs()),
+            Err(e) => eprintln!("WolfLite: could not save the history: {e}"),
         }
-        *self.index.lock().unwrap() = idx;
+    }
+
+    /// A tab began loading `url` (`started`), or has loaded it.
+    fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
+        // Noting the address at the start lets the page's title, which often arrives before
+        // loading finishes, be matched to it.
+        let mut title = None;
+        if let Some(tab) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            if tab.title_url == url && !tab.title.is_empty() {
+                title = Some(tab.title.clone());
+            }
+            tab.url = url.to_string();
+        }
+        if !url.is_empty() && !started && !url.starts_with("chrome-extension:") {
+            self.record_visit(url, title.as_deref().unwrap_or(url));
+        }
+    }
+
+    /// The title of the page in a tab and, on YouTube, which video is in its small player
+    /// (none: empty). Only the video's id is taken from the page, never an address.
+    fn page_says(&self, tab_id: u64, title: &str, playing: Option<&str>) {
+        let title: String = title.chars().filter(|c| !c.is_control()).take(200).collect();
+        let (mut started, mut address) = (None, None);
+        if let Some(tab) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            if let Some(playing) = playing.map(|v| is_video_id(v).then(|| v.to_string())) {
+                if tab.playing != playing {
+                    tab.playing = playing;
+                    started = Some(tab.address()).filter(|a| *a != tab.url);
+                }
+            }
+            if !title.is_empty() {
+                tab.title = title.clone();
+                tab.title_url = tab.address();
+                address = Some(tab.address()).filter(|a| !a.is_empty());
+            }
+        }
+        if let Some(video) = started {
+            self.record_visit(&video, if title.is_empty() { &video } else { &title });
+        }
+        // History records a visit by its address; give its latest entry the page's title.
+        if let Some(address) = address {
+            if let Some(h) = self.history.lock().unwrap().iter_mut().take(50).find(|h| h.url == address) {
+                h.title = title;
+                self.visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
-        let mut id = self.next_doc_id.lock().unwrap();
-        *id += 1;
-        let doc_id = *id;
-        drop(id);
+        // WolfLite's own pages are not something you visited.
+        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) {
+            return;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        self.index.lock().unwrap().add(SearchDoc {
-            id: doc_id,
-            kind: DocKind::History,
-            title: title.to_string(),
-            url: url.to_string(),
-            keywords: vec![],
-            timestamp: now,
-        });
         let mut history = self.history.lock().unwrap();
         history.insert(
             0,
@@ -917,91 +925,15 @@ impl Components {
             },
         );
         history.truncate(20_000);
+        self.visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Is blocking disabled for this site (settings exceptions, suffix match)?
     fn blocking_disabled_for(&self, url: &str) -> bool {
-        let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-        let auth = rest.split(|c| matches!(c, '/' | '?' | '#')).next().unwrap_or(rest);
-        let auth = auth.rsplit('@').next().unwrap_or(auth); // drop user:pass@
-        let host = auth.split(':').next().unwrap_or(auth).trim_end_matches('.').to_ascii_lowercase();
-        let host = host.trim_start_matches("www.").to_string();
+        let host = blocking::host(url);
         let settings = self.settings.lock().unwrap();
-        settings.exceptions.iter().any(|e| {
-            let e = e.trim().to_ascii_lowercase();
-            let e = e.trim_start_matches("www.");
-            !e.is_empty() && (host == e || host.ends_with(&format!(".{e}")))
-        })
+        settings.exceptions.iter().map(|e| e.trim().trim_start_matches("www.").to_ascii_lowercase()).any(|e| !e.is_empty() && blocking::within(&host, &e))
     }
-}
-
-fn seeded_index() -> SearchIndex {
-    let now = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let mut idx = SearchIndex::new();
-    let entries: &[(&str, &str, DocKind)] = &[
-        (
-            "Rust programming language",
-            "https://www.rust-lang.org/",
-            DocKind::Bookmark,
-        ),
-        (
-            "The Rust book — ownership and borrowing",
-            "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
-            DocKind::Bookmark,
-        ),
-        (
-            "Mozilla Bug 2013888 — content classifier",
-            "https://bugzilla.mozilla.org/show_bug.cgi?id=2013888",
-            DocKind::History,
-        ),
-        (
-            "Brave adblock-rust repository",
-            "https://github.com/brave/adblock-rust",
-            DocKind::History,
-        ),
-        (
-            "uBlock Origin on GitHub",
-            "https://github.com/gorhill/uBlock",
-            DocKind::Bookmark,
-        ),
-        (
-            "SponsorBlock — skip sponsor segments",
-            "https://sponsor.ajay.app/",
-            DocKind::Bookmark,
-        ),
-        (
-            "LibreWolf — privacy browser",
-            "https://librewolf.net/",
-            DocKind::Bookmark,
-        ),
-        (
-            "Search — a small, fast, quiet browser",
-            "https://searchbrowser.app/",
-            DocKind::Bookmark,
-        ),
-        ("DuckDuckGo", "https://duckduckgo.com/", DocKind::Bookmark),
-        ("Wikipedia", "https://en.wikipedia.org/", DocKind::Bookmark),
-        ("GitHub", "https://github.com/", DocKind::Bookmark),
-        (
-            "Hacker News",
-            "https://news.ycombinator.com/",
-            DocKind::Bookmark,
-        ),
-    ];
-    for (i, (title, url, kind)) in entries.iter().enumerate() {
-        idx.add(SearchDoc {
-            id: i as u64 + 1,
-            kind: *kind,
-            title: (*title).to_string(),
-            url: (*url).to_string(),
-            keywords: vec![],
-            timestamp: now - (i as u64 + 1) * 3600,
-        });
-    }
-    idx
 }
 
 // ---------------------------------------------------------------------------
@@ -1060,12 +992,14 @@ thread_local! {
     /// Whether the response being written may be read cross-origin (only the few
     /// endpoints that scripts injected into web pages use). Set per request.
     static CORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the connection stays open for another request.
+    static KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Endpoints the scripts injected into *web pages* call. Everything else under
 /// /api/ is for WolfLite's own pages and the shell, and is never reachable from
 /// a web page.
-const PAGE_API: &[&str] = &["/api/page-defense", "/api/sb/decision", "/api/report-title", "/api/youtube"];
+const PAGE_API: &[&str] = &["/api/sb/decision", "/api/report-title", "/api/youtube"];
 
 /// SponsorBlock answers only for requests that really come from a YouTube page,
 /// so other sites cannot probe which videos are in the cache.
@@ -1128,16 +1062,29 @@ pub fn gate(route: &str, host: Option<&str>, origin: Option<&str>, site: Option<
     Ok(false)
 }
 
+/// The answer in one piece: in two, the second waits for the first to be acknowledged.
+fn send(stream: &mut TcpStream, head: String, body: &[u8]) {
+    let keep = KEEP.with(|k| k.get());
+    let mut out = format!("{head}Content-Length: {}\r\nConnection: {}\r\n\r\n", body.len(), if keep { "keep-alive" } else { "close" }).into_bytes();
+    out.extend_from_slice(body);
+    if stream.write_all(&out).is_err() {
+        KEEP.with(|k| k.set(false));
+    }
+}
+
+/// No framing (clickjacking), no MIME sniffing, no referrer leakage.
+const HARDENING: &str = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
+
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
     let cors = if CORS.with(|c| c.get()) { "Access-Control-Allow-Origin: *\r\n" } else { "" };
-    // No framing (clickjacking), no MIME sniffing, no referrer leakage.
-    let hardening = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{hardening}{cors}\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body.as_bytes());
+    send(stream, format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{HARDENING}{cors}"), body.as_bytes());
+}
+
+fn respond_packed(stream: &mut TcpStream, content_type: &str, page: Packed, as_it_is: bool) {
+    if !as_it_is {
+        return respond(stream, "200 OK", content_type, &page.text());
+    }
+    send(stream, format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Encoding: gzip\r\n{HARDENING}"), page.0);
 }
 
 /// A picture that came with an add-on. An .svg can hold scripts: they never run, not even
@@ -1145,11 +1092,9 @@ fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str)
 fn respond_picture(stream: &mut TcpStream, picture: Option<(Vec<u8>, &'static str)>) {
     let Some((bytes, kind)) = picture else { return respond(stream, "404 Not Found", "text/plain", "no picture") };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n",
-        bytes.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&bytes);
+    send(stream, head, &bytes);
 }
 
 fn json_ok(stream: &mut TcpStream, value: serde_json::Value) {
@@ -1165,23 +1110,6 @@ fn is_openable_url(u: &str) -> bool {
     let l = u.to_ascii_lowercase();
     (l.starts_with("http://") && l.len() > 7 || l.starts_with("https://") && l.len() > 8 || l.starts_with("about:"))
         && !u.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-/// Persisted bookmarks (temp/wl-demo/bookmarks.json).
-pub struct BookmarksStore;
-
-impl BookmarksStore {
-    fn path() -> std::path::PathBuf {
-        data_dir().join("bookmarks.json")
-    }
-
-    pub fn load() -> Vec<Bookmark> {
-        load_json(&Self::path())
-    }
-
-    pub fn save(v: &[Bookmark]) -> std::io::Result<()> {
-        write_atomic(&Self::path(), &serde_json::to_vec_pretty(v)?)
-    }
 }
 
 /// The per-user folder that holds WolfLite's data: settings, bookmarks, imported
@@ -1242,6 +1170,14 @@ fn blocked_files() -> &'static std::sync::Mutex<std::collections::HashSet<std::p
 /// write a uniquely named sibling temp file, flush it to disk, then rename it
 /// over the target. All writes in the process are serialized.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if is_private() {
+        return Ok(()); // it lasts as long as the window
+    }
+    write_file(path, bytes)
+}
+
+/// The same from a private window too: for what you ask to be kept, a bookmark.
+fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if blocked_files().lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
@@ -1316,6 +1252,9 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
 }
 
 fn quarantine(path: &std::path::Path, why: &str) {
+    if is_private() {
+        return;
+    }
     let ts = now_secs();
     let mut dest = path.as_os_str().to_os_string();
     dest.push(format!(".corrupt-{ts}"));
@@ -1343,6 +1282,27 @@ fn quarantine(path: &std::path::Path, why: &str) {
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// The port of the WolfLite that a private window was opened from; 0 in any other window.
+/// A private window is a process of its own. It has your settings and bookmarks, starts
+/// without your history, tabs and add-ons, and writes nothing down.
+static PRIVATE_OF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn go_private(opened_from: u16) {
+    PRIVATE_OF.store(opened_from.max(1).into(), std::sync::atomic::Ordering::Relaxed);
+}
+pub fn is_private() -> bool {
+    opened_from().is_some()
+}
+pub fn opened_from() -> Option<u16> {
+    u16::try_from(PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed)).ok().filter(|p| *p != 0)
+}
+/// Asks the window it was opened from, if that is still open.
+fn ask_opener(path: &str) -> Option<serde_json::Value> {
+    let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(Duration::from_secs(3)).call().ok()?;
+    serde_json::from_str(&answer.into_string().ok()?).ok()
 }
 
 /// This build's version (workspace version).
@@ -1417,38 +1377,65 @@ fn apply_update(u: &wl_update::Update, progress: impl Fn(u8)) -> Result<(), Stri
     wl_update::spawn_detached(&cur, &["--after-update"]).map_err(|e| format!("installed, but could not relaunch: {e}"))
 }
 
-/// History brought in from other browsers (temp/wl-demo/imported-history.json).
-/// Session history is in-memory by design; imports persist so switching
-/// browsers is a one-time action.
-pub struct ImportedHistoryStore;
+/// Your history on disk: what came from other browsers and, in a file that is written often
+/// and so kept short, the pages visited last. The setting that keeps your tabs is for the
+/// second one too.
+struct HistoryFiles;
 
-impl ImportedHistoryStore {
-    fn path() -> std::path::PathBuf {
+impl HistoryFiles {
+    const VISITS_MAX: usize = 1_000;
+
+    fn imported() -> std::path::PathBuf {
         data_dir().join("imported-history.json")
     }
-    pub fn load() -> Vec<HistoryEntry> {
-        #[derive(serde::Deserialize)]
-        struct E { title: String, url: String, ts: u64 }
-        load_json::<Vec<E>>(&Self::path())
-            .into_iter()
-            .map(|e| HistoryEntry { title: e.title, url: e.url, ts: e.ts })
-            .collect()
+    fn visits() -> std::path::PathBuf {
+        data_dir().join("history.json")
     }
-    pub fn save(v: &[HistoryEntry]) -> std::io::Result<()> {
-        write_atomic(&Self::path(), &serde_json::to_vec(v)?)
+    /// Newest first. (A page can be in both.)
+    fn load(visits: bool, own: &str) -> Vec<HistoryEntry> {
+        let mut all: Vec<HistoryEntry> = if visits { load_json(&Self::visits()) } else { Vec::new() };
+        let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
+        all.extend(load_json::<Vec<HistoryEntry>>(&Self::imported()).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
+        all.retain(|h| !h.url.starts_with(own)); // (they used to be in it)
+        all.sort_by_key(|h| std::cmp::Reverse(h.ts));
+        all
     }
-    pub fn clear() {
-        let _ = std::fs::remove_file(Self::path());
+    fn forget_visits() {
+        let _ = std::fs::remove_file(Self::visits());
+    }
+    fn forget() {
+        let _ = std::fs::remove_file(Self::imported());
+        Self::forget_visits();
     }
 }
 
-fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
-    let mut stream = stream;
-    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
+/// One connection: requests one after another, until the other side is done or has been
+/// quiet for a minute. (A connection for each request cost more than most answers.)
+fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
+    stream.set_read_timeout(Some(Duration::from_secs(60))).ok();
+    stream.set_nodelay(true).ok();
+    let Ok(incoming) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(incoming);
+    loop {
+        KEEP.with(|k| k.set(false));
+        handle_request(&mut stream, &mut reader, comps);
+        if !KEEP.with(|k| k.get()) {
+            return;
+        }
+    }
+}
+
+/// Requests that change nothing the toolbar shows. After any other, it looks again.
+const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon", "/api/tor"];
+
+struct News<'a>(&'a Components);
+impl Drop for News<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+    }
+}
+
+fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStream>, comps: &Arc<Components>) {
     // Read at most this much of the request line / each header, and 64 KiB of
     // headers in total, so a client cannot make us buffer without limit.
     const LINE_CAP: u64 = 16 * 1024;
@@ -1467,6 +1454,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     // Capture Content-Length (POST bodies) and the headers the gate needs.
     let mut content_length = 0usize;
     let (mut host, mut origin, mut site) = (None::<String>, None::<String>, None::<String>);
+    let mut packed = false; // may the answer be?
+    let mut keep = request_line.trim_end().ends_with("HTTP/1.1") && !request_line.starts_with("HEAD ");
     let mut line = String::new();
     let mut header_bytes = 0usize;
     loop {
@@ -1487,6 +1476,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let v = v.trim().to_string();
             match k.trim().to_ascii_lowercase().as_str() {
                 "content-length" => content_length = v.parse().unwrap_or(0),
+                "connection" => keep &= !v.eq_ignore_ascii_case("close"),
+                "accept-encoding" => packed = v.contains("gzip"),
                 "host" => host = Some(v),
                 "origin" => origin = Some(v),
                 "sec-fetch-site" => site = Some(v),
@@ -1521,138 +1512,17 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             .read_to_string(&mut body)
             .ok();
     }
+    KEEP.with(|k| k.set(keep && body.len() == content_length));
+    let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
+
+    if let Some((kind, page)) = page(route) {
+        return respond_packed(&mut stream, kind, page, packed);
+    }
+    if is_private() && route.starts_with("/api/addons/") {
+        return json_err(&mut stream, "add-ons don't run in a private window");
+    }
 
     match route {
-        "/" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::DEMO,
-        ),
-        "/chrome" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::CHROME,
-        ),
-        "/start" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::START,
-        ),
-        "/history" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::HISTORY,
-        ),
-        "/settings" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::SETTINGS,
-        ),
-        "/about" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::ABOUT,
-        ),
-        "/import" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::IMPORT,
-        ),
-        "/bookmarks" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::BOOKMARKS,
-        ),
-        "/addons" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::ADDONS,
-        ),
-        "/wolf-mark.svg" => respond(
-            &mut stream,
-            "200 OK",
-            "image/svg+xml",
-            include_str!("../../../docs/brand/wolf-mark.svg"),
-        ),
-        "/icons.svg" => respond(
-            &mut stream,
-            "200 OK",
-            "image/svg+xml",
-            include_str!("../assets/icons.svg"),
-        ),
-        "/ui.css" => respond(
-            &mut stream,
-            "200 OK",
-            "text/css; charset=utf-8",
-            include_str!("../assets/ui.css"),
-        ),
-        "/suggest.js" => respond(
-            &mut stream,
-            "200 OK",
-            "text/javascript; charset=utf-8",
-            include_str!("../assets/suggest.js"),
-        ),
-
-        "/api/block" => {
-            let url = query_get(&params, "url").unwrap_or("").to_string();
-            let page = query_get(&params, "page").unwrap_or("").to_string();
-            let rtype = query_get(&params, "type").unwrap_or("script").to_string();
-            let (tx, rx) = mpsc::channel();
-            let sent = comps
-                .engine_tx
-                .send(EngineQuery::Block {
-                    url: url.clone(),
-                    page: page.clone(),
-                    rtype: rtype.clone(),
-                    reply: tx,
-                })
-                .is_ok();
-            let blocked = if sent {
-                rx.recv().unwrap_or(false)
-            } else {
-                false
-            };
-            let (tx2, rx2) = mpsc::channel();
-            let _ = comps.engine_tx.send(EngineQuery::Hide {
-                page: page.clone(),
-                reply: tx2,
-            });
-            let selectors = rx2.recv().unwrap_or_default();
-            json_ok(
-                &mut stream,
-                serde_json::json!({ "url": url, "page": page, "type": rtype, "blocked": blocked, "hide_selectors": selectors }),
-            );
-        }
-
-        "/api/page-defense" => {
-            let page = query_get(&params, "url").unwrap_or("").to_string();
-            if comps.blocking_disabled_for(&page) {
-                return json_ok(
-                    &mut stream,
-                    serde_json::json!({ "patterns": [], "selectors": [], "disabled": true }),
-                );
-            }
-            let (tx2, rx2) = mpsc::channel();
-            let _ = comps.engine_tx.send(EngineQuery::Hide {
-                page: page.clone(),
-                reply: tx2,
-            });
-            let selectors = rx2.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-            json_ok(
-                &mut stream,
-                serde_json::json!({ "patterns": comps.defense_patterns, "selectors": selectors, "disabled": false }),
-            );
-        }
-
         // Back / forward / reload for the ACTIVE tab, sent natively by the shell.
         "/api/tabs/action" => {
             let action = query_get(&params, "action").unwrap_or("");
@@ -1677,26 +1547,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/report-load" => {
-            let url = query_get(&params, "url").unwrap_or("").to_string();
-            let tab_id: Option<u64> = query_get(&params, "tab_id").and_then(|v| v.parse().ok());
-            // phase=start: the tab began loading `url`. Noting the address now lets the
-            // page's title, which often arrives before loading finishes, be matched to it.
-            let started = query_get(&params, "phase") == Some("start");
-            let mut title = None;
-            if let Some(id) = tab_id {
-                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id) {
-                    if tab.title_url == url && !tab.title.is_empty() {
-                        title = Some(tab.title.clone());
-                    }
-                    tab.url = url.clone();
-                }
-            }
-            if !url.is_empty() && !started && !url.starts_with("chrome-extension:") {
-                comps.record_visit(&url, title.as_deref().unwrap_or(&url));
-                let mut cur = comps.current.lock().unwrap();
-                cur.0 += 1;
-                cur.1 = url.clone();
-            }
+            let tab_id = query_get(&params, "tab_id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            comps.page_loads(tab_id, query_get(&params, "url").unwrap_or(""), query_get(&params, "phase") == Some("start"));
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
@@ -1705,27 +1557,39 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             if !comps.token_ok(tab_id, query_get(&params, "tok").unwrap_or("")) {
                 return respond(&mut stream, "403 Forbidden", "application/json", r#"{"error":"bad tab token"}"#);
             }
-            let title: String = query_get(&params, "title").unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect();
-            if !title.is_empty() {
-                let mut url = None;
-                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
-                    tab.title = title.clone();
-                    tab.title_url = tab.url.clone();
-                    url = Some(tab.url.clone());
-                }
-                // History records a visit by its address; give its latest entry the page's title.
-                if let Some(url) = url.filter(|u| !u.is_empty()) {
-                    if let Some(h) = comps.history.lock().unwrap().iter_mut().take(50).find(|h| h.url == url) {
-                        h.title = title;
-                    }
-                }
-            }
+            comps.page_says(tab_id, query_get(&params, "title").unwrap_or(""), query_get(&params, "playing"));
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
+        // What the toolbar shows. ?seen=MARK, the mark of what you have: the answer comes when
+        // there is something else, or after a while.
+        "/api/state" => {
+            let seen = query_get(&params, "seen").unwrap_or("");
+            let until = std::time::Instant::now() + Duration::from_secs(25);
+            let (mark, mut state) = loop {
+                let news = *comps.news.0.lock().unwrap();
+                let state = comps.toolbar_state();
+                let mark = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    state.to_string().hash(&mut h);
+                    format!("{:x}", h.finish())
+                };
+                if mark != seen || std::time::Instant::now() >= until {
+                    break (mark, state);
+                }
+                // (The time limit is for what changes without a request, such as a download.)
+                let n = comps.news.0.lock().unwrap();
+                if *n == news {
+                    let _ = comps.news.1.wait_timeout(n, Duration::from_millis(500));
+                }
+            };
+            state["mark"] = mark.into();
+            json_ok(&mut stream, state);
+        }
+
         "/api/tabs" => {
-            let tabs = comps.tabs.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "tabs": tabs }));
+            json_ok(&mut stream, serde_json::json!({ "tabs": comps.shown_tabs() }));
         }
 
         "/api/tabs/new" => {
@@ -1736,6 +1600,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             }
             let tab_id = comps.open_tab(url);
             json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": tab_id }));
+        }
+
+        // The mouse is on the button for a new tab: one is made already.
+        "/api/tabs/soon" => {
+            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::NewTabSoon).is_ok());
+            json_ok(&mut stream, serde_json::json!({ "ok": sent }));
         }
 
         "/api/tabs/activate" => {
@@ -1782,7 +1652,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 let mut tabs = comps.tabs.lock().unwrap();
                 if let Some(at) = tabs.iter().position(|t| t.id == id) {
                     let closed = tabs.remove(at);
-                    comps.memory.lock().unwrap().note_closed(&closed, at);
+                    comps.memory.lock().unwrap().note_closed(&closed.shown(), at);
                     // The tab that moves into its place is shown next, or the one before
                     // it if it was the last one.
                     if closed.active && !tabs.is_empty() {
@@ -1828,7 +1698,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         // Add-ons you have.
         "/api/addons" => {
             let list = comps.addons.list.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "supported": cfg!(windows), "addons": list }));
+            json_ok(&mut stream, serde_json::json!({ "supported": cfg!(windows) && !is_private(), "addons": list }));
         }
 
         // Mozilla's catalogue: ?q=words, or without them some well-known ones.
@@ -1957,6 +1827,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             };
             if !remember {
                 comps.memory.lock().unwrap().forget_file();
+                HistoryFiles::forget_visits();
+                *comps.visits_saved.lock().unwrap() = (u64::MAX, 0); // all of it, once it is on again
             }
             json_ok(&mut stream, serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }));
         }
@@ -2053,6 +1925,31 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             if let Some(tx) = &comps.shell_tx {
                 let _ = tx.send(ShellCommand::ChromeOverlay { rect });
             }
+            // (how tall the window is, for a panel that may not be taller)
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "height": WINDOW_HEIGHT.load(std::sync::atomic::Ordering::Relaxed) }));
+        }
+
+        // Another window that keeps nothing (?url= opens there).
+        "/api/window/private" => {
+            let url = query_get(&params, "url").filter(|u| is_openable_url(u)).unwrap_or("").to_string();
+            // From a window that goes through Tor, the next one does so too.
+            let tor = query_get(&params, "tor").map_or(tor::port().is_some(), |t| t == "1");
+            // A window in which something else is open stays.
+            let instead = is_private() && query_get(&params, "instead").is_some() && comps.tabs.lock().unwrap().len() == 1;
+            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::PrivateWindow { url, tor, instead }).is_ok());
+            json_ok(&mut stream, serde_json::json!({ "ok": sent, "instead": instead }));
+        }
+
+        // Hiding your address: how it stands, and getting what it needs (see tor.rs).
+        "/api/tor" => json_ok(&mut stream, tor::state()),
+        "/api/tor/get" => {
+            tor::fetch();
+            json_ok(&mut stream, tor::state());
+        }
+        "/api/tor/start" => {
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::StartTor);
+            }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
@@ -2065,92 +1962,59 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/bookmarks" => {
-            let bookmarks = comps.bookmarks.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "bookmarks": bookmarks }));
+            let on = comps.marks_bar();
+            let bs = comps.bookmarks.lock().unwrap();
+            json_ok(&mut stream, serde_json::json!({ "bookmarks": bs.tree(), "bar": on }));
         }
 
-        "/api/bookmarks/toggle" => {
-            let url = query_get(&params, "url").unwrap_or("").to_string();
-            let title = query_get(&params, "title").unwrap_or("").to_string();
-            if url.is_empty() {
-                return json_err(&mut stream, "missing ?url=");
+        // add ?url=&title=&in=FOLDER, folder ?title=&in=, edit ?id=&title=&url=,
+        // move ?id=&in=&before=ID (0: last), remove ?id=
+        "/api/bookmarks/add" | "/api/bookmarks/folder" | "/api/bookmarks/edit" | "/api/bookmarks/move" | "/api/bookmarks/remove" => {
+            // A bookmark is something to keep, from a private window too: the window it was
+            // opened from makes the change. If that one is closed, it is made here.
+            if is_private() {
+                if let Some(answer) = ask_opener(path) {
+                    comps.bookmarks.lock().unwrap().reload();
+                    return json_ok(&mut stream, answer);
+                }
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let outcome = {
+            let text = |k| query_get(&params, k);
+            let num = |k| text(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let done = {
                 let mut bs = comps.bookmarks.lock().unwrap();
-                let before = bs.clone();
-                let added = match bs.iter().position(|b| b.url == url) {
-                    Some(i) => {
-                        bs.remove(i);
-                        false
-                    }
-                    None => {
-                        bs.insert(0, Bookmark { title: if title.is_empty() { url.clone() } else { title }, url: url.clone(), ts: now });
-                        true
-                    }
-                };
-                // Save while still holding the lock so two quick changes can't
-                // write an older snapshot last; undo the change if it didn't save.
-                match BookmarksStore::save(&bs) {
-                    Ok(()) => Ok(added),
-                    Err(e) => {
-                        *bs = before;
-                        Err(e)
-                    }
+                match route.rsplit('/').next() {
+                    Some("add") => bs.add(text("title").unwrap_or(""), text("url").unwrap_or(""), num("in")),
+                    Some("folder") => bs.add_folder(text("title").unwrap_or(""), num("in")),
+                    Some("edit") => bs.edit(num("id"), text("title"), text("url")),
+                    Some("move") => bs.put(num("id"), num("in"), num("before")),
+                    _ => bs.remove(num("id")),
                 }
             };
-            match outcome {
-                Ok(added) => {
-                    comps.rebuild_index();
-                    json_ok(&mut stream, serde_json::json!({ "ok": true, "bookmarked": added }));
+            match done {
+                Ok(id) => {
+                    json_ok(&mut stream, serde_json::json!({ "ok": true, "id": id }));
                 }
-                Err(e) => json_err(&mut stream, &format!("could not save bookmarks: {e}")),
+                Err(e) => json_err(&mut stream, &e),
+            }
+        }
+
+        // The bookmarks bar under the toolbar: ?on=0|1
+        "/api/bookmarks/bar" => {
+            let saved = {
+                let mut st = comps.settings.lock().unwrap();
+                st.bookmarks_bar = Some(query_get(&params, "on") == Some("1"));
+                st.save()
+            };
+            match saved {
+                Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
+                Err(e) => json_err(&mut stream, &format!("could not save settings: {e}")),
             }
         }
 
         "/api/bookmarks/check" => {
-            let url = query_get(&params, "url").unwrap_or("");
-            let marked = comps.bookmarks.lock().unwrap().iter().any(|b| b.url == url);
-            json_ok(&mut stream, serde_json::json!({ "bookmarked": marked }));
-        }
-
-        "/api/current-url" => {
-            let cur = comps.current.lock().unwrap();
-            json_ok(&mut stream, serde_json::json!({ "url": cur.1 }));
-        }
-
-        "/api/sb" => {
-            let Some(video) = query_get(&params, "video").filter(|v| !v.is_empty()) else {
-                return json_err(&mut stream, "missing ?video=");
-            };
-            match comps.sb.segments_for(video) {
-                Ok(segments) => {
-                    let duration = segments
-                        .segments
-                        .iter()
-                        .map(|s| s.end.max(s.start))
-                        .fold(0.0f64, f64::max)
-                        .max(60.0);
-                    json_ok(
-                        &mut stream,
-                        serde_json::json!({
-                            "video": segments.video_id,
-                            "duration": duration,
-                            "segments": segments.segments.iter().map(|s| serde_json::json!({
-                                "category": s.category.as_str(),
-                                "action": s.action.as_str(),
-                                "start": s.start,
-                                "end": s.end,
-                                "skippable": comps.sb.config.lock().unwrap().enabled.contains(&s.category) && s.action == wl_sponsorblock::ActionType::Skip,
-                            })).collect::<Vec<_>>(),
-                        }),
-                    );
-                }
-                Err(e) => json_err(&mut stream, &e),
-            }
+            let bs = comps.bookmarks.lock().unwrap();
+            let it = bs.of(query_get(&params, "url").unwrap_or(""));
+            json_ok(&mut stream, serde_json::json!({ "bookmarked": it.is_some(), "id": it.map(|b| b.0.id), "title": it.map(|b| &b.0.title), "in": it.map(|b| b.1) }));
         }
 
         "/api/sb/decision" => {
@@ -2208,8 +2072,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let local = {
                 let history = comps.history.lock().unwrap();
                 let bookmarks = comps.bookmarks.lock().unwrap();
-                let tabs = comps.tabs.lock().unwrap();
-                suggest::local(q, &history, &bookmarks, &tabs, now_secs())
+                let tabs = comps.shown_tabs();
+                suggest::local(q, &history, &bookmarks.all(), &tabs, now_secs())
             };
             let web = comps.settings.lock().unwrap().search_suggestions && suggest::web::should_ask(q);
             json_ok(&mut stream, serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web }));
@@ -2243,27 +2107,6 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             json_ok(&mut stream, serde_json::json!({ "on": on, "error": save_error }));
         }
 
-        "/api/search" => {
-            let q = query_get(&params, "q").unwrap_or("");
-            let results = comps
-                .index
-                .lock()
-                .unwrap()
-                .search(q, &SearchOptions::default());
-            json_ok(
-                &mut stream,
-                serde_json::json!({
-                    "query": q,
-                    "results": results.iter().map(|s| serde_json::json!({
-                        "kind": s.doc.kind.as_str(),
-                        "title": s.doc.title,
-                        "url": s.doc.url,
-                        "score": s.score,
-                    })).collect::<Vec<_>>(),
-                }),
-            );
-        }
-
         "/api/settings" => {
             // GET → current settings; POST → merge JSON body, persist, apply live.
             if body.trim().is_empty() {
@@ -2281,25 +2124,17 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 .map(|s| wl_sponsorblock::Category::parse(s))
                 .collect();
             *comps.sb.config.lock().unwrap() = SkipConfig { enabled };
-            let mut incoming = incoming;
-            {
-                // The settings form doesn't own display options: keep them.
-                let cur = comps.settings.lock().unwrap();
-                incoming.dim_on = cur.dim_on;
-                incoming.dim_strength = cur.dim_strength;
-                incoming.dim_media = cur.dim_media;
-                incoming.update_check = cur.update_check;
-                incoming.youtube = cur.youtube.clone();
-                incoming.start_menu = cur.start_menu;
-                incoming.search_suggestions = cur.search_suggestions;
-                incoming.remember_tabs = cur.remember_tabs;
-                incoming.restore_tabs = cur.restore_tabs;
-                incoming.theme = cur.theme;
-            }
+            // Only these two are on the form; the rest have requests of their own.
             let mut cur = comps.settings.lock().unwrap();
-            return match incoming.save() {
+            let exceptions = incoming.exceptions.iter().map(|e| blocking::host(e.trim())).filter(|e| !e.is_empty()).collect();
+            let new = Settings { exceptions, sb_skip_categories: incoming.sb_skip_categories, ..cur.clone() };
+            return match new.save() {
                 Ok(()) => {
-                    *cur = incoming;
+                    let others = new.exceptions != cur.exceptions;
+                    *cur = new;
+                    if let (true, Some(tx)) = (others, &comps.shell_tx) {
+                        let _ = tx.send(ShellCommand::Unblocked);
+                    }
                     json_ok(&mut stream, serde_json::json!({ "ok": true }));
                 }
                 Err(e) => json_err(&mut stream, &format!("could not save settings: {e}")),
@@ -2430,16 +2265,15 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 }
                 st.clone()
             };
-            let level = if snapshot.dim_on { snapshot.dim_strength } else { 0 };
             if route == "/api/dim/set" {
+                let level = if snapshot.dim_on { snapshot.dim_strength } else { 0 };
                 if let Some(tx) = &comps.shell_tx {
                     let _ = tx.send(ShellCommand::Dim { level, media: snapshot.dim_media });
                 }
             }
-            json_ok(&mut stream, serde_json::json!({
-                "on": snapshot.dim_on, "strength": snapshot.dim_strength, "media": snapshot.dim_media,
-                "level": level, "error": save_error
-            }));
+            let mut state = comps.dim_state();
+            state["error"] = save_error.into();
+            json_ok(&mut stream, state);
         }
 
         // Updates: GET state (no network), /check runs a check now,
@@ -2486,13 +2320,11 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     }
                 };
             }
-            let enabled = comps.settings.lock().unwrap().update_check;
-            let st = comps.update.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({
-                "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
-                "available": st.available, "error": st.error.clone().or(update_save_error), "busy": st.busy,
-                "progress": st.progress, "updated": comps.updated, "password": update_kind() == wl_update::DEB,
-            }));
+            let mut state = comps.update_state();
+            if let (true, Some(e)) = (state["error"].is_null(), update_save_error) {
+                state["error"] = e.into();
+            }
+            json_ok(&mut stream, state);
         }
 
         "/api/history" => {
@@ -2523,22 +2355,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 Ok(d) => d,
                 Err(e) => return json_err(&mut stream, &e),
             };
-            let (mut b_added, mut h_added) = (0usize, 0usize);
+            let (b_seen, mut b_added, mut h_added) = (data.bookmarks.len(), 0usize, 0usize);
             let mut save_errors: Vec<String> = Vec::new();
             if !data.bookmarks.is_empty() {
-                let mut bs = comps.bookmarks.lock().unwrap();
-                let before = bs.clone();
-                let mut seen: std::collections::HashSet<String> = bs.iter().map(|b| b.url.clone()).collect();
-                for it in &data.bookmarks {
-                    if seen.insert(it.url.clone()) {
-                        bs.push(Bookmark { title: it.title.clone(), url: it.url.clone(), ts: it.ts });
-                        b_added += 1;
-                    }
-                }
-                if let Err(e) = BookmarksStore::save(&bs) {
-                    *bs = before;
-                    b_added = 0;
-                    save_errors.push(format!("could not save bookmarks: {e}"));
+                match comps.bookmarks.lock().unwrap().import(data.bookmarks) {
+                    Ok(n) => b_added = n,
+                    Err(e) => save_errors.push(e),
                 }
             }
             if !data.history.is_empty() {
@@ -2555,17 +2377,16 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     hs.truncate(20_000);
                     hs.clone()
                 };
-                if let Err(e) = ImportedHistoryStore::save(&snapshot) {
+                if let Err(e) = serde_json::to_vec(&snapshot).map_err(Into::into).and_then(|v| write_atomic(&HistoryFiles::imported(), &v)) {
                     save_errors.push(format!("could not save history: {e}"));
                 }
             }
-            comps.rebuild_index();
             if !save_errors.is_empty() {
                 return json_err(&mut stream, &save_errors.join("; "));
             }
             json_ok(&mut stream, serde_json::json!({
                 "ok": true,
-                "bookmarks_seen": data.bookmarks.len(), "bookmarks_added": b_added,
+                "bookmarks_seen": b_seen, "bookmarks_added": b_added,
                 "history_seen": data.history.len(), "history_added": h_added,
             }));
         }
@@ -2573,24 +2394,21 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         "/api/history/clear" => {
             comps.history.lock().unwrap().clear();
             comps.watched.lock().unwrap().clear();
-            ImportedHistoryStore::clear();
+            HistoryFiles::forget();
             comps.memory.lock().unwrap().clear();
             comps.save_tabs(true);
-            comps.rebuild_index();
-            comps.next_doc_id.lock().unwrap().clone_from(&10_000);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/stats" => {
-            let (network, cosmetic) = rule_counts(DEMO_RULES);
             let sb_cache = comps.sb.cache.lock().unwrap().len();
             let history = comps.history.lock().unwrap().len();
             let exceptions = comps.settings.lock().unwrap().exceptions.len();
             json_ok(
                 &mut stream,
                 serde_json::json!({
-                    "network_rules": network,
-                    "cosmetic_rules": cosmetic,
+                    "networks": blocking::networks().count(),
+                    "version": APP_VERSION,
                     "sb_cache_prefixes": sb_cache,
                     "history_entries": history,
                     "exceptions": exceptions,
@@ -2617,76 +2435,18 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             json_ok(&mut stream, serde_json::json!({ "recents": items }));
         }
 
-        // Videos played this session, newest first (start page, app pages only).
+        // Videos you watched, newest first (start page, app pages only).
         "/api/watching" => {
             let list = comps.watched.lock().unwrap().clone();
             json_ok(&mut stream, serde_json::json!({ "videos": list }));
-        }
-
-        "/api/session/bench" => {
-            let tabs: usize = query_get(&params, "tabs")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(50);
-            let tabs = tabs.clamp(1, 2000);
-            let dir = std::env::temp_dir().join("wl-demo").join("session-bench");
-            let path = dir.join("demo.session.json");
-            let session = gen_session(tabs);
-            let iters = 7;
-            if wl_session::save(&session, &path).is_err() {
-                return json_err(&mut stream, "save failed");
-            }
-            if wl_session::load(&path).is_err() {
-                return json_err(&mut stream, "load failed");
-            }
-            let mut saves = Vec::new();
-            for _ in 0..iters {
-                let t = Instant::now();
-                if wl_session::save(&session, &path).is_err() {
-                    return json_err(&mut stream, "save failed");
-                }
-                saves.push(t.elapsed());
-            }
-            let mut loads = Vec::new();
-            for _ in 0..iters {
-                let t = Instant::now();
-                match wl_session::load(&path) {
-                    Ok(s) if s.tab_count() == tabs => loads.push(t.elapsed()),
-                    _ => return json_err(&mut stream, "load failed"),
-                }
-            }
-            saves.sort();
-            loads.sort();
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            json_ok(
-                &mut stream,
-                serde_json::json!({
-                    "tabs": tabs,
-                    "iterations": iters,
-                    "save_median_ms": saves[iters / 2].as_secs_f64() * 1000.0,
-                    "load_median_us": loads[iters / 2].as_secs_f64() * 1e6,
-                    "file_bytes": size,
-                }),
-            );
         }
 
         _ => respond(&mut stream, "404 Not Found", "text/plain", "not found"),
     }
 }
 
-pub fn gen_session(n_tabs: usize) -> wl_session::Session {
-    let tabs: Vec<wl_session::Tab> = (0..n_tabs)
-        .map(|i| wl_session::Tab {
-            id: i as u64,
-            url: format!("https://site{}.example/article/{i}", i % 97),
-            title: format!("Article {i} — session restore in tabbed browsers"),
-            pinned: i % 7 == 0,
-            discarded: i % 3 == 0,
-        })
-        .collect();
-    wl_session::Session::new(vec![wl_session::Window { tabs, active: 0 }])
-}
-
 /// Server handle: the port everything is served on, and what the shell asks it directly.
+#[derive(Clone)]
 pub struct ServerHandle {
     pub port: u16,
     /// Id and address of the tab in front at the start.
@@ -2714,9 +2474,79 @@ impl ServerHandle {
         move |old, new| c.addons.renamed(old, new)
     }
 
+    /// The first tab shows this page instead (before there is a window).
+    pub fn open_first(&mut self, url: &str) {
+        if is_openable_url(url) {
+            self.first.1 = url.to_string();
+            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == self.first.0).for_each(|t| t.url = url.to_string());
+        }
+    }
+
+    /// The id and secret of a tab that is to be made before it is asked for ...
+    pub fn name_a_tab(&self) -> (u64, String) {
+        let id = self.comps.new_tab_id();
+        (id, self.comps.token_for(id))
+    }
+    /// ... and is there now: it will be the next new tab.
+    pub fn tab_is_ready(&self, id: u64) {
+        *self.comps.ready_tab.lock().unwrap() = Some(id);
+    }
+    /// May it go again? Not if it was opened in the meantime.
+    pub fn tab_not_needed(&self, id: u64) -> bool {
+        let free = self.comps.ready_tab.lock().unwrap().take_if(|r| *r == id).is_some();
+        if free {
+            self.comps.tab_tokens.lock().unwrap().remove(&id);
+        }
+        free
+    }
+
+    /// What the shell sees happen in a tab, told directly rather than by a request.
+    pub fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
+        self.comps.page_loads(tab_id, url, started);
+        self.comps.touch();
+    }
+    pub fn page_title(&self, tab_id: u64, title: &str) {
+        self.comps.page_says(tab_id, title, None);
+        self.comps.touch();
+    }
+    /// A link that opens a new window.
+    pub fn open_in_new_tab(&self, url: String) {
+        if is_openable_url(&url) || self.comps.is_addon_page(&url) {
+            self.comps.open_tab(url);
+            self.comps.touch();
+        }
+    }
+    pub fn close_tab(&self, tab_id: u64) {
+        let port = self.port;
+        std::thread::spawn(move || wl_net::get(&format!("http://127.0.0.1:{port}/api/tabs/close?id={tab_id}")).call().map(drop));
+    }
+    /// How much pages are dimmed, in percent, and whether pictures are too.
+    pub fn dimming(&self) -> (u8, bool) {
+        let st = self.comps.settings.lock().unwrap();
+        (if st.dim_on { st.dim_strength } else { 0 }, st.dim_media)
+    }
+
+    /// Should this request be stopped? `page` is the one in the tab that makes it;
+    /// `behind_the_scenes`: a script of the page makes it (see blocking.rs).
+    pub fn blocker(&self) -> impl Fn(&str, &str, bool) -> bool + Clone + 'static {
+        let c = Arc::clone(&self.comps);
+        move |url, page, behind_the_scenes| blocking::stops(url, page, behind_the_scenes) && !c.blocking_disabled_for(page)
+    }
+
+    /// The sites on which nothing is blocked.
+    pub fn unblocked_sites(&self) -> Vec<String> {
+        self.comps.settings.lock().unwrap().exceptions.clone()
+    }
+
+    /// Does the toolbar start with the bookmarks bar under it?
+    pub fn marks_bar(&self) -> bool {
+        self.comps.marks_bar()
+    }
+
     /// WolfLite is closing: write down what is open.
     pub fn closing(&self) {
         self.comps.save_tabs(true);
+        self.comps.save_visits(true);
     }
 }
 
@@ -2756,16 +2586,6 @@ pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
 
-    #[test]
-    fn filter_lines_parse_without_over_blocking() {
-        let p = rule_patterns(
-            "||ads.test^\n||cdn.test/track/pixel.gif\n||only.test^$domain=news.test\n@@||ok.test^\n\
-             site.test#@#.promo\nsite.test##.ad\n! comment\n||x.test^$~third-party\n/banner/*/img\n/ads/\n",
-        );
-        let got: Vec<(&str, &str)> = p.iter().map(|d| (d.t, d.v.as_str())).collect();
-        assert_eq!(got, vec![("h", "ads.test"), ("c", "cdn.test/track/pixel.gif"), ("c", "/ads/")]);
-    }
-
     /// Keep tests away from the real user data folder.
     pub(crate) fn isolate() {
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -2788,9 +2608,8 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"two");
         assert!(!d.join("atomic.json.tmp").exists(), "no temp file left behind");
         // settings and bookmarks round-trip through the new location
-        let b = vec![Bookmark { title: "t".into(), url: "https://a.test".into(), ts: 1 }];
-        BookmarksStore::save(&b).unwrap();
-        assert_eq!(BookmarksStore::load().len(), 1);
+        bookmarks::Bookmarks::load().add("t", "https://a.test", 0).unwrap();
+        assert_eq!(bookmarks::Bookmarks::load().tree().len(), 1);
         assert!(d.join("bookmarks.json").is_file());
         let _ = std::fs::remove_file(&f);
     }
@@ -2799,7 +2618,7 @@ pub(crate) mod tests {
     fn gate_rules() {
         let (h, local, site) = (Some("127.0.0.1:8090"), Some("http://127.0.0.1:8090"), Some("cross-site"));
         // page-facing endpoints: open cross-origin
-        assert_eq!(gate("/api/page-defense", h, Some("https://evil.example"), site), Ok(true));
+        assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
         // everything else under /api/: closed to web pages
         for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings"] {
@@ -2849,7 +2668,7 @@ pub(crate) mod tests {
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(!r.to_lowercase().contains("access-control-allow-origin"), "{r}");
         // injected page scripts still work cross-origin on the page-facing endpoint
-        let r = get(port, "/api/page-defense?url=https%3A%2F%2Fexample.com", "Origin: https://example.com\r\nSec-Fetch-Site: cross-site\r\n");
+        let r = get(port, "/api/youtube", "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n");
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(r.to_lowercase().contains("access-control-allow-origin: *"), "{r}");
         // DNS rebinding
@@ -2873,7 +2692,7 @@ pub(crate) mod tests {
         let f = d.join("bookmarks.json");
         let original = br#"[{"title":"Important","url":"https://keep.me","ts":1},{"title":"Also"#; // truncated mid-entry
         std::fs::write(&f, original).unwrap();
-        let loaded: Vec<Bookmark> = load_json(&f);
+        let loaded: Vec<bookmarks::Bookmark> = load_json(&f);
         assert!(loaded.is_empty());
         // the user's bytes still exist, next to where the new file will go
         let kept: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".corrupt-")).collect();
@@ -2890,9 +2709,9 @@ pub(crate) mod tests {
         let d = scratch("bom");
         let f = d.join("b.json");
         std::fs::write(&f, b"\xEF\xBB\xBF[{\"title\":\"A\",\"url\":\"https://a.test\",\"ts\":1}]").unwrap();
-        assert_eq!(load_json::<Vec<Bookmark>>(&f).len(), 1, "BOM accepted");
+        assert_eq!(load_json::<Vec<bookmarks::Bookmark>>(&f).len(), 1, "BOM accepted");
         std::fs::write(&f, b"   \n").unwrap();
-        assert!(load_json::<Vec<Bookmark>>(&f).is_empty());
+        assert!(load_json::<Vec<bookmarks::Bookmark>>(&f).is_empty());
         assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("corrupt")), "an empty file is not 'corrupt'");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2918,14 +2737,14 @@ pub(crate) mod tests {
                 let f = f.clone();
                 std::thread::spawn(move || {
                     for j in 0..25 {
-                        let v = vec![Bookmark { title: format!("t{i}-{j}"), url: format!("https://{i}.test/{j}"), ts: 1 }];
+                        let v = vec![bookmarks::Bookmark { title: format!("t{i}-{j}"), url: format!("https://{i}.test/{j}"), ..Default::default() }];
                         write_atomic(&f, &serde_json::to_vec(&v).unwrap()).expect("save must not fail");
                     }
                 })
             })
             .collect();
         handles.into_iter().for_each(|h| h.join().unwrap());
-        let last: Vec<Bookmark> = serde_json::from_slice(&std::fs::read(&f).unwrap()).expect("file is always valid JSON");
+        let last: Vec<bookmarks::Bookmark> = serde_json::from_slice(&std::fs::read(&f).unwrap()).expect("file is always valid JSON");
         assert_eq!(last.len(), 1);
         assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temp files left");
         let _ = std::fs::remove_dir_all(&d);
@@ -2934,18 +2753,117 @@ pub(crate) mod tests {
     fn request(port: u16, raw: &str) -> String {
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        s.write_all(raw.as_bytes()).unwrap();
+        // (HTTP/1.0: one request, so that the end of the answer is the end of the connection)
+        s.write_all(raw.replacen(" HTTP/1.1", " HTTP/1.0", 1).as_bytes()).unwrap();
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
         out
     }
 
+    /// The next answer on a connection that stays open.
+    fn next_answer(r: &mut BufReader<std::net::TcpStream>) -> (String, serde_json::Value) {
+        let (mut head, mut len) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            assert!(r.read_line(&mut line).unwrap() > 0, "closed after {head}");
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                len = n.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+            head += &line;
+        }
+        let mut body = vec![0; len];
+        r.read_exact(&mut body).unwrap();
+        (head, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    #[test]
+    fn a_connection_takes_one_request_after_another() {
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let body = r#"{"click":"popout"}"#;
+        write!(s, "GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\nPOST /api/youtube/set HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let (head, v) = next_answer(&mut r);
+        assert!(head.contains("Connection: keep-alive") && v["tabs"].is_array(), "{head}");
+        assert_eq!(next_answer(&mut r).1["click"], "popout");
+        // What is refused before its body was read ends the connection: the rest isn't a request.
+        let two = format!("GET /api/history/clear HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Length: 60\r\n\r\nGET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        s.write_all(two.as_bytes()).unwrap();
+        let mut rest = String::new();
+        r.read_to_string(&mut rest).unwrap();
+        assert!(rest.starts_with("HTTP/1.1 403") && rest.contains("Connection: close") && rest.matches("HTTP/1.1").count() == 1, "{rest}");
+    }
+
+    #[test]
+    fn the_toolbar_hears_of_a_change_at_once_and_of_nothing_else() {
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let get = |p: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        let state = |seen: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(&format!("/api/state?seen={seen}")))).unwrap();
+        let first = state("");
+        assert!(first["tabs"].is_array() && first["dim"]["strength"].is_u64() && first["update"]["current"] == APP_VERSION);
+        let mark = first["mark"].as_str().unwrap().to_string();
+        let (tx, rx) = mpsc::channel();
+        let m = mark.clone();
+        std::thread::spawn(move || {
+            let r = request(port, &format!("GET /api/state?seen={m} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+            tx.send((std::time::Instant::now(), r)).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(700)).is_err(), "nothing new: no answer yet");
+        let changed = std::time::Instant::now();
+        get("/api/dim/set?on=1&strength=33");
+        let (at, r) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
+        assert_eq!(v["dim"]["strength"], 33);
+        assert_ne!(v["mark"], mark.as_str());
+        assert!(at - changed < Duration::from_millis(400), "{:?}", at - changed);
+        get("/api/dim/set?on=0");
+        // It is for WolfLite's own toolbar only.
+        assert!(request(port, &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n\r\n")).starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn bookmarks_are_kept_in_folders_by_requests_from_wolflite_only() {
+        let _turn = tabs::tests::turn();
+        let _ = std::fs::remove_file(data_dir().join("bookmarks.json"));
+        let port = start_server();
+        let raw = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let get = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&raw(p, ""))).unwrap();
+        assert_eq!(get("/api/bookmarks")["bar"], false, "no bar while there is nothing on it");
+        let folder = get("/api/bookmarks/folder?title=Work%20stuff")["id"].as_u64().unwrap();
+        let page = get(&format!("/api/bookmarks/add?url=https%3A%2F%2Fa.test%2F&title=A&in={folder}"))["id"].as_u64().unwrap();
+        let v = get("/api/bookmarks");
+        assert_eq!((&v["bar"], &v["bookmarks"][0]["title"], &v["bookmarks"][0]["items"][0]["title"]), (&true.into(), &"Work stuff".into(), &"A".into()));
+        let c = get("/api/bookmarks/check?url=https%3A%2F%2Fa.test%2F");
+        assert_eq!((&c["bookmarked"], &c["id"], &c["in"], &c["title"]), (&true.into(), &page.into(), &folder.into(), &"A".into()));
+        assert_eq!(get(&format!("/api/bookmarks/move?id={page}&in=0"))["ok"], true);
+        assert_eq!(get(&format!("/api/bookmarks/edit?id={page}&title=Better"))["ok"], true);
+        assert_eq!(get("/api/bookmarks/check?url=https%3A%2F%2Fa.test%2F")["title"], "Better");
+        assert_eq!(get("/api/suggest?q=better")["pages"][0]["url"], "https://a.test/", "found from the address bar");
+        assert!(get("/api/bookmarks/add?url=javascript%3Aalert(1)")["error"].is_string());
+        get("/api/bookmarks/bar?on=0");
+        assert_eq!(get("/api/state")["bar"], false);
+        for p in ["", "/add?url=https%3A%2F%2Fb.test%2F", "/remove?id=1", "/bar?on=1"] {
+            assert!(raw(&format!("/api/bookmarks{p}"), "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"), "{p}");
+        }
+        assert_eq!(get(&format!("/api/bookmarks/remove?id={folder}"))["ok"], true);
+        assert_eq!(get(&format!("/api/bookmarks/remove?id={page}"))["ok"], true);
+        assert_eq!(get("/api/bookmarks")["bookmarks"], serde_json::json!([]));
+    }
+
+    fn free_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
     fn start_server() -> u16 {
         isolate();
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = free_port();
         spawn_with_commands(port, None, false).unwrap();
         port
     }
@@ -3184,6 +3102,44 @@ pub(crate) mod tests {
             let r = request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
             assert!(r.starts_with("HTTP/1.1 403"), "{p}");
         }
+    }
+
+    #[test]
+    fn pages_you_visited_are_there_on_the_next_start_unless_you_dont_want_that() {
+        let _turn = tabs::tests::turn();
+        isolate();
+        HistoryFiles::forget();
+        let get = |port: u16, p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        let urls = |port: u16| get(port, "/api/history")["items"].as_array().unwrap().iter().map(|h| h["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        std::fs::write(HistoryFiles::imported(), r#"[{"title":"Imported","url":"https://old.test/","ts":5}]"#).unwrap();
+
+        let start = || spawn(free_port()).unwrap();
+        let first = start();
+        first.comps.record_visit("https://a.test/", "A");
+        first.comps.record_visit(&format!("http://127.0.0.1:{}/settings", first.port), "Settings");
+        first.comps.record_visit("https://b.test/", "https://b.test/");
+        assert_eq!(urls(first.port), ["https://b.test/", "A", "Imported"]);
+        first.comps.save_visits(false);
+        first.comps.record_visit("https://c.test/", "C");
+        first.comps.save_visits(false);
+        assert_eq!(HistoryFiles::load(true, "-").len(), 3, "not more than once a minute");
+        first.closing();
+        let second = start();
+        assert_eq!(urls(second.port), ["C", "https://b.test/", "A", "Imported"], "each once");
+        assert_eq!(get(second.port, "/api/recents")["recents"].as_array().unwrap().len(), 4, "on the start page too");
+
+        // Without the setting nothing of it is on disk, and what was imported stays.
+        get(second.port, "/api/tabs/setting/set?remember=0");
+        second.comps.record_visit("https://d.test/", "D");
+        second.closing();
+        assert!(!HistoryFiles::visits().exists());
+        assert_eq!(urls(start().port), ["Imported"]);
+        get(second.port, "/api/tabs/setting/set?remember=1");
+        second.closing();
+        assert_eq!(HistoryFiles::load(true, "-").len(), 5, "switched on again, it is all there");
+        get(second.port, "/api/history/clear");
+        second.closing();
+        assert!(HistoryFiles::load(true, "-").is_empty(), "cleared is cleared");
     }
 
     #[test]
@@ -3431,6 +3387,43 @@ Sec-Fetch-Site: cross-site
         assert_eq!(v["recents"][0]["url"], "https://example.net/c");
         assert_eq!(v["recents"][0]["title"], "Example C");
         assert_eq!(v["recents"][1]["title"], "Example B", "the previous page's title is untouched");
+    }
+
+    #[test]
+    fn a_video_in_the_small_player_is_its_tabs_address_everywhere() {
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let tok = tab1_token(port);
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(p, ""))).unwrap();
+        let load = |u: &str| get(&format!("/api/report-load?tab_id=1&url={}", u.replace(':', "%3A").replace('/', "%2F")), "");
+        let page = "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n";
+        let say = |tok: &str, title: &str, playing: &str| get(&format!("/api/report-title?tab_id=1&tok={tok}&title={title}&playing={playing}"), page);
+        let address = || json("/api/tabs")["tabs"][0]["url"].as_str().unwrap().to_string();
+        let video = "https://www.youtube.com/watch?v=abc_DEF-123";
+        load("https://www.youtube.com/");
+        say(&tok, "YouTube", "");
+        assert_eq!(address(), "https://www.youtube.com/");
+        say(&tok, "YouTube", "abc_DEF-123");
+        assert_eq!(address(), video);
+        say(&tok, "The%20video", "abc_DEF-123");
+        let recent = json("/api/recents");
+        assert_eq!((&recent["recents"][0]["url"], &recent["recents"][0]["title"]), (&video.into(), &"The video".into()), "a visit of its own");
+        assert_eq!(recent["recents"][1]["title"], "YouTube", "and the page around it keeps its name");
+        // Only a video's id counts, only on YouTube, and only from the tab itself.
+        for bad in ["https%3A%2F%2Fevil.example", "a%22b%3Cc%3Edef", ""] {
+            say(&tok, "T", bad);
+            assert_eq!(address(), "https://www.youtube.com/", "{bad}");
+        }
+        assert!(say("deadbeefdeadbeefdeadbeefdeadbeef", "T", "abc_DEF-123").starts_with("HTTP/1.1 403"));
+        assert_eq!(address(), "https://www.youtube.com/");
+        say(&tok, "T", "abc_DEF-123");
+        load("https://example.com/");
+        assert_eq!(address(), "https://example.com/");
+        // Closed while it plays, the tab comes back with the video.
+        load("https://www.youtube.com/");
+        get("/api/tabs/close?id=1", "");
+        assert_eq!(json("/api/tabs/closed")["closed"][0]["url"], video);
     }
 
     #[test]

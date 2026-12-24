@@ -5,7 +5,7 @@
 <link rel="stylesheet" href="/ui.css">
 <style>
   /* --strip-h + --bar-h must equal CHROME_HEIGHT (84) in rust/wolf-shell/src/main.rs */
-  :root { --strip-h: 40px; --bar-h: 44px; --shelf-h: 48px; --tab-w: 232px; --tab-h: 34px; }
+  :root { --strip-h: 40px; --bar-h: 44px; --marks-h: 34px; --shelf-h: 48px; --tab-w: 232px; --tab-h: 34px; }
   html, body { height: 100%; overflow: hidden; }
   body { background: var(--chrome-bar); user-select: none; cursor: default; }
   img { -webkit-user-drag: none; }
@@ -108,6 +108,51 @@
   #bar #dimmore { width: 18px; margin-left: -2px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
   #dimmore .icon { width: 12px; height: 12px; }
 
+  /* ---------------------------------- a private window */
+  body.private { --chrome-strip: #d8cdf0; --chrome-bar: #f3eefd; --chrome-tab-hover: #cbbdea; --chrome-line: #cfc3ea; --chrome-field: #e6ddf7; --chrome-field-hover: #ddd2f3;
+                 --accent: #6b46d6; --accent-solid: #6b46d6; --accent-soft: rgba(107, 70, 214, .12); }
+  @media (prefers-color-scheme: dark) { body.private { --chrome-strip: #150e24; --chrome-bar: #281c40; --chrome-tab-hover: #21173a; --chrome-line: #110b1d; --chrome-field: #3a2b59; --chrome-field-hover: #423263;
+                 --accent: #c3a9ff; --accent-solid: #7d5be0; --accent-soft: rgba(195, 169, 255, .14); } }
+  #privately { display: none; align-items: center; gap: 7px; align-self: center; height: 26px; margin-right: 10px; padding: 0 12px 0 10px; border-radius: var(--radius-full);
+               background: var(--accent-soft); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
+  #privately .icon { width: 16px; height: 16px; }
+  body.private #privately { display: flex; }
+  body.private :is(#historybtn, #extbtn, #setbtn) { display: none; }
+
+  /* ---------------------------------- bookmarks bar */
+  #marks { height: var(--marks-h); display: none; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--chrome-line); }
+  body.marks-open #marks { display: flex; }
+  body.marks-open #bar { border-bottom-color: transparent; }
+  #marklist { flex: 1; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+  .mk { flex: 0 0 auto; max-width: 172px; height: 26px; padding: 0 9px 0 7px; display: flex; align-items: center; gap: 7px; border: 0; border-radius: var(--radius-md);
+        background: transparent; color: var(--text-2); font: var(--fs-sm)/1 var(--font-sans); cursor: pointer; }
+  .mk:hover, .mk.open { background: var(--hover); color: var(--text); }
+  .mk span, .menu-row span { line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mk .icon, .menu-row .icon { width: 16px; height: 16px; flex: 0 0 auto; color: var(--text-3); }
+  .mk.before { box-shadow: -2px 0 0 var(--accent); border-radius: 0; }
+  .mk.into { background: var(--accent-soft); color: var(--accent); }
+  .tile { width: 16px; height: 16px; flex: 0 0 auto; border-radius: 4px; color: #fff; font: 600 10px/16px var(--font-sans); text-align: center; text-transform: uppercase; }
+  #marks .hint { padding-left: 4px; color: var(--text-3); font-size: var(--fs-sm); line-height: 26px; }
+  #marks .btn-icon { width: 26px; height: 26px; flex: 0 0 auto; color: var(--chrome-icon); }
+
+  /* a menu or small panel laid over the page: a folder, a right click, the star */
+  #menu { position: fixed; z-index: 45; min-width: 200px; max-height: 480px; padding: 6px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-strong); overflow-y: auto; }
+  #menu[hidden] { display: none; }
+  .menu-row { width: 100%; height: 32px; padding: 0 10px; display: flex; align-items: center; gap: 10px; border: 0; border-radius: var(--radius-md); background: transparent;
+              color: var(--text); font: var(--fs-base)/1 var(--font-sans); text-align: left; cursor: pointer; }
+  .menu-row span { flex: 1; min-width: 0; line-height: 20px; }
+  .menu-row:hover, .menu-row:focus-visible { background: var(--hover); outline: 0; }
+  .menu-row.danger:hover { color: var(--danger); background: var(--danger-soft); }
+  .menu-row .turn { width: 12px; height: 12px; transition: transform var(--dur-fast) var(--ease); }
+  .menu-row.open .turn { transform: rotate(90deg); }
+  .menu-line { height: 1px; margin: 6px 4px; background: var(--border); }
+  .menu-none { padding: 8px 10px; color: var(--text-3); font-size: var(--fs-sm); }
+  .form { padding: 10px; display: grid; gap: 12px; }
+  .form b { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+  .form label { display: grid; gap: 4px; color: var(--text-2); font-size: var(--fs-sm); }
+  .form .ends { display: flex; justify-content: space-between; gap: 8px; }
+  .form [hidden] { display: none; }
+
   /* ---------------------------------- shelves (extensions, dimming) */
   .shelf { height: var(--shelf-h); display: none; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--chrome-line); background: var(--chrome-bar); }
   body.shelf-open #shelf, body.dim-open #dimshelf { display: flex; }
@@ -188,6 +233,7 @@
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
     <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
     <div id="dragzone"></div>
+    <span id="privately"><svg class="icon"><use href="/icons.svg#private"/></svg><span>Private</span></span>
     <div class="winbtns">
       <button id="wmin" title="Minimize" aria-label="Minimize"><svg class="icon"><use href="/icons.svg#win-min"/></svg></button>
       <button id="wmax" title="Maximize" aria-label="Maximize"><svg class="icon"><use href="/icons.svg#win-max"/></svg></button>
@@ -213,8 +259,14 @@
     <button class="btn-icon" id="dimmore" title="Dimming options" aria-label="Dimming options" aria-expanded="false" aria-controls="dimshelf"><svg class="icon"><use href="/icons.svg#chevron-down"/></svg></button>
     <button class="btn-icon" id="splitbtn" title="Split view" aria-label="Split view" aria-pressed="false"><svg class="icon"><use href="/icons.svg#split"/></svg></button>
     <button class="btn-icon" id="historybtn" title="History" aria-label="History"><svg class="icon"><use href="/icons.svg#history"/></svg></button>
+    <button class="btn-icon" id="marksbtn" title="Bookmarks bar (Ctrl+Shift+B)" aria-label="Bookmarks bar" aria-expanded="false" aria-controls="marks"><svg class="icon"><use href="/icons.svg#bookmark"/></svg></button>
     <button class="btn-icon" id="extbtn" title="Add-ons" aria-label="Add-ons" aria-expanded="false" aria-controls="shelf"><svg class="icon"><use href="/icons.svg#extensions"/></svg></button>
     <button class="btn-icon" id="setbtn" title="Settings" aria-label="Settings"><svg class="icon"><use href="/icons.svg#settings"/></svg></button>
+  </div>
+
+  <div id="marks" role="toolbar" aria-label="Bookmarks">
+    <div id="marklist"></div>
+    <button class="btn-icon" id="marksmore" title="More" aria-label="More about bookmarks"><svg class="icon"><use href="/icons.svg#more"/></svg></button>
   </div>
 
   <div id="dimshelf" class="shelf" role="region" aria-label="Dimming options">
@@ -247,6 +299,7 @@
     <button class="btn" id="updnow"></button>
   </div>
 </div>
+<div id="menu" role="menu" hidden></div>
 <div class="sg" id="sg" role="listbox" aria-label="Suggestions" hidden></div>
 <script src="/suggest.js"></script>
 <script>
@@ -258,8 +311,10 @@ const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
 const isInternal = (u) => { if (!u) return true; try { return new URL(u).origin === ORIGIN; } catch { return false; } };
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
-const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import', '/': 'Components' };
+const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
+document.body.classList.toggle('private', !!window.WL_PRIVATE);
+if (window.WL_TOR) $('privately').lastChild.textContent = 'Private, through Tor';
 let tabs = [], lastJson = '';
 const tabEls = new Map();
 const activeTab = () => tabs.find(t => t.active);
@@ -338,7 +393,7 @@ function removeTabEl(el) {
 }
 function fitTabs() {
   // space left for tabs once the mark, new-tab button, drag gap and window controls are placed
-  const avail = $('strip').clientWidth - 220;
+  const avail = $('strip').clientWidth - (window.WL_TOR ? 400 : window.WL_PRIVATE ? 320 : 220);
   const w = Math.min(232, avail / Math.max(1, tabs.length));
   for (const el of tabEls.values()) el.classList.toggle('narrow', w < 88);
 }
@@ -366,24 +421,31 @@ $('tabs').addEventListener('keydown', (e) => {
   if (tab && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); api('/api/tabs/activate?id=' + tab.dataset.id); }
 });
 
-/* ------------------------------------------------------------- polling */
-async function poll() {
-  try {
-    const d = await api('/api/tabs');
-    tabs = d.tabs || [];
-    renderTabs();
-    const a = activeTab();
-    if (a) { setAddress(a.url); setSecurity(a.url); updateStar(a.url); }
-    const sp = tabs.some(t => t.split);
-    $('splitbtn').classList.toggle('is-on', sp);
-    $('splitbtn').setAttribute('aria-pressed', sp);
-    api('/api/dim').then(showDim).catch(() => {});
-    api('/api/update').then(showUpd).catch(() => {});
-    $('splitbtn').title = sp ? 'Exit split view' : (tabs.length > 1 ? 'Split view' : 'Split view (open a second tab first)');
-  } catch {}
+/* ---------------------------------------------------- what is going on */
+// The server answers as soon as something the toolbar shows is different from what it has.
+let state = null;
+function show(d) {
+  state = d;
+  tabs = d.tabs || [];
+  renderTabs();
+  const a = activeTab(), news = d.marks !== marksRev;
+  if (a) { setAddress(a.url); setSecurity(a.url); updateStar(a.url, news); }
+  const sp = tabs.some(t => t.split);
+  $('splitbtn').classList.toggle('is-on', sp);
+  $('splitbtn').setAttribute('aria-pressed', sp);
+  $('splitbtn').title = sp ? 'Exit split view' : (tabs.length > 1 ? 'Split view' : 'Split view (open a second tab first)');
+  showDim(d.dim);
+  showUpd(d.update);
+  showBar(d.bar);
+  if (news) { marksRev = d.marks; loadMarks(); }
 }
-setInterval(poll, 400);
-poll();
+const again = () => { if (state) show(state); };
+(async () => {
+  for (let mark = ''; ;) {
+    try { const d = await api('/api/state?seen=' + mark); mark = d.mark; show(d); }
+    catch { await new Promise(r => setTimeout(r, 300)); }
+  }
+})();
 
 /* ------------------------------------------------------------- dim bright pages */
 let dimWant = null, dimSending = false, dimDragging = false;
@@ -413,7 +475,6 @@ $('dimrange').addEventListener('pointerdown', () => { dimDragging = true; });
 document.addEventListener('pointerup', () => { dimDragging = false; });
 $('dimon').onchange = async () => showDim(await api('/api/dim/set?on=' + ($('dimon').checked ? 1 : 0)));
 $('dimmedia').onchange = async () => showDim(await api('/api/dim/set?media=' + ($('dimmedia').checked ? 1 : 0)));
-api('/api/dim').then(showDim).catch(() => {});
 $('dimbtn').onclick = async () => {
   const cur = $('dimbtn').getAttribute('aria-pressed') === 'true';
   showDim(await api('/api/dim/set?on=' + (cur ? 0 : 1)));
@@ -444,7 +505,7 @@ function showUpd(d) {
   updDrawn = drawn;
   $('upd').hidden = !say;
   if (say) {
-    if (d.updated && !v) setTimeout(() => { updNoted = true; }, 10000);
+    if (d.updated && !v) setTimeout(() => { updNoted = true; again(); }, 10000);
     $('updname').textContent = say.title;
     $('updnote').textContent = say.text;   // text, never markup
     for (const [id, text] of [['updhint', say.hint], ['updnow', say.yes], ['updlater', say.no]]) { $(id).textContent = text || ''; $(id).hidden = !text; }
@@ -463,6 +524,7 @@ async function update() {
     if (r.error) updFailed = /^download failed/.test(r.error) ? "The download didn't finish. Check your internet connection and try again." : r.error;
   } catch {}   // WolfLite is already closing
   updating = false;
+  again();
 }
 $('updbtn').onclick = $('updnow').onclick = update;
 $('updlater').onclick = () => {
@@ -470,6 +532,7 @@ $('updlater').onclick = () => {
   updFailed = '';
   updNoted = true;
   if (version) localStorage.setItem('update-later', JSON.stringify({ version, until: Date.now() + DAY }));
+  again();
 };
 
 /* ------------------------------------------------------------- address */
@@ -544,16 +607,16 @@ function navigateActive(url) {
   shownUrl = null;
   $('url').blur();
 }
-// Panels laid over the page: the suggestions, and else the pop-up about an update. Each time
+// Panels laid over the page: the suggestions, a menu, or else the pop-up about an update. Each time
 // the one on top opens, changes size or closes, the shell is told where it is (in order).
-const panels = { suggestions: '', update: '' };
+const panels = { suggestions: '', menu: '', update: '' };
 let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
 function layOver(name, r) {
   panels[name] = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : '';
-  const q = panels.suggestions || panels.update || 'h=0';
+  const q = panels.suggestions || panels.menu || panels.update || 'h=0';
   if (q === overlayNow) return;
   overlayNow = q;
-  overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).catch(() => {});
+  overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).then(r => fitMenu(r.height)).catch(() => {});
 }
 // The update pop-up hangs under its button.
 function placeUpd() {
@@ -561,7 +624,7 @@ function placeUpd() {
   if (el.hidden) return layOver('update', null);
   const b = $('updbtn').getBoundingClientRect(), right = Math.min(b.right || innerWidth, innerWidth - 8);
   el.classList.toggle('wide', !over);
-  el.style.top = (shelf ? BASE_H + SHELF_H : BASE_H) + 4 + 'px';
+  el.style.top = chromeH() + 4 + 'px';
   el.style.left = over ? Math.max(8, Math.round(right) - el.offsetWidth) + 'px' : '';
   layOver('update', el.getBoundingClientRect());
 }
@@ -584,19 +647,20 @@ function placeSuggestions() {
 window.addEventListener('resize', placeSuggestions);
 $('url').addEventListener('keydown', (e) => {
   if (sug.key(e)) return;
-  if (e.key === 'Escape') { shownUrl = null; $('url').blur(); poll(); }
+  if (e.key === 'Escape') { shownUrl = null; $('url').blur(); }
 });
 $('url').addEventListener('focus', () => { placeSuggestions(); $('url').select(); });
-$('url').addEventListener('blur', () => { shownUrl = null; });
+$('url').addEventListener('blur', () => { shownUrl = null; setTimeout(again); });
+window.addEventListener('blur', () => { closeMenu(); setTimeout(again); });
 // Copying a YouTube video's whole address copies just the video (and its start time):
 // not the playlist or Watch Later list it's playing from, or YouTube's share tracking.
-function videoOnly(url) {
+function videoOnly(url, withTime = true) {
   try {
     const x = new URL(url), v = x.searchParams.get('v');
     if (!/(^|\.)youtube\.com$/.test(x.hostname) || x.pathname !== '/watch' || !v) return url;
     const out = new URL(x.origin + '/watch');
     out.searchParams.set('v', v);
-    if (x.searchParams.get('t')) out.searchParams.set('t', x.searchParams.get('t'));
+    if (withTime && x.searchParams.get('t')) out.searchParams.set('t', x.searchParams.get('t'));
     return out.href;
   } catch { return url; }
 }
@@ -616,6 +680,7 @@ $('fwd').onclick = () => api('/api/tabs/action?action=fwd');
 $('reload').onclick = () => api('/api/tabs/action?action=reload');
 $('home').onclick = () => openInActiveTab('/start');
 $('newtab').onclick = newTab;
+$('newtab').onmouseenter = () => api('/api/tabs/soon');
 function openInActiveTab(path) {
   const a = activeTab();
   if (a) api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(ORIGIN + path));
@@ -637,31 +702,256 @@ $('splitbtn').onclick = () => {
   if (target) api('/api/tabs/split?id=' + target);
 };
 
-/* bookmarks */
-let starBusy = false, starUrl = null, starOn = false;
-function paintStar(on) {
-  starOn = on;
-  $('star').classList.toggle('starred', on);
-  $('staricon').setAttribute('href', ICONS + (on ? 'star-fill' : 'star'));
-  $('star').title = on ? 'Remove bookmark' : 'Bookmark this page';
+/* ----------------------------------------------------------- bookmarks */
+let marks = [], marksRev = -1, marksOn = !!window.WL_BAR;
+document.body.classList.toggle('marks-open', marksOn);
+$('marksbtn').classList.toggle('is-on', marksOn);
+const el = (tag, set, ...kids) => { const e = Object.assign(document.createElement(tag), set); e.append(...kids.filter(Boolean)); return e; };
+const svg = (name, cls) => { const t = el('template'); t.innerHTML = icon(name, cls); return t.content.firstChild; };
+const mark = (what, q) => api('/api/bookmarks/' + what + '?' + new URLSearchParams(q));
+// A bookmark or folder by its id, and the folder it is in.
+function seek(id, list = marks, parent = 0) {
+  for (const b of list) {
+    const r = b.id === id ? { b, parent, list } : b.items && seek(id, b.items, b.id);
+    if (r) return r;
+  }
+}
+const inside = (b) => b.items ? b.items.flatMap(inside) : [b];
+// A folder's picture, or the first letter of a bookmark in a colour of its site's own.
+function tile(b) {
+  if (b.items) return svg('folder');
+  let n = 0;
+  try { for (const c of new URL(b.url).hostname) n = (n * 31 + c.charCodeAt(0)) >>> 0; } catch {}
+  const t = el('i', { className: 'tile', textContent: (b.title.match(/[\p{L}\p{N}]/u) || ['?'])[0] });
+  t.style.background = `hsl(${n % 360} 42% 36%)`;
+  return t;
+}
+const about = (b) => b.items ? b.title : b.title + '\n' + b.url;
+async function loadMarks() {
+  marks = (await api('/api/bookmarks')).bookmarks || [];
+  $('marklist').replaceChildren(...marks.map(b => {
+    const e = el('button', { className: 'mk', title: about(b), draggable: true }, tile(b), el('span', { textContent: b.title }));
+    e.dataset.id = b.id;
+    return e;
+  }));
+  if (!marks.length) $('marklist').append(el('span', { className: 'hint', textContent: 'Your bookmarks go here. Press the star in the address bar, or Ctrl+D' }));
+}
+function showBar(on) {
+  if (on === marksOn) return;
+  marksOn = on;
+  document.body.classList.toggle('marks-open', on);
+  $('marksbtn').classList.toggle('is-on', on);
+  $('marksbtn').setAttribute('aria-expanded', on);
+  closeMenu();
+  sizeChrome();
+}
+const toggleBar = () => { const on = !marksOn; showBar(on); mark('bar', { on: on ? 1 : 0 }); };
+$('marksbtn').onclick = toggleBar;
+const openMark = (b, elsewhere) => elsewhere ? api('/api/tabs/new?url=' + encodeURIComponent(b.url)) : navigateActive(b.url);
+
+/* The menu. Closing it saves what was typed in it (`menuDone`), except with Escape. */
+let menuOf = null, menuDone = null;
+function openMenu(anchor, kids, { width = 240, at, done } = {}) {
+  closeMenu();
+  const m = $('menu'), r = at || anchor.getBoundingClientRect();
+  menuOf = anchor;
+  menuDone = done || null;
+  if (anchor.classList.contains('mk')) anchor.classList.add('open');
+  m.replaceChildren(...kids);
+  m.hidden = false;
+  m.style.maxHeight = '';
+  m.style.width = width + 'px';
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - width - 8)) + 'px';
+  m.style.top = Math.max(r.bottom + 4, 44) + 'px';
+  placeMenu();
+}
+const placeMenu = () => layOver('menu', $('menu').hidden ? null : $('menu').getBoundingClientRect());
+// Not taller than the window, which only the shell knows.
+function fitMenu(height) {
+  const m = $('menu'), r = m.getBoundingClientRect();
+  if (m.hidden || !height || r.bottom <= height - 8) return;
+  m.style.maxHeight = Math.max(80, height - 8 - r.top) + 'px';
+  placeMenu();
+}
+function closeMenu(keep = true) {
+  if (!menuOf) return;
+  const done = menuDone;
+  menuOf.classList.remove('open');
+  menuOf = menuDone = null;
+  $('menu').hidden = true;
+  layOver('menu', null);
+  if (keep && done) done();
+}
+const row = (text, pic, act, cls = '') => el('button', { className: 'menu-row ' + cls, onclick: act }, typeof pic === 'string' ? svg(pic) : pic, el('span', { textContent: text }));
+const line = () => el('div', { className: 'menu-line' });
+document.addEventListener('mousedown', (e) => { if (menuOf && !$('menu').contains(e.target) && !menuOf.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('resize', () => { if (menuOf && $('menu').style.left) placeMenu(); });
+
+function folderRows(list, depth = 0) {
+  return list.flatMap(b => {
+    const r = row(b.title, tile(b), (e) => {
+      if (!b.items) { closeMenu(); return openMark(b, e.ctrlKey); }
+      const next = r.nextSibling;   // a folder in a folder opens in place
+      if (r.classList.toggle('open')) next.before(...folderRows(b.items, depth + 1), ...(b.items.length ? [] : [none(depth + 1)]));
+      else for (let n = r.nextSibling; n && +n.dataset.depth > depth;) { const gone = n; n = n.nextSibling; gone.remove(); }
+      placeMenu();
+    });
+    r.title = about(b);
+    r.dataset.id = b.id;
+    r.dataset.depth = depth;
+    r.style.paddingLeft = 10 + depth * 18 + 'px';
+    if (b.items) r.append(svg('chevron-right', 'turn'));
+    return r;
+  });
+}
+function none(depth) {
+  const n = el('div', { className: 'menu-none', textContent: 'Nothing in it yet' });
+  n.dataset.depth = depth;
+  n.style.paddingLeft = 10 + depth * 18 + 'px';
+  return n;
+}
+function openFolder(b, anchor) {
+  const pages = inside(b);
+  openMenu(anchor, [...folderRows(b.items), ...(b.items.length ? [] : [none(0)]), el('div', { hidden: true }),
+    ...(pages.length > 1 ? [line(), row(`Open all ${pages.length} in tabs`, 'external', () => { closeMenu(); openAll(pages); })] : [])], { width: 280 });
+}
+async function openAll(pages) { for (const p of pages.slice(0, 40)) await openMark(p, true); }
+
+// What can be done with one of them (a right click).
+function choices(id, at) {
+  const { b } = seek(id) || {}, anchor = $('marks'), then = (f) => () => { closeMenu(); f(); };
+  if (!b) return;
+  openMenu(anchor, b.items
+    ? [row(`Open all ${inside(b).length} in tabs`, 'external', then(() => openAll(inside(b)))), row('New folder in it', 'plus', () => newFolder(anchor, id, at)), row('Rename', 'edit', () => editMark(anchor, id, { at })), line(),
+       row(inside(b).length ? 'Remove with all that is in it' : 'Remove', 'trash', then(() => mark('remove', { id })), 'danger')]
+    : [row('Open in new tab', 'external', then(() => openMark(b, true))), row('Open in private window', 'private', then(() => goPrivate(b.url))), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
+}
+const field = (label, input) => el('label', {}, label, input);
+const text = (value, more) => el('input', { type: 'text', value, spellcheck: false, autocomplete: 'off', ...more });
+// Enter in a form is its main button.
+function form(title, kids, left, main) {
+  const f = el('div', { className: 'form' }, el('b', { textContent: title }), ...kids, el('div', { className: 'ends' }, left || el('span'), el('button', { className: 'btn', textContent: main, onclick: () => closeMenu() })));
+  f.onkeydown = (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') closeMenu(); };
+  return f;
+}
+function newFolder(anchor, into = 0, at) {
+  const name = text('', { placeholder: 'Name' });
+  openMenu(anchor, [form('New folder', [name], null, 'Create')], { width: 280, at, done: () => { if (name.value.trim()) mark('folder', { title: name.value, in: into }); } });
+  name.focus();
+}
+// The name, address and folder of a bookmark or folder. `added`: the star just made it.
+function editMark(anchor, id, { at, added } = {}) {
+  const { b, parent } = seek(id) || {};
+  if (!b) return;
+  const name = text(b.title), url = !b.items && !added && text(b.url), made = text('', { placeholder: 'Name of the new folder', hidden: true });
+  const where = el('select', {}, new Option('Bookmarks bar', 0));
+  (function list(l, depth) {   // not into itself
+    for (const f of l) if (f.items && f !== b) { where.add(new Option('\u00a0'.repeat(depth * 4) + f.title, f.id)); list(f.items, depth + 1); }
+  })(marks, 1);
+  where.add(new Option('New folder\u2026', 'new'));
+  where.value = parent;
+  where.onchange = () => { made.hidden = where.value !== 'new'; placeMenu(); if (!made.hidden) made.focus(); };
+  const remove = el('button', { className: 'btn secondary', textContent: 'Remove', onclick: () => { closeMenu(false); mark('remove', { id }); } });
+  const done = async () => {
+    let to = where.value;
+    if (to === 'new') to = made.value.trim() ? (await mark('folder', { title: made.value, in: 0 })).id : parent;
+    if (name.value.trim() && name.value !== b.title || url && url.value !== b.url) await mark('edit', { id, title: name.value, ...(url ? { url: url.value.trim() } : {}) });
+    if (+to !== parent) { const l = +to ? (seek(+to) || {}).b : { items: marks }; await mark('move', { id, in: to, before: l && l.items[0] ? l.items[0].id : 0 }); }
+    if (added) localStorage.setItem('marks-in', to);
+  };
+  openMenu(anchor, [form(added ? 'Bookmark added' : b.items ? 'Folder' : 'Bookmark', [field('Name', name), url && field('Address', url), field('Folder', where), made].filter(Boolean), remove, 'Done')], { width: 300, at, done });
+  name.focus();
+  name.select();
+}
+
+$('marks').addEventListener('click', (e) => {
+  const m = e.target.closest('.mk');
+  if (!m) return;
+  const { b } = seek(+m.dataset.id) || {};
+  if (!b) return;
+  if (!b.items) { closeMenu(); return openMark(b, e.ctrlKey); }
+  if (menuOf === m) closeMenu(); else openFolder(b, m);
+});
+document.addEventListener('auxclick', (e) => {
+  const m = e.button === 1 && e.target.closest('.mk, .menu-row'), { b } = m && seek(+m.dataset.id) || {};
+  if (b && !b.items) openMark(b, true);
+});
+// With a folder open, the one you point at opens instead, as in any menu bar.
+$('marks').addEventListener('mouseover', (e) => {
+  const m = e.target.closest('.mk'), { b } = m && seek(+m.dataset.id) || {};
+  if (b && b.items && menuOf && menuOf !== m && menuOf.classList.contains('mk')) openFolder(b, m);
+});
+document.addEventListener('contextmenu', (e) => {
+  const m = e.target.closest('.mk, .menu-row'), id = m && +m.dataset.id;
+  if (!e.target.closest('input')) e.preventDefault();
+  if (id) choices(id, { left: e.clientX, bottom: Math.min(e.clientY, chromeH()) - 4 });
+  else if (e.target.closest('#marks')) more();
+});
+$('marklist').addEventListener('wheel', (e) => { $('marklist').scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
+function more() {
+  openMenu($('marksmore'), [row('New folder', 'folder', () => newFolder($('marksmore'))), row('All bookmarks', 'bookmark', () => { closeMenu(); openPage('/bookmarks'); }), line(), row('Hide this bar', 'close-sm', toggleBar)], { width: 220 });
+}
+$('marksmore').onclick = () => menuOf === $('marksmore') ? closeMenu() : more();
+
+// Dragging one: onto a folder puts it in there, between two moves it there.
+let dragged = null;
+function dropAt(e) {
+  const all = [...$('marklist').querySelectorAll('.mk')], over = e.target.closest('.mk');
+  if (over && +over.dataset.id !== dragged && seek(+over.dataset.id).b.items) {
+    const r = over.getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+    if (x > .25 && x < .75) return { into: over };
+  }
+  return { before: all.find(m => { const r = m.getBoundingClientRect(); return e.clientX < r.left + r.width / 2; }) || null };
+}
+const unmark = () => document.querySelectorAll('.mk.before, .mk.into').forEach(m => m.classList.remove('before', 'into'));
+$('marks').addEventListener('dragstart', (e) => { const m = e.target.closest('.mk'); closeMenu(); dragged = m && +m.dataset.id; e.dataTransfer.effectAllowed = 'move'; });
+$('marks').addEventListener('dragend', () => { dragged = null; unmark(); });
+$('marks').addEventListener('dragover', (e) => {
+  if (!dragged) return;
+  e.preventDefault();
+  const d = dropAt(e);
+  unmark();
+  if (d.into) d.into.classList.add('into'); else if (d.before) d.before.classList.add('before');
+});
+$('marks').addEventListener('drop', (e) => {
+  if (!dragged) return;
+  e.preventDefault();
+  const d = dropAt(e);
+  mark('move', { id: dragged, in: d.into ? d.into.dataset.id : 0, before: !d.into && d.before ? d.before.dataset.id : 0 });
+});
+
+/* the star */
+let starBusy = false, starUrl = null, starId = null;
+function paintStar(id) {
+  starId = id || null;
+  $('star').classList.toggle('starred', !!id);
+  $('staricon').setAttribute('href', ICONS + (id ? 'star-fill' : 'star'));
+  $('star').title = (id ? 'Edit this bookmark' : 'Bookmark this page') + ' (Ctrl+D)';
 }
 async function updateStar(url, force) {
   if (!force && url === starUrl) return;
   starUrl = url;
   $('star').hidden = isInternal(url);
-  if (isInternal(url)) return paintStar(false);
-  const d = await api('/api/bookmarks/check?url=' + encodeURIComponent(url));
-  paintStar(!!d.bookmarked);
+  if (isInternal(url)) return paintStar(null);
+  const d = await api('/api/bookmarks/check?url=' + encodeURIComponent(videoOnly(url, false)));
+  if (url === starUrl) paintStar(d.id);
 }
 $('star').onclick = async (e) => {
-  e.stopPropagation();
+  if (e) e.stopPropagation();
   const a = activeTab();
-  if (!a || starBusy) return;
+  if (!a || starBusy || isInternal(a.url)) return;
+  if (menuOf === $('star')) return closeMenu();
   starBusy = true;
-  paintStar(!starOn);
-  await api('/api/bookmarks/toggle?url=' + encodeURIComponent(a.url) + '&title=' + encodeURIComponent(a.title));
-  await updateStar(a.url, true);
-  starBusy = false;
+  const added = !starId;
+  try {
+    if (added) {
+      const last = +localStorage.getItem('marks-in');   // the folder chosen last time
+      const url = videoOnly(a.url, false), title = /youtube\.com\/watch/.test(url) ? a.title.replace(/^\(\d+\+?\)\s*/, '').replace(/ - YouTube$/, '') : a.title;
+      paintStar((await mark('add', { url, title, in: last && seek(last) ? last : 0 })).id);
+    }
+    await loadMarks();
+    if (starId) editMark($('star'), starId, { added });
+  } finally { starBusy = false; }
 };
 
 /* shelves (extensions, dimming): one at a time, under the toolbar. They grow the
@@ -702,8 +992,13 @@ $('addons').addEventListener('click', (e) => {
 $('addons').addEventListener('wheel', (e) => { $('addons').scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
 setInterval(() => { if (shelf === 'ext') loadAddons(); }, 1000);
 
-const BASE_H = 84, SHELF_H = 48;
+const BASE_H = 84, MARKS_H = 34, SHELF_H = 48;
 let shelf = null;   // 'ext' | 'dim' | null
+const chromeH = () => BASE_H + (marksOn ? MARKS_H : 0) + (shelf ? SHELF_H : 0);
+function sizeChrome() {
+  api('/api/window/chrome?h=' + chromeH());
+  placeUpd();
+}
 function setShelf(which) {
   if (shelf === which) return;
   const resize = !shelf !== !which;
@@ -714,8 +1009,7 @@ function setShelf(which) {
   $('extbtn').setAttribute('aria-expanded', which === 'ext');
   $('dimmore').classList.toggle('is-on', which === 'dim');
   $('dimmore').setAttribute('aria-expanded', which === 'dim');
-  if (resize) api('/api/window/chrome?h=' + (which ? BASE_H + SHELF_H : BASE_H));
-  placeUpd();
+  if (resize) sizeChrome();
   if (which === 'ext') loadAddons();
 }
 $('extbtn').onclick = () => setShelf(shelf === 'ext' ? null : 'ext');
@@ -746,21 +1040,27 @@ document.addEventListener('mousedown', (e) => {
 });
 
 /* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+Shift+T, Ctrl+W and
-   Ctrl+L before the page does and calls __wlShortcut with the letter (or "reopen"). */
+   Ctrl+L before the page does and calls __wlShortcut with the letter (or "reopen"), and so
+   for Ctrl+D (bookmark), Ctrl+Shift+B (the bookmarks bar) and Ctrl+Shift+N or P (a private
+   window). */
+const goPrivate = (url = '') => api('/api/window/private?url=' + encodeURIComponent(url));
 function shortcut(k) {
   if (k === 't') newTab();
   else if (k === 'reopen') api('/api/tabs/reopen');
   else if (k === 'l') $('url').focus();
   else if (k === 'w') { const a = activeTab(); if (a) closeTab(a.id); }
+  else if (k === 'd') $('star').onclick();
+  else if (k === 'bar') toggleBar();
+  else if (k === 'private') goPrivate();
   else return false;
   return true;
 }
 window.__wlShortcut = shortcut;
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? (k === 't' ? 'reopen' : '') : k)) e.preventDefault();
+  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private' }[k] : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
-  if (k === 'escape') setShelf(null);
+  if (k === 'escape') menuOf ? closeMenu(false) : setShelf(null);
 });
 </script>
 </body>

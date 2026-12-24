@@ -95,11 +95,7 @@ pub fn hex(b: &[u8]) -> String {
 
 pub fn verify(pubkey_hex: &str, msg: &str, sig_hex: &str) -> bool {
     let (Some(pk), Some(sig)) = (unhex(pubkey_hex), unhex(sig_hex)) else { return false };
-    let (Ok(pk), Ok(sig)) = (ed25519_compact::PublicKey::from_slice(&pk), ed25519_compact::Signature::from_slice(&sig))
-    else {
-        return false;
-    };
-    pk.verify(msg.as_bytes(), &sig).is_ok()
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, pk).verify(msg.as_bytes(), &sig).is_ok()
 }
 
 /// Release versions compare numerically; a pre-release (`1.2.0-beta`) sorts
@@ -184,14 +180,14 @@ pub fn check(manifest_url: &str, product: &str, current: &str, kind: &str, pubke
     if !url_allowed(manifest_url) {
         return Err("update URL must be https".into());
     }
-    let answer = ureq::get(manifest_url)
+    let answer = wl_net::get(manifest_url)
         .timeout(std::time::Duration::from_secs(10))
         .set("User-Agent", "WolfLite-updater")
         .call();
     let body = match answer {
         Ok(r) => r.into_string().map_err(|e| format!("update check failed: {e}"))?,
         // Nothing has been published there yet, so there is nothing newer.
-        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(wl_net::ureq::Error::Status(404, _)) => return Ok(None),
         Err(e) => return Err(format!("update check failed: {e}")),
     };
     let m = parse_manifest(&body)?;
@@ -202,7 +198,7 @@ pub fn check(manifest_url: &str, product: &str, current: &str, kind: &str, pubke
 /// file and errors on any mismatch. `progress` hears how many bytes are in.
 pub fn download_verified(u: &Update, dest: &Path, mut progress: impl FnMut(u64)) -> Result<(), String> {
     let a = &u.asset;
-    let resp = ureq::get(&a.url)
+    let resp = wl_net::get(&a.url)
         .timeout(std::time::Duration::from_secs(600))
         .set("User-Agent", "WolfLite-updater")
         .call()

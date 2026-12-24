@@ -1,8 +1,6 @@
-// WolfLite shell — in-page defense + navigation plumbing + SponsorBlock.
-// Injected into every page the content webview loads. Honest scope: the
-// shell filters at the app layer (fetch/XHR/element src) and hides via
-// engine-computed selectors; network-layer blocking is etp_engine's job in
-// the real product.
+// WolfLite's script for every page: how its page scripts reach WolfLite, SponsorBlock on
+// YouTube, and the holes that blocked ads leave elsewhere. (The blocking itself is the web
+// engine's: rust/wl-demo/src/blocking.rs.)
 (function () {
   var P = window.WL_PORT;
   // Linux/WebKit refuses http://127.0.0.1 calls from https pages (mixed content), so
@@ -29,117 +27,73 @@
   // on Linux they must use the same reply channel. It only reaches the page-facing API.
   try { Object.defineProperty(window, "__wlApi", { value: api }); } catch (e) {}
 
-  function start() {
-    var patterns = [], selectors = [];
-    var blocked = function (u) {
-      try {
-        var url = new URL(u, location.href);
-        // the shell's own calls and first-party requests are never filtered by substring rules
-        if (url.hostname === "127.0.0.1" && url.port === String(P)) return false;
-        var host = url.hostname.toLowerCase().replace(/\.+$/, ""); // "tracker.test." == "tracker.test"
-        var firstParty = url.origin === location.origin;
-        return patterns.some(function (p) {
-          if (p.t === "h") return host === p.v || host.endsWith("." + p.v);
-          return !firstParty && url.href.includes(p.v);
-        });
-      } catch (e) { return false; }
-    };
-    // Proxies of the real functions, which read as native code: sites such as YouTube
-    // look at whether fetch has been replaced.
-    var X = XMLHttpRequest.prototype, stopped = new WeakSet();
-    if (typeof window.fetch === "function") {
-      window.fetch = new Proxy(window.fetch, { apply: function (t, self, a) {
-        var i = a[0], u = typeof i === "string" ? i : (i && (i.url || i.href)) || "";
-        if (blocked(u)) return Promise.reject(new Error("wl-blocked"));
-        return Reflect.apply(t, self, a);
-      } });
-    }
-    X.open = new Proxy(X.open, { apply: function (t, self, a) {
-      if (blocked(String(a[1]))) stopped.add(self); else stopped.delete(self);
-      return Reflect.apply(t, self, a);
-    } });
-    X.send = new Proxy(X.send, { apply: function (t, self, a) {
-      if (stopped.has(self)) throw new Error("wl-blocked");
-      return Reflect.apply(t, self, a);
-    } });
-    var scrub = function (root) {
-      if (!root || !root.querySelectorAll) return;
-      root.querySelectorAll("img[src],script[src],iframe[src],source[src],video[src],audio[src],link[href]").forEach(function (el) {
-        var a = el.tagName === "LINK" ? "href" : "src";
-        var v = el.getAttribute && el.getAttribute(a);
-        if (v && blocked(v)) el.remove();
-      });
-    };
-    var applyCss = function () {
-      var st = document.getElementById("wl-css");
-      if (!st) {
-        st = document.createElement("style");
-        st.id = "wl-css";
-        (document.head || document.documentElement).appendChild(st);
-      }
-      st.textContent = selectors.join("\n");
-    };
-    var loadDefense = function () {
-      return api("/api/page-defense?url=" + encodeURIComponent(location.href)).then(function (d) {
-        if (d) { patterns = d.patterns || []; selectors = d.selectors || []; applyCss(); scrub(document); }
-      });
-    };
+  var YOUTUBE = /(^|\.)youtube\.com$|(^|\.)youtu\.be$/;
+  if (!YOUTUBE.test(location.hostname)) return hideHoles();
 
-    // --- SponsorBlock: poll playback time, ask the server for decisions ---
-    // The same report tells the start page what you watched and how far you got.
-    var sbVideo = null, sbMuted = false;
-    setInterval(function () {
-      if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(location.hostname)) return;
-      var m = location.search.match(/[?&]v=([\w-]{6,})/) || location.pathname.match(/\/(?:shorts|embed)\/([\w-]{6,})/);
-      var vid = (m || [])[1];
-      // The main player (never the hover preview). In the pop-out player the page
-      // address has no ?v=, so the player says what is playing.
-      var p = document.getElementById("movie_player");
-      var vd = p && p.getVideoData ? p.getVideoData() : null;
-      if (!vid && vd && vd.video_id && document.querySelector("ytd-app[miniplayer-is-active]")) vid = vd.video_id;
-      if (!vid) return;
-      var mine = vd && vd.video_id === vid;
-      var v = (mine && p.querySelector && p.querySelector("video")) || document.querySelector("video.html5-main-video") || document.querySelector("video");
-      if (!v) return;
-      if (vid !== sbVideo) { sbVideo = vid; }
-      var q = "/api/sb/decision?video=" + vid + "&t=" + v.currentTime + "&tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "");
-      if (mine && vd.title && !v.paused) q += "&d=" + (v.duration || 0) + "&title=" + encodeURIComponent(vd.title) + "&ch=" + encodeURIComponent(vd.author || "");
-      api(q).then(function (d) {
-        if (!d) return;
-        if (d.action === "skip" && d.jump_to) v.currentTime = d.jump_to + 0.05;
-        else if (d.action === "mute") { if (!v.muted) { v.muted = true; sbMuted = true; } }
-        // only undo a mute WE applied: never override the viewer's own mute
-        else if (d.action === "none" && sbMuted) { v.muted = false; sbMuted = false; }
-      });
-    }, 300);
-
-    // (navigation, back/forward/reload are sent natively by the shell: nothing to poll here)
-
-    var armed = false;
-    var arm = function () {
-      if (armed) return;
-      armed = true;
-      loadDefense();
-      // Report the document title so the tab strip stays current. This script also
-      // runs inside the page's frames (WebView2 injects it into every frame), and a
-      // frame's title is not the tab's: YouTube's sign-in frames made the tab title
-      // flip back and forth.
-      var topFrame = false;
-      try { topFrame = window.top === window; } catch (e) {}
-      var reportTitle = function () {
-        if (topFrame && window.WL_TAB_ID && document.title) {
-          api("/api/report-title?tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "") +
-              "&title=" + encodeURIComponent(document.title));
-        }
-      };
-      reportTitle();
-      setInterval(reportTitle, 1500);
-      setInterval(function () { if (patterns.length) scrub(document); }, 1500);
-    };
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", arm);
-    else arm();
+  // The boxes that blocked ads would have filled, but not where you turned blocking off.
+  function hideHoles() {
+    var OFF = [/*OFF*/];   // those sites, put in by the shell (a page can't see them here)
+    var above = location.ancestorOrigins, site = above && above.length ? above[above.length - 1].replace(/^\w+:\/\//, "") : location.hostname;
+    if (OFF.some(function (s) { return site === s || site.endsWith("." + s); })) return;
+    try {
+      var sheet = new CSSStyleSheet();
+      sheet.replaceSync('ins.adsbygoogle, [id^="google_ads_iframe"], [id^="div-gpt-ad"], [data-google-query-id], [id^="taboola-"], .OUTBRAIN, amp-ad { display: none !important; }');
+      document.adoptedStyleSheets = [].slice.call(document.adoptedStyleSheets).concat(sheet);
+    } catch (e) {}
   }
 
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
-  else start();
+  // --- SponsorBlock: tell the server where the video is, and do what it says ---
+  // The same report tells the start page what you watched and how far you got.
+  var top = false;
+  try { top = window.top === window; } catch (e) {}
+  var last = null, muted = false, at = 0, asked = 0, quiet = 0, unknown = 0;
+  // The video in YouTube's small player. The page's address says nothing about it, so the
+  // tab is told, for the address bar and to come back to it.
+  var small = null;
+  function tellSmall() {
+    if (top && window.WL_TAB_ID) {
+      api("/api/report-title?tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "") +
+          "&title=" + encodeURIComponent(document.title) + "&playing=" + small);
+    }
+  }
+  setInterval(function () {
+    var m = location.search.match(/[?&]v=([\w-]{6,})/) || location.pathname.match(/\/(?:shorts|embed)\/([\w-]{6,})/);
+    var vid = (m || [])[1];
+    // The main player (never the hover preview). In the pop-out player the page
+    // address has no ?v=, so the player says what is playing.
+    var p = document.getElementById("movie_player");
+    var vd = p && p.getVideoData ? p.getVideoData() : null;
+    var inSmall = !vid && vd && vd.video_id && document.querySelector("ytd-app[miniplayer-is-active]") ? vd.video_id : "";
+    if (inSmall !== small) {
+      small = inSmall;
+      tellSmall();
+      if (small) setTimeout(tellSmall, 1500);   // the page has the video's title by then
+    }
+    vid = vid || small;
+    if (!vid) return;
+    var mine = vd && vd.video_id === vid;
+    var v = (mine && p.querySelector && p.querySelector("video")) || document.querySelector("video.html5-main-video") || document.querySelector("video");
+    if (!v) return;
+    // Nothing to skip for a while: no need to ask before that, unless you jump elsewhere.
+    var now = Date.now(), moved = v.currentTime - at;
+    if (vid === last && now < quiet && moved > -0.5 && moved < (now - asked) / 1000 * (v.playbackRate || 1) + 1) return;
+    if (vid !== last) unknown = 0;
+    last = vid;
+    at = v.currentTime;
+    asked = now;
+    quiet = 0;
+    var q = "/api/sb/decision?video=" + vid + "&t=" + v.currentTime + "&tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "");
+    if (mine && vd.title && !v.paused) q += "&d=" + (v.duration || 0) + "&title=" + encodeURIComponent(vd.title) + "&ch=" + encodeURIComponent(vd.author || "");
+    api(q).then(function (d) {
+      if (!d) return;
+      if (d.action === "skip" && d.jump_to) v.currentTime = d.jump_to + 0.05;
+      else if (d.action === "mute") { if (!v.muted) { v.muted = true; muted = true; } }
+      else if (d.action === "none") {
+        // only undo a mute WE applied: never override the viewer's own mute
+        if (muted) { v.muted = false; muted = false; }
+        // (A reason: it isn't known yet. If that stays so for 3 s, nobody has marked anything.)
+        if (!d.reason || ++unknown > 10) quiet = asked + Math.min(2000, (d.next_skip_in == null ? 60 : d.next_skip_in) * 1000 / (v.playbackRate || 1) - 600);
+      }
+    });
+  }, 300);
 })();

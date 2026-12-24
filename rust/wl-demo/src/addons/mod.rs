@@ -62,6 +62,7 @@ struct Waiting {
     since: Instant,
 }
 
+#[derive(Default)]
 pub struct Addons {
     /// The folder with each add-on's folder, and the list next to it.
     root: PathBuf,
