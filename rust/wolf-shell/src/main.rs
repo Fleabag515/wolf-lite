@@ -23,6 +23,8 @@ use std::collections::HashMap;
 mod addons;
 #[cfg(windows)]
 mod resize_edges;
+#[cfg(target_os = "linux")]
+mod resize_edges_linux;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
@@ -83,8 +85,9 @@ fn make_container(window: &tao::window::Window) -> Container {
     use tao::platform::unix::WindowExtUnix;
     let layout = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     let vbox = window.default_vbox().expect("tao window has no gtk box");
-    vbox.pack_start(&layout, true, true, 0);
-    layout.show_all();
+    let edged = resize_edges_linux::around(&layout, window.gtk_window());
+    vbox.pack_start(&edged, true, true, 0);
+    edged.show_all();
     layout
 }
 #[cfg(not(target_os = "linux"))]
