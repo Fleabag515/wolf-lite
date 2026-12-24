@@ -1,6 +1,6 @@
 # Updates: how they work and how to publish one
 
-Scope today: the **WolfLite shell** (`wolf-shell`, Windows). The Firefox-based
+Scope today: the **WolfLite shell** (`wolf-shell`, Windows and Linux). The Firefox-based
 build has no updater yet (LibreWolf removes Mozilla's); see "Not done yet".
 
 ## How the app updates itself
@@ -20,6 +20,9 @@ build has no updater yet (LibreWolf removes Mozilla's); see "Not done yet".
    running exe (`wolf-shell.exe` -> `.old`, new -> `wolf-shell.exe`), relaunch. The
    open tabs come back, whatever the tab settings say. A failed download or copy
    changes nothing, and the pop-up says so.
+   A WolfLite installed from the `.deb` lives where only the system may write. There the
+   update is the next `.deb`: the system asks for the password in its own window and
+   installs it.
 5. The new version is on probation for its first 20 seconds: if it doesn't get that far
    three starts in a row, the `.old` file is put back. Otherwise it is deleted.
 
@@ -62,8 +65,7 @@ server, and start the old one with `WOLF_UPDATE_URL=http://127.0.0.1:9000/latest
 ## Not done yet
 
 - Signing in CI: it would need the private key as a secret, so it stays a step on your computer.
-- Linux and macOS (the swap logic is cross-platform; packaging is not). AppImage
-  has its own delta updater; deb/rpm need a hosted package repository.
+- macOS, and a package repository for Linux (`apt upgrade` doesn't know about WolfLite).
 - The Firefox-based build: needs either our own manifest wired into Mozilla's
   update machinery or the same download-and-run-installer flow.
 - A Windows installer you double-click. Today there's the bare `WolfLite.exe`, or

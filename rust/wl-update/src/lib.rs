@@ -165,8 +165,22 @@ pub fn pick(m: &Manifest, product: &str, current: &str, os: &str, arch: &str, pu
         })
 }
 
-/// Fetch the manifest and return a verified newer update, if there is one.
-pub fn check(manifest_url: &str, product: &str, current: &str, pubkey: &str) -> Result<Option<Update>, String> {
+/// What a release calls a WolfLite that a .deb put where only the system may write. It is
+/// updated with the next .deb, by the system (see [`install_deb`]).
+pub const DEB: &str = "linux-deb";
+
+/// Which of a release's files updates `binary`: the program itself for this system, which
+/// takes its place, or the .deb.
+pub fn kind(binary: &Path) -> &'static str {
+    let by_deb = cfg!(target_os = "linux")
+        && binary.starts_with("/usr")
+        && ["/usr/bin/apt-get", "/usr/bin/pkexec"].iter().all(|p| Path::new(p).exists())
+        && can_self_update(binary).is_err();
+    if by_deb { DEB } else { current_os() }
+}
+
+/// Fetch the manifest and return a verified newer update of that `kind`, if there is one.
+pub fn check(manifest_url: &str, product: &str, current: &str, kind: &str, pubkey: &str) -> Result<Option<Update>, String> {
     if !url_allowed(manifest_url) {
         return Err("update URL must be https".into());
     }
@@ -181,7 +195,7 @@ pub fn check(manifest_url: &str, product: &str, current: &str, pubkey: &str) -> 
         Err(e) => return Err(format!("update check failed: {e}")),
     };
     let m = parse_manifest(&body)?;
-    Ok(pick(&m, product, current, current_os(), current_arch(), pubkey))
+    Ok(pick(&m, product, current, kind, current_arch(), pubkey))
 }
 
 /// Download `u` to `dest`, enforcing the signed size and SHA-256. Deletes the
@@ -265,6 +279,23 @@ pub fn can_self_update(binary: &Path) -> Result<(), String> {
             "WolfLite can't change its own folder ({}). Download the new version from github.com/Fleabag515/wolf-lite/releases and install it over this one.",
             dir.display()
         )),
+    }
+}
+
+/// Installs a downloaded .deb over the one WolfLite came from. The system asks for your
+/// password in a window of its own; WolfLite never sees it.
+pub fn install_deb(deb: &Path) -> Result<(), String> {
+    let done = std::process::Command::new("pkexec")
+        .args(["/usr/bin/apt-get", "install", "-y"])
+        .arg(deb)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("could not ask for your password: {e}"))?;
+    match done.code() {
+        Some(0) => Ok(()),
+        // pkexec: the window was closed, or there was no permission
+        Some(126 | 127) => Err("It needs your password to install the new version, so nothing was changed.".into()),
+        _ => Err("The system could not install the new version. Close other programs that install software and try again.".into()),
     }
 }
 

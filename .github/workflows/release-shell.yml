@@ -120,7 +120,11 @@ jobs:
           irm https://github.com/Fleabag515/wolf-lite/releases/latest/download/install.ps1 | iex
           ```
 
-          **Ubuntu, Linux Mint, Debian:** download **wolflite-linux-x86_64.deb** and open it. For other Linux systems, see [Download](https://github.com/Fleabag515/wolf-lite#download) in the README.
+          **Ubuntu 22.04, Linux Mint 21, Debian 12 and newer:** open the Terminal, paste this line and press Enter. Or download **wolflite-linux-x86_64.deb** and open it. For other Linux systems, see [Download](https://github.com/Fleabag515/wolf-lite#download) in the README.
+
+          ```sh
+          wget -qO- https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
+          ```
 
           `SHA256SUMS` has a checksum for every file.
           EOF

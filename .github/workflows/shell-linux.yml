@@ -13,7 +13,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # The oldest Ubuntu WolfLite supports: built here, it runs on this one and every newer one.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -66,7 +67,8 @@ jobs:
           Section: web
           Priority: optional
           Architecture: amd64
-          Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+          Depends: libwebkit2gtk-4.1-0 (>= 2.40), libgtk-3-0
+          Recommends: gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-pulseaudio
           Maintainer: WolfLite <wolflite@localhost>
           Description: WolfLite - a tiny, private, fast browser
            Uses the system WebKitGTK engine. Built-in content blocking, SponsorBlock,
@@ -82,14 +84,14 @@ jobs:
           SERVER=$!
           for i in $(seq 1 40); do curl -fs -o /dev/null http://127.0.0.1:8765/SHA256SUMS && break; sleep 0.25; done
           URL=http://127.0.0.1:8765
-          # Ubuntu, Linux Mint, Debian: the .deb, installed for everyone
+          # The download button: the .deb, installed for everyone
           wget -q -O /tmp/wolflite.deb $URL/wolflite-linux-x86_64.deb && sudo apt-get install -y /tmp/wolflite.deb
           test -x /usr/bin/wolf-shell && test -f /usr/share/applications/wolflite.desktop
           sudo apt-get remove -y wolflite-shell
           test ! -e /usr/bin/wolf-shell
-          # Other distributions: the .tar.gz and its install.sh, for this user only
+          # The line to copy and paste: the .tar.gz and its install.sh, for this user only
           export PREFIX="$RUNNER_TEMP/home/.local"
-          curl -fsSL $URL/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
+          wget -qO- $URL/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
           test -x "$PREFIX/bin/wolf-shell"
           grep -qx "Exec=$PREFIX/bin/wolf-shell" "$PREFIX/share/applications/wolflite.desktop"
           /tmp/wolflite-linux-x86_64/install.sh --uninstall

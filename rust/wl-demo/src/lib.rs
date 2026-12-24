@@ -1321,9 +1321,15 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// How this WolfLite is updated (see [`wl_update::kind`]).
+fn update_kind() -> &'static str {
+    static K: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    K.get_or_init(|| wl_update::running_binary().map_or(wl_update::current_os(), |b| wl_update::kind(&b)))
+}
+
 /// Run one update check and record the outcome.
 fn run_update_check(comps: &Components) {
-    let r = wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, wl_update::PUBLIC_KEY_HEX);
+    let r = wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, update_kind(), wl_update::PUBLIC_KEY_HEX);
     let mut st = comps.update.lock().unwrap();
     st.checked_at = now_secs();
     match r {
@@ -1338,8 +1344,11 @@ fn run_update_check(comps: &Components) {
 /// Download, verify and install `u` over the running exe, then relaunch.
 fn apply_update(u: &wl_update::Update, progress: impl Fn(u8)) -> Result<(), String> {
     let cur = wl_update::running_binary().map_err(|e| e.to_string())?;
+    let deb = u.asset.os == wl_update::DEB;
     // Fail before downloading anything if this install can't be replaced in place.
-    wl_update::can_self_update(&cur)?;
+    if !deb {
+        wl_update::can_self_update(&cur)?;
+    }
     // Download into a private folder (not the shared temp dir) under an
     // unpredictable name, created exclusively.
     let dir = data_dir().join("updates");
@@ -1349,9 +1358,12 @@ fn apply_update(u: &wl_update::Update, progress: impl Fn(u8)) -> Result<(), Stri
             let _ = std::fs::remove_file(e.path()); // leftovers from an earlier attempt
         });
     }
-    let tmp = wl_update::unique_path(&dir, "update");
+    let mut tmp = wl_update::unique_path(&dir, "update");
+    if deb {
+        tmp.set_extension("deb"); // apt goes by the name
+    }
     wl_update::download_verified(u, &tmp, |bytes| progress((bytes * 100 / u.asset.size.max(1)) as u8))?;
-    let r = wl_update::swap_exe(&tmp, &cur);
+    let r = if deb { wl_update::install_deb(&tmp) } else { wl_update::swap_exe(&tmp, &cur) };
     let _ = std::fs::remove_file(&tmp);
     r?;
     // Keep the previous build until the new one has proven it starts and stays up.
@@ -2405,7 +2417,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             json_ok(&mut stream, serde_json::json!({
                 "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
                 "available": st.available, "error": st.error.clone().or(update_save_error), "busy": st.busy,
-                "progress": st.progress, "updated": comps.updated,
+                "progress": st.progress, "updated": comps.updated, "password": update_kind() == wl_update::DEB,
             }));
         }
 

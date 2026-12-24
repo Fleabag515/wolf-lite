@@ -187,27 +187,34 @@ Windows shows those warnings for new apps that aren't signed with a paid certifi
 
 3. WolfLite installs and opens. It's in your Start menu and on your desktop.
 
-To get the newest version later, paste the same line again. To uninstall, go to **Settings → Apps → Installed apps → WolfLite → Uninstall**. Your bookmarks, history and settings are kept in case you come back (they're in `%APPDATA%\WolfLite`). The installer is [`packaging/windows/install.ps1`](packaging/windows/install.ps1). It installs WolfLite for your account only, so it needs no admin rights, and it checks the download against the release's checksums before installing anything.
+When there's a newer version, WolfLite offers it by itself. To uninstall, go to **Settings → Apps → Installed apps → WolfLite → Uninstall**. Your bookmarks, history and settings are kept in case you come back (they're in `%APPDATA%\WolfLite`). The installer is [`packaging/windows/install.ps1`](packaging/windows/install.ps1). It installs WolfLite for your account only, so it needs no admin rights, and it checks the download against the release's checksums before installing anything.
 
 WolfLite needs Microsoft Edge WebView2, which comes with Windows 11 and with up-to-date Windows 10. The installer tells you if it's missing.
 
 ### Linux
 
-**Ubuntu, Linux Mint, Debian:** click **[Download for Linux](https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.deb)**, open the file and click **Install**. Or paste this into a terminal:
+**Ubuntu, Linux Mint, Debian:** copy and paste one line.
 
-```sh
-wget -O /tmp/wolflite.deb https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.deb && sudo apt install /tmp/wolflite.deb
-```
+1. Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> to open the Terminal.
+2. Copy this line, paste it with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> and press <kbd>Enter</kbd>:
 
-To uninstall it: `sudo apt remove wolflite-shell`.
+   ```sh
+   wget -qO- https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
+   ```
 
-**Other Linux systems:** first install WebKitGTK 4.1 (`webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch). Then paste this, which installs WolfLite for your user only, with no root needed:
+3. If it asks for your password, type it and press <kbd>Enter</kbd>. Nothing shows while you type.
+
+WolfLite opens when it's done, and it's among your apps from then on. To uninstall it, paste the same line with ` --uninstall` added at the end.
+
+Rather not use the Terminal? Click **[Download for Linux](https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.deb)**, open the file and click **Install**. That installs it for everyone who uses the computer, so updating it asks for your password. To uninstall it: `sudo apt remove wolflite-shell`.
+
+**Other Linux systems:** first install WebKitGTK 4.1 (`webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch). Then paste this:
 
 ```sh
 curl -fsSL https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
 ```
 
-To uninstall it, paste the same line with `--uninstall` added at the end.
+WolfLite runs on Ubuntu 22.04, Linux Mint 21, Debian 12 and newer, on computers with an Intel or AMD processor.
 
 Every file is also on the [Releases page](https://github.com/Fleabag515/wolf-lite/releases), with `SHA256SUMS` to check them against.
 
