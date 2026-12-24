@@ -35,6 +35,8 @@ mod overlay;
 mod start_menu;
 #[cfg(windows)]
 mod tab_events;
+#[cfg(target_os = "linux")]
+mod tab_events_linux;
 mod shortcuts;
 mod toolbar;
 
@@ -337,6 +339,18 @@ fn on_page_load(
     }
 }
 
+/// A page changed its own address from `before` to `now`: `None` if it's the same,
+/// `Some(true)` for a new page (a visit for history), `Some(false)` if only the part
+/// after '#' changed.
+pub fn address_change(before: &str, now: &str) -> Option<bool> {
+    let page = |u: &str| u.split('#').next().unwrap_or("").to_string();
+    if before == now {
+        None
+    } else {
+        Some(page(before) != page(now))
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
@@ -595,7 +609,11 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
-    blocking_linux::install(&webview);
+    {
+        let (opens, moves) = (state.server.clone(), state.server.clone());
+        tab_events_linux::install(&webview, move |url| opens.open_in_new_tab(url), move |url, visit| moves.page_loads(id, url, !visit));
+        blocking_linux::install(&webview);
+    }
     Ok(webview)
 }
 
@@ -1302,4 +1320,19 @@ fn leave_fullscreen(window: &tao::window::Window, chrome: &wry::WebView, tabs: &
         window.set_maximized(true);
     }
     let _ = chrome.set_visible(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_address_is_a_visit_but_a_jump_within_the_page_is_not() {
+        let a = "https://www.youtube.com/watch?v=aaa";
+        assert_eq!(address_change(a, "https://www.youtube.com/watch?v=bbb"), Some(true));
+        assert_eq!(address_change("https://www.youtube.com/", a), Some(true));
+        assert_eq!(address_change("https://en.wikipedia.org/wiki/Wolf", "https://en.wikipedia.org/wiki/Wolf#Diet"), Some(false));
+        assert_eq!(address_change("https://x.org/a#one", "https://x.org/a#two"), Some(false));
+        assert_eq!(address_change(a, a), None);
+    }
 }

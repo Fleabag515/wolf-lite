@@ -73,6 +73,9 @@ unsafe extern "C" fn ready(store: *mut glib::gobject_ffi::GObject, result: *mut 
 
 /// For a new tab.
 pub fn install(webview: &wry::WebView) {
+    if let (Some(s), true) = (WebViewExt::settings(&webview.webview()), wl_demo::tor::port().is_some()) {
+        s.set_enable_dns_prefetching(false); // (it wouldn't ask Tor)
+    }
     let Some(manager) = webview.webview().user_content_manager() else { return };
     add(&manager);
     TABS.with(|t| t.borrow_mut().push(manager.downgrade()));

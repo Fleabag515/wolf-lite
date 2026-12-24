@@ -71,7 +71,7 @@ function fmtTime(ts) {
 async function load() {
   const d = await api('/api/history?limit=300');
   document.getElementById('meta').textContent =
-    `${d.total} entr${d.total === 1 ? 'y' : 'ies'} this session — stored locally, never synced`;
+    `${d.total} page${d.total === 1 ? '' : 's'}, kept only on this computer`;
   const list = document.getElementById('list');
   list.innerHTML = d.items.length
     ? '<div class="list">' + d.items.map(h => `<div class="list-row">
@@ -79,7 +79,7 @@ async function load() {
         <div class="list-row-main"><a class="list-row-title" href="${esc(safeUrl(h.url))}">${esc(h.title.length > 60 ? h.title.slice(0, 60) + '…' : h.title)}</a>
         <div class="list-row-meta">${esc(h.url)}</div></div>
         <time class="list-row-trail num">${fmtTime(h.ts)}</time></div>`).join('') + '</div>'
-    : '<div class="empty"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#history"/></svg>No pages visited yet this session.</div>';
+    : '<div class="empty"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#history"/></svg>No pages visited yet.</div>';
 }
 
 // Closed tabs, and the ones that were open last time: a click opens one again.

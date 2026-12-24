@@ -1,16 +1,11 @@
-//! WolfLite component server.
+//! The local server behind WolfLite's own pages (toolbar, start page, settings and so on) and
+//! everything it remembers: tabs, history, bookmarks, settings, add-ons.
 //!
-//! Serves the real components over a small std-only HTTP API:
-//! - wl-adblock: blocking decisions + cosmetic selectors (engine owns a
-//!   dedicated thread; queries go through message-passing — the ownership
-//!   model the in-tree XPCOM service will use, since adblock::Engine is !Send)
-//! - wl-sponsorblock: live k-anonymity queries + TTL cache + skip decisions
-//! - wl-search: unified local search, fed live by browsing history
-//! - wl-session: save/restore bench on the compressed store
-//! - navigation plumbing for the wolf-shell windowed browser:
-//!   goto/next-nav (long poll)/current-url/page-defense
+//! It listens on 127.0.0.1 only and answers only its own pages; websites can reach the few
+//! routes in PAGE_API with the secret of their tab. What it wants done with the window goes to
+//! the shell as a [`ShellCommand`].
 //!
-//! `spawn(port)` starts everything on background threads and returns a handle.
+//! `spawn(port)` starts it on background threads and returns a handle.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -265,7 +260,7 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryEntry {
     pub title: String,
     pub url: String,
@@ -557,6 +552,9 @@ fn cache_path() -> std::path::PathBuf {
 pub struct Components {
     pub sb: Arc<SbState>,
     pub history: Mutex<Vec<HistoryEntry>>,
+    /// Goes up with every visit; and where it was when they were last written down, and when.
+    visits: std::sync::atomic::AtomicU64,
+    visits_saved: Mutex<(u64, u64)>,
     /// YouTube videos played this session, most recent first.
     pub watched: Mutex<Vec<Watched>>,
     pub settings: Mutex<Settings>,
@@ -664,9 +662,12 @@ impl Components {
             });
         }
         let watched = std::mem::take(&mut memory.watched);
+        let remember = settings.remember_tabs;
         let comps = Arc::new(Components {
+            visits: Default::default(),
+            visits_saved: Default::default(),
             sb,
-            history: Mutex::new(if is_private() { Vec::new() } else { ImportedHistoryStore::load() }),
+            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember) }),
             watched: Mutex::new(watched),
             settings: Mutex::new(settings),
             next_tab_id: Mutex::new(open.len() as u64),
@@ -692,6 +693,7 @@ impl Components {
                 std::thread::sleep(Duration::from_millis(1500));
                 let Some(c) = c.upgrade() else { break };
                 c.save_tabs(false);
+                c.save_visits(false);
             });
             // Background update check: shortly after start, then at most daily.
             let c = Arc::clone(&comps);
@@ -840,6 +842,21 @@ impl Components {
         }
     }
 
+    /// Writes down the pages visited, if the setting says so: at most once a minute, unless
+    /// `now` (WolfLite is closing).
+    fn save_visits(&self, now: bool) {
+        let visits = self.visits.load(std::sync::atomic::Ordering::Relaxed);
+        let mut saved = self.visits_saved.lock().unwrap();
+        if visits == saved.0 || !now && now_secs() < saved.1 + 60 || !self.settings.lock().unwrap().remember_tabs {
+            return;
+        }
+        let newest: Vec<HistoryEntry> = self.history.lock().unwrap().iter().take(HistoryFiles::VISITS_MAX).cloned().collect();
+        match serde_json::to_vec(&newest).map_err(Into::into).and_then(|v| write_atomic(&HistoryFiles::visits(), &v)) {
+            Ok(()) => *saved = (visits, now_secs()),
+            Err(e) => eprintln!("WolfLite: could not save the history: {e}"),
+        }
+    }
+
     /// A tab began loading `url` (`started`), or has loaded it.
     fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
         // Noting the address at the start lets the page's title, which often arrives before
@@ -881,6 +898,7 @@ impl Components {
         if let Some(address) = address {
             if let Some(h) = self.history.lock().unwrap().iter_mut().take(50).find(|h| h.url == address) {
                 h.title = title;
+                self.visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }
@@ -904,6 +922,7 @@ impl Components {
             },
         );
         history.truncate(20_000);
+        self.visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Is blocking disabled for this site (settings exceptions, suffix match)?
@@ -1355,28 +1374,34 @@ fn apply_update(u: &wl_update::Update, progress: impl Fn(u8)) -> Result<(), Stri
     wl_update::spawn_detached(&cur, &["--after-update"]).map_err(|e| format!("installed, but could not relaunch: {e}"))
 }
 
-/// History brought in from other browsers (temp/wl-demo/imported-history.json).
-/// Session history is in-memory by design; imports persist so switching
-/// browsers is a one-time action.
-pub struct ImportedHistoryStore;
+/// Your history on disk: what came from other browsers and, in a file that is written often
+/// and so kept short, the pages visited last. The setting that keeps your tabs is for the
+/// second one too.
+struct HistoryFiles;
 
-impl ImportedHistoryStore {
-    fn path() -> std::path::PathBuf {
+impl HistoryFiles {
+    const VISITS_MAX: usize = 1_000;
+
+    fn imported() -> std::path::PathBuf {
         data_dir().join("imported-history.json")
     }
-    pub fn load() -> Vec<HistoryEntry> {
-        #[derive(serde::Deserialize)]
-        struct E { title: String, url: String, ts: u64 }
-        load_json::<Vec<E>>(&Self::path())
-            .into_iter()
-            .map(|e| HistoryEntry { title: e.title, url: e.url, ts: e.ts })
-            .collect()
+    fn visits() -> std::path::PathBuf {
+        data_dir().join("history.json")
     }
-    pub fn save(v: &[HistoryEntry]) -> std::io::Result<()> {
-        write_atomic(&Self::path(), &serde_json::to_vec(v)?)
+    /// Newest first. (A page can be in both.)
+    fn load(visits: bool) -> Vec<HistoryEntry> {
+        let mut all: Vec<HistoryEntry> = if visits { load_json(&Self::visits()) } else { Vec::new() };
+        let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
+        all.extend(load_json::<Vec<HistoryEntry>>(&Self::imported()).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
+        all.sort_by_key(|h| std::cmp::Reverse(h.ts));
+        all
     }
-    pub fn clear() {
-        let _ = std::fs::remove_file(Self::path());
+    fn forget_visits() {
+        let _ = std::fs::remove_file(Self::visits());
+    }
+    fn forget() {
+        let _ = std::fs::remove_file(Self::imported());
+        Self::forget_visits();
     }
 }
 
@@ -1798,6 +1823,8 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             };
             if !remember {
                 comps.memory.lock().unwrap().forget_file();
+                HistoryFiles::forget_visits();
+                *comps.visits_saved.lock().unwrap() = (u64::MAX, 0); // all of it, once it is on again
             }
             json_ok(&mut stream, serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }));
         }
@@ -2346,7 +2373,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     hs.truncate(20_000);
                     hs.clone()
                 };
-                if let Err(e) = ImportedHistoryStore::save(&snapshot) {
+                if let Err(e) = serde_json::to_vec(&snapshot).map_err(Into::into).and_then(|v| write_atomic(&HistoryFiles::imported(), &v)) {
                     save_errors.push(format!("could not save history: {e}"));
                 }
             }
@@ -2363,7 +2390,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         "/api/history/clear" => {
             comps.history.lock().unwrap().clear();
             comps.watched.lock().unwrap().clear();
-            ImportedHistoryStore::clear();
+            HistoryFiles::forget();
             comps.memory.lock().unwrap().clear();
             comps.save_tabs(true);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
@@ -2514,6 +2541,7 @@ impl ServerHandle {
     /// WolfLite is closing: write down what is open.
     pub fn closing(&self) {
         self.comps.save_tabs(true);
+        self.comps.save_visits(true);
     }
 }
 
@@ -2823,12 +2851,14 @@ pub(crate) mod tests {
         assert_eq!(get("/api/bookmarks")["bookmarks"], serde_json::json!([]));
     }
 
+    fn free_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
     fn start_server() -> u16 {
         isolate();
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = free_port();
         spawn_with_commands(port, None, false).unwrap();
         port
     }
@@ -3067,6 +3097,43 @@ pub(crate) mod tests {
             let r = request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
             assert!(r.starts_with("HTTP/1.1 403"), "{p}");
         }
+    }
+
+    #[test]
+    fn pages_you_visited_are_there_on_the_next_start_unless_you_dont_want_that() {
+        let _turn = tabs::tests::turn();
+        isolate();
+        HistoryFiles::forget();
+        let get = |port: u16, p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        let urls = |port: u16| get(port, "/api/history")["items"].as_array().unwrap().iter().map(|h| h["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        std::fs::write(HistoryFiles::imported(), r#"[{"title":"Imported","url":"https://old.test/","ts":5}]"#).unwrap();
+
+        let start = || spawn(free_port()).unwrap();
+        let first = start();
+        first.comps.record_visit("https://a.test/", "A");
+        first.comps.record_visit("https://b.test/", "https://b.test/");
+        assert_eq!(urls(first.port), ["https://b.test/", "A", "Imported"]);
+        first.comps.save_visits(false);
+        first.comps.record_visit("https://c.test/", "C");
+        first.comps.save_visits(false);
+        assert_eq!(HistoryFiles::load(true).len(), 3, "not more than once a minute");
+        first.closing();
+        let second = start();
+        assert_eq!(urls(second.port), ["C", "https://b.test/", "A", "Imported"], "each once");
+        assert_eq!(get(second.port, "/api/recents")["recents"].as_array().unwrap().len(), 4, "on the start page too");
+
+        // Without the setting nothing of it is on disk, and what was imported stays.
+        get(second.port, "/api/tabs/setting/set?remember=0");
+        second.comps.record_visit("https://d.test/", "D");
+        second.closing();
+        assert!(!HistoryFiles::visits().exists());
+        assert_eq!(urls(start().port), ["Imported"]);
+        get(second.port, "/api/tabs/setting/set?remember=1");
+        second.closing();
+        assert_eq!(HistoryFiles::load(true).len(), 5, "switched on again, it is all there");
+        get(second.port, "/api/history/clear");
+        second.closing();
+        assert!(HistoryFiles::load(true).is_empty(), "cleared is cleared");
     }
 
     #[test]

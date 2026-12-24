@@ -1,0 +1,61 @@
+//! Linux: what wry leaves out about the page in a tab (on Windows in tab_events.rs).
+
+use std::cell::RefCell;
+
+use gtk::prelude::*;
+use webkit2gtk::{NavigationType, URIRequestExt, WebView, WebViewExt, WindowPropertiesExt};
+use wry::WebViewExtUnix;
+
+/// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
+/// page changes its own address (`visit` as in [`crate::address_change`]).
+pub fn install(webview: &wry::WebView, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static) {
+    let page = webview.webview();
+    let last = RefCell::new(String::new());
+    page.connect_uri_notify(move |page| {
+        let now = page.uri().unwrap_or_default().to_string();
+        let before = last.replace(now.clone());
+        // (a new page that loads is reported by the page-load handler)
+        if let (false, Some(visit)) = (page.is_loading(), crate::address_change(&before, &now)) {
+            moved(&now, visit);
+        }
+    });
+    // A window nobody clicked for isn't opened, and a link's new window is a tab.
+    page.connect_create(move |page, action| {
+        if !action.is_user_gesture() {
+            return None;
+        }
+        let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
+        if action.navigation_type() == NavigationType::LinkClicked {
+            open_tab(url);
+            return None;
+        }
+        Some(script_window(page, url, open_tab.clone()).upcast())
+    });
+}
+
+/// One that a script opens: with a size it is a small window of its own, such as those for
+/// signing in, which talk to the page they came from. Without, it is a tab as well.
+fn script_window(from: &WebView, url: String, open_tab: impl Fn(String) + 'static) -> WebView {
+    let page = WebView::with_related_view(from);
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.add(&page);
+    let w = window.clone();
+    page.connect_ready_to_show(move |page| {
+        let size = page.window_properties().map(|p| p.geometry()).filter(|g| g.width() > 0 && g.height() > 0);
+        match size {
+            Some(g) => {
+                w.set_default_size(g.width().max(200), g.height().max(200));
+                w.show_all();
+            }
+            None => {
+                let now = page.uri().map(|u| u.to_string()).filter(|u| u.starts_with("http"));
+                open_tab(now.unwrap_or_else(|| url.clone()));
+                w.close();
+            }
+        }
+    });
+    let w = window.clone();
+    page.connect_title_notify(move |page| w.set_title(&page.title().unwrap_or_default()));
+    page.connect_close(move |_| window.close());
+    page
+}

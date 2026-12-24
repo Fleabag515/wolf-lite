@@ -15,8 +15,14 @@ Third-party components and data
   Mozilla Public License 2.0 — mozilla.org
 
 - `adblock` crate (Brave adblock-rust) — engine lineage used by
-  wl-adblock and by Firefox's in-tree etp_engine
+  wl-adblock and by Firefox's in-tree etp_engine; not part of the
+  WolfLite window that can be downloaded
   Mozilla Public License 2.0 — github.com/brave/adblock-rust
+
+- Tor — not part of WolfLite. Downloaded from the Tor Project
+  (torproject.org, 3-clause BSD license) when "Hide my address" is
+  switched on in a private window. "Tor" is a trademark of The Tor
+  Project, Inc.; this product is not affiliated with or endorsed by it.
 
 - SponsorBlock data (sponsor.ajay.app)
   CC BY-NC-SA 4.0 — the API and database are used read-only;
@@ -30,5 +36,5 @@ Third-party components and data
 - uBlock Origin — feature reference only. Its GPLv3 code is NOT used,
   vendored, or copied (GPL is incompatible with the MPL tree).
 
-- Rust crates: see rust/Cargo.lock (serde, lz4_flex, sha2, ureq, csv,
-  tao, wry, adblock, ...).
+- Rust crates: see rust/Cargo.lock (serde, sha2, ring, ureq, flate2,
+  tao, wry, ...).

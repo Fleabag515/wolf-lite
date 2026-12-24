@@ -36,7 +36,7 @@ use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
 use wry::WebViewExtWindows;
 
-use crate::shortcuts::shortcut;
+use crate::{address_change, shortcuts::shortcut};
 
 /// What to do with a page's request for a new window.
 #[derive(Debug, PartialEq, Eq)]
@@ -57,18 +57,6 @@ pub fn new_window(uri: &str, user_initiated: bool, sized: bool) -> NewWindow {
         NewWindow::Tab
     } else {
         NewWindow::Popup
-    }
-}
-
-/// A page changed its own address from `before` to `now`: `None` if it's the same,
-/// `Some(true)` for a new page (a visit for history), `Some(false)` if only the part
-/// after '#' changed.
-pub fn address_change(before: &str, now: &str) -> Option<bool> {
-    let page = |u: &str| u.split('#').next().unwrap_or("").to_string();
-    if before == now {
-        None
-    } else {
-        Some(page(before) != page(now))
     }
 }
 
@@ -193,15 +181,5 @@ mod tests {
         assert_eq!(new_window("about:blank", true, false), NewWindow::Popup);
         assert_eq!(new_window("https://ads.example.com/", false, false), NewWindow::Block);
         assert_eq!(new_window("https://ads.example.com/", false, true), NewWindow::Block);
-    }
-
-    #[test]
-    fn a_new_address_is_a_visit_but_a_jump_within_the_page_is_not() {
-        let a = "https://www.youtube.com/watch?v=aaa";
-        assert_eq!(address_change(a, "https://www.youtube.com/watch?v=bbb"), Some(true));
-        assert_eq!(address_change("https://www.youtube.com/", a), Some(true));
-        assert_eq!(address_change("https://en.wikipedia.org/wiki/Wolf", "https://en.wikipedia.org/wiki/Wolf#Diet"), Some(false));
-        assert_eq!(address_change("https://x.org/a#one", "https://x.org/a#two"), Some(false));
-        assert_eq!(address_change(a, a), None);
     }
 }
