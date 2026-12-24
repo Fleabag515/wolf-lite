@@ -46,6 +46,10 @@ jobs:
       - name: Build
         working-directory: rust
         run: cargo build --release -p wolf-shell
+      # (This runner has it, a fresh Windows doesn't. See rust/.cargo/config.toml.)
+      - name: It runs without the C++ runtime being installed
+        run: |
+          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
       - name: Smoke test (starts the app, drives its local API, screenshots the desktop)
         shell: pwsh
         run: |

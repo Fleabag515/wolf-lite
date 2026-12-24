@@ -1,0 +1,5 @@
+# Windows comes without the C++ runtime (vcruntime140.dll): it is there on most computers only
+# because some game or program brought it along. So it is built in. The larger half of the C
+# library (ucrt) is part of Windows 10 and later, and stays outside.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-args=/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib"]
