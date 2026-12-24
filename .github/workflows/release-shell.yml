@@ -1,5 +1,7 @@
 name: release-shell
-# Build the shell for Windows and Linux and put the files in a DRAFT release.
+# Build the shell for Windows and Linux, test its installers, and put the files in a
+# DRAFT release: WolfLite.exe and install.ps1 (Windows), wolflite-linux-x86_64.deb and
+# .tar.gz (Linux), the bare Linux binary, and SHA256SUMS.
 # Draft + (for tags containing '-', e.g. v0.1.0-rc1) prerelease: not public and not
 # offered to anyone by the updater. Publish it from the GitHub UI when it is ready.
 # Update manifests (latest.json) are signed locally, never in CI: the private key
@@ -77,14 +79,15 @@ jobs:
           Check "shell still running" (-not $p.HasExited)
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           if ($fails -gt 0) { "SMOKE FAILED ($fails)"; exit 1 } else { "SMOKE OK" }
+      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
+      # Fixed names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
+      # (the README's download buttons) always gets the newest published release.
       - name: Package
         run: |
-          VER=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
-          cp rust/target/release/wolf-shell.exe out/wolf-shell-windows-x86_64.exe
-          mkdir -p wolflite-windows-x86_64
-          cp rust/target/release/wolf-shell.exe wolflite-windows-x86_64/WolfLite.exe
-          cp docs/brand/wolf-mark.svg wolflite-windows-x86_64/
-          7z a -tzip "out/wolflite-windows-x86_64-$VER.zip" wolflite-windows-x86_64 > /dev/null
+          cp rust/target/release/wolf-shell.exe out/WolfLite.exe
+          cp packaging/windows/install.ps1 out/
           ls -l out
       - uses: actions/upload-artifact@v4
         if: always()
@@ -108,6 +111,22 @@ jobs:
           find assets -type f ! -name 'smoke*.png' ! -name 'shell.log' ! -name SHA256SUMS -exec cp {} files/ \;
           (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
           PRE=""; case "$TAG" in *-*) PRE="--prerelease";; esac
+          cat > notes.md <<'EOF'
+          **Windows 10 and 11:** download **WolfLite.exe** below and open it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**.
+
+          Or install it with a Start menu entry and an uninstaller, without those warnings: open PowerShell, paste this line and press Enter.
+
+          ```powershell
+          irm https://github.com/Fleabag515/wolf-lite/releases/latest/download/install.ps1 | iex
+          ```
+
+          **Ubuntu 22.04, Linux Mint 21, Debian 12 and newer:** open the Terminal, paste this line and press Enter. Or download **wolflite-linux-x86_64.deb** and open it. For other Linux systems, see [Download](https://github.com/Fleabag515/wolf-lite#download) in the README.
+
+          ```sh
+          wget -qO- https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
+          ```
+
+          `SHA256SUMS` has a checksum for every file.
+          EOF
           gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --draft $PRE \
-            --title "WolfLite $TAG" \
-            --notes "Draft build from CI. Windows (.zip, bare .exe) and Linux (.tar.gz, .deb, bare binary). Verify with SHA256SUMS."
+            --title "WolfLite $TAG" --notes-file notes.md

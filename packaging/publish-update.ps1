@@ -53,11 +53,12 @@ function Save-Asset([string]$name) {
     $file
 }
 
-# What the app downloads when it updates itself: the bare program for each system.
+# What the app downloads when it updates itself: the bare program for each system, and the
+# .deb for a WolfLite that was installed from one.
 $sums = Get-Content (Save-Asset "SHA256SUMS")
 $files = @()
 $signed = @()
-foreach ($choice in @("windows|WolfLite.exe", "windows|wolf-shell-windows-x86_64.exe", "linux|wolf-shell-linux-x86_64")) {
+foreach ($choice in @("windows|WolfLite.exe", "windows|wolf-shell-windows-x86_64.exe", "linux|wolf-shell-linux-x86_64", "linux-deb|wolflite-linux-x86_64.deb")) {
     $os, $name = $choice.Split("|")
     if ($signed -contains $os -or @($release.assets | ForEach-Object { $_.name }) -notcontains $name) { continue }
     $file = Save-Asset $name

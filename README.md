@@ -10,6 +10,14 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Fleabag515/wolf-lite/releases/latest/download/WolfLite.exe"><img src="docs/brand/download-windows.svg" width="300" height="60" alt="Download WolfLite for Windows"></a>
+  &nbsp;
+  <a href="https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.deb"><img src="docs/brand/download-linux.svg" width="300" height="60" alt="Download WolfLite for Linux (.deb)"></a>
+  <br>
+  <sub>Free. New to this? See the <a href="#download">step-by-step help</a>, with a one-line install you can copy and paste.</sub>
+</p>
+
+<p align="center">
   <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/rust.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/rust.yml?branch=main&label=tests"></a>
   <a href="https://github.com/Fleabag515/wolf-lite/actions/workflows/shell-linux.yml"><img alt="Linux build" src="https://img.shields.io/github/actions/workflow/status/Fleabag515/wolf-lite/shell-linux.yml?branch=main&label=linux%20build"></a>
   <img alt="Windows and Linux" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-6e7bff">
@@ -154,11 +162,61 @@ That's all. There's no telemetry, crash reporting or account. Websites can't rea
 
 ## Download
 
-> [!NOTE]
-> WolfLite is early software. The first release, **v0.1.0**, is being prepared and will appear on the [Releases page](https://github.com/Fleabag515/wolf-lite/releases). Until then, [build it from source](#build-from-source). It takes one command.
+WolfLite is free, and getting it takes about a minute.
 
-- **Windows 10 or 11:** a single `WolfLite.exe` with no installer. It needs the Microsoft Edge WebView2 runtime, which comes with Windows 11 and with up-to-date Windows 10.
-- **Linux (x86_64):** a `.deb` package, or a `.tar.gz` with an `install.sh` that installs for your user only and needs no root. It needs WebKitGTK 4.1: `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch.
+### Windows 10 and 11
+
+**Option 1: download it and open it**
+
+1. Click **[Download WolfLite for Windows](https://github.com/Fleabag515/wolf-lite/releases/latest/download/WolfLite.exe)**.
+2. Open **WolfLite.exe** once it has downloaded.
+   - If your browser says the file isn't commonly downloaded, choose to keep it. In Edge: click **⋯** next to the file, then **Keep**, then **Show more**, then **Keep anyway**.
+   - If a blue box says **"Windows protected your PC"**, click **More info**, then **Run anyway**.
+3. WolfLite opens. There's nothing to install: it runs from that file, and it adds itself to your Start menu.
+
+Windows shows those warnings for new apps that aren't signed with a paid certificate. All of WolfLite's code is here for anyone to read.
+
+**Option 2: copy and paste one line.** This installs WolfLite properly, and skips those warnings.
+
+1. Click **Start**, type **PowerShell** and press **Enter**.
+2. Copy this line (the copy button is at its right), paste it into PowerShell with **Ctrl+V** and press **Enter**:
+
+   ```powershell
+   irm https://github.com/Fleabag515/wolf-lite/releases/latest/download/install.ps1 | iex
+   ```
+
+3. WolfLite installs and opens. It's in your Start menu and on your desktop.
+
+When there's a newer version, WolfLite offers it by itself. To uninstall, go to **Settings → Apps → Installed apps → WolfLite → Uninstall**. Your bookmarks, history and settings are kept in case you come back (they're in `%APPDATA%\WolfLite`). The installer is [`packaging/windows/install.ps1`](packaging/windows/install.ps1). It installs WolfLite for your account only, so it needs no admin rights, and it checks the download against the release's checksums before installing anything.
+
+WolfLite needs Microsoft Edge WebView2, which comes with Windows 11 and with up-to-date Windows 10. The installer tells you if it's missing.
+
+### Linux
+
+**Ubuntu, Linux Mint, Debian:** copy and paste one line.
+
+1. Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> to open the Terminal.
+2. Copy this line, paste it with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> and press <kbd>Enter</kbd>:
+
+   ```sh
+   wget -qO- https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
+   ```
+
+3. If it asks for your password, type it and press <kbd>Enter</kbd>. Nothing shows while you type.
+
+WolfLite opens when it's done, and it's among your apps from then on. To uninstall it, paste the same line with ` --uninstall` added at the end.
+
+Rather not use the Terminal? Click **[Download for Linux](https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.deb)**, open the file and click **Install**. That installs it for everyone who uses the computer, so updating it asks for your password. To uninstall it: `sudo apt remove wolflite-shell`.
+
+**Other Linux systems:** first install WebKitGTK 4.1 (`webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch). Then paste this:
+
+```sh
+curl -fsSL https://github.com/Fleabag515/wolf-lite/releases/latest/download/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
+```
+
+WolfLite runs on Ubuntu 22.04, Linux Mint 21, Debian 12 and newer, on computers with an Intel or AMD processor.
+
+Every file is also on the [Releases page](https://github.com/Fleabag515/wolf-lite/releases), with `SHA256SUMS` to check them against.
 
 ## Build from source
 
@@ -240,7 +298,7 @@ node --test wolf-shell/js-tests/*.test.js    # tests for the page scripts
 cargo run --release -p wl-adblock --example bench
 ```
 
-CI runs the tests on Windows and Linux for every change, and builds Linux packages and release drafts.
+CI runs the tests on Windows and Linux for every change, installs and uninstalls the app the way the [Download](#download) steps do, and builds Linux packages and release drafts.
 
 Two checks run the page scripts in a real, hidden browser instead of a fake page: dimming on a local test page, and ad removal on real YouTube. They aren't part of CI. Reach for the second one when YouTube's ads or slow starts come back: see [`rust/wolf-shell/js-tests/live/`](rust/wolf-shell/js-tests/live/). To publish a release, see [`docs/UPDATES.md`](docs/UPDATES.md).
 

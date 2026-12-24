@@ -5,9 +5,9 @@ name: rust
 on:
   push:
     branches: [main]
-    paths: ["rust/**", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "packaging/windows/**", ".github/workflows/rust.yml"]
   pull_request:
-    paths: ["rust/**", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "packaging/windows/**", ".github/workflows/rust.yml"]
   workflow_dispatch:
 
 jobs:
@@ -30,6 +30,12 @@ jobs:
       - name: Test wolf-shell (Windows only — WebView2 SDK present)
         if: matrix.os == 'windows-latest'
         run: cargo test -p wolf-shell
+      - name: Build the app for the installer test (Windows)
+        if: matrix.os == 'windows-latest'
+        run: cargo build -p wolf-shell
+      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
+        if: matrix.os == 'windows-latest'
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ../packaging/windows/test-install.ps1 -Exe target/debug/wolf-shell.exe
       - name: Injected-script tests (Node, run against the real page scripts)
         run: node --test wolf-shell/js-tests/defense.test.js wolf-shell/js-tests/dim.test.js wolf-shell/js-tests/youtube.test.js wolf-shell/js-tests/addons.test.js
       - name: Search latency budget (release — the p95 assert is release-calibrated)

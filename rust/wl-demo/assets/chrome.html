@@ -435,7 +435,7 @@ function showUpd(d) {
   $('updtxt').textContent = busy ? 'Updating' : 'Update';
   if (v) b.title = `Update to WolfLite ${v}`;
   let say = null;
-  if (v && busy) say = { title: `Updating to WolfLite ${v}`, text: d.progress < 100 ? 'Downloading' : 'WolfLite closes now and opens again', progress: d.progress };
+  if (v && busy) say = { title: `Updating to WolfLite ${v}`, text: d.progress < 100 ? 'Downloading' : d.password ? 'Your system asks for your password to install it' : 'WolfLite closes now and opens again', progress: d.progress };
   else if (v && updFailed) say = { title: "The update didn't work", text: updFailed, yes: 'Try again', no: 'Later' };
   else if (v && !snoozed(v)) say = { title: `WolfLite ${v} is ready`, text: d.available.notes || 'A newer version is out.', hint: 'Takes a few seconds. Your tabs come back by themselves.', yes: 'Update now', no: 'Later' };
   else if (!v && d.updated && !updNoted) say = { title: 'WolfLite is updated', text: `You now have version ${d.current}.`, no: 'OK' };

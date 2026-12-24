@@ -13,7 +13,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # The oldest Ubuntu WolfLite supports: built here, it runs on this one and every newer one.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -40,6 +41,8 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             bash packaging/linux/smoke.sh "$PWD/rust/target/release/wolf-shell" "$PWD/out/smoke.png"
 
+      # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
+      # (the README's download button and copy-paste lines) always gets the newest release.
       - name: Package (.tar.gz + .deb)
         run: |
           VER=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
@@ -49,7 +52,7 @@ jobs:
           install -m 644 packaging/linux/wolflite.desktop $ROOT/share/applications/
           install -m 644 docs/brand/wolflite-icon.svg $ROOT/share/icons/hicolor/scalable/apps/wolflite.svg
           install -m 755 packaging/linux/install.sh $ROOT/install.sh
-          tar -czf out/$ROOT-$VER.tar.gz $ROOT
+          tar -czf out/$ROOT.tar.gz $ROOT
           # the bare binary is what the in-app updater downloads
           install -m 755 /tmp/wolf-shell.stripped out/wolf-shell-linux-x86_64
 
@@ -64,15 +67,37 @@ jobs:
           Section: web
           Priority: optional
           Architecture: amd64
-          Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+          Depends: libwebkit2gtk-4.1-0 (>= 2.40), libgtk-3-0
+          Recommends: gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-pulseaudio
           Maintainer: WolfLite <wolflite@localhost>
           Description: WolfLite - a tiny, private, fast browser
            Uses the system WebKitGTK engine. Built-in content blocking, SponsorBlock,
            local-first search. No telemetry.
           EOF
           sed -i 's/^          //' $D/DEBIAN/control
-          dpkg-deb -Zxz --build --root-owner-group $D out/wolflite-shell_${VER}_amd64.deb
+          dpkg-deb -Zxz --build --root-owner-group $D out/$ROOT.deb
           ls -l out; sha256sum out/*.tar.gz out/*.deb | tee out/SHA256SUMS
+
+      - name: Install test (the README's copy-paste lines, pointed at this build)
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory out > /dev/null 2>&1 &
+          SERVER=$!
+          for i in $(seq 1 40); do curl -fs -o /dev/null http://127.0.0.1:8765/SHA256SUMS && break; sleep 0.25; done
+          URL=http://127.0.0.1:8765
+          # The download button: the .deb, installed for everyone
+          wget -q -O /tmp/wolflite.deb $URL/wolflite-linux-x86_64.deb && sudo apt-get install -y /tmp/wolflite.deb
+          test -x /usr/bin/wolf-shell && test -f /usr/share/applications/wolflite.desktop
+          sudo apt-get remove -y wolflite-shell
+          test ! -e /usr/bin/wolf-shell
+          # The line to copy and paste: the .tar.gz and its install.sh, for this user only
+          export PREFIX="$RUNNER_TEMP/home/.local"
+          wget -qO- $URL/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
+          test -x "$PREFIX/bin/wolf-shell"
+          grep -qx "Exec=$PREFIX/bin/wolf-shell" "$PREFIX/share/applications/wolflite.desktop"
+          /tmp/wolflite-linux-x86_64/install.sh --uninstall
+          test ! -e "$PREFIX/bin/wolf-shell"
+          kill $SERVER
+          echo "INSTALL TEST OK"
 
       - name: Upload
         if: always()
