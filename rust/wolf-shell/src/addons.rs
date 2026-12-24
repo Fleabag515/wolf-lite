@@ -138,34 +138,11 @@ pub fn sync(webview: &wry::WebView, want: Vec<(String, PathBuf, bool, bool)>, re
     });
 }
 
-/// In an add-on's window: how big its content is, reported when it changes. An add-on's
-/// window has no size of its own; as in other browsers, the content is laid out as narrow
-/// as it can be.
-pub const MEASURE: &str = r#"(() => {
-  if (location.protocol !== "chrome-extension:" || window !== top) return;
-  const app = window.chrome.webview;   // now: some add-ons replace window.chrome later
-  const start = () => {
-    const h = document.documentElement;
-    h.style.setProperty("width", "min-content", "important");
-    h.style.setProperty("max-width", "800px", "important");
-    h.style.setProperty("min-width", "0", "important");
-    h.style.setProperty("height", "auto", "important");
-    h.style.setProperty("outline", "1px solid rgba(128, 128, 128, .5)", "important");
-    h.style.setProperty("outline-offset", "-1px", "important");
-    let last = "";
-    const tell = () => {
-      const b = document.body, r = h.getBoundingClientRect(), s = b ? b.getBoundingClientRect() : r;
-      const w = Math.ceil(Math.max(r.width, s.width)), t = Math.ceil(Math.max(r.height, s.bottom, b ? b.scrollHeight : 0)), m = w + "x" + t;
-      if (m !== last && w > 0 && t > 0) app.postMessage("size " + (last = m));
-    };
-    new ResizeObserver(tell).observe(h);
-    if (document.body) { new ResizeObserver(tell).observe(document.body); new MutationObserver(tell).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true }); }
-    tell();
-  };
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
-})();"#;
+/// For the pages in an add-on's window: they learn that it isn't a tab, and report how big
+/// their content is, when it changes.
+pub const WINDOW: &str = include_str!("../assets/addon-window.js");
 
-/// "size 320x410" from [`MEASURE`], within what other browsers allow a window like this.
+/// "size 320x410" from [`WINDOW`], within what other browsers allow a window like this.
 pub fn size(message: &str) -> Option<(u32, u32)> {
     let (w, h) = message.strip_prefix("size ")?.split_once('x')?;
     Some((w.parse::<u32>().ok()?.clamp(120, 800), h.parse::<u32>().ok()?.clamp(40, 600)))

@@ -1,5 +1,6 @@
 // Runs the REAL scripts for add-ons: addon-shim.js, which WolfLite puts into each add-on,
-// with a stand-in for the engine's extension API, and stores.js, the button on store pages.
+// with a stand-in for the engine's extension API, addon-window.js, for the window under an
+// add-on's button, and stores.js, the button on store pages.
 //   node --test rust/wolf-shell/js-tests/addons.test.js
 const test = require("node:test");
 const assert = require("node:assert");
@@ -9,6 +10,7 @@ const path = require("node:path");
 
 const shim = fs.readFileSync(path.join(__dirname, "..", "..", "wl-demo", "assets", "addon-shim.js"), "utf8");
 const stores = fs.readFileSync(path.join(__dirname, "..", "assets", "stores.js"), "utf8");
+const addonWindow = fs.readFileSync(path.join(__dirname, "..", "assets", "addon-window.js"), "utf8");
 const same = (a, b, m) => assert.strictEqual(JSON.stringify(a), JSON.stringify(b), m);
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
@@ -102,6 +104,45 @@ test("an engine that has these functions itself keeps its own, and nothing is ch
   const q = api.tabs.query;
   vm.runInContext(shim, ctx);
   assert.strictEqual(api.tabs.query, q);
+});
+
+// `says`: what the add-on's own styles give <html>. `bar`: the width of a scrollbar, if there is one.
+function addonPage({ tabs = { getCurrent: async () => ({ id: 4 }) }, protocol = "chrome-extension:", says = {}, bar = 0 } = {}) {
+  const posted = [], on = {}, box = { getBoundingClientRect: () => ({ width: 600, height: 430, bottom: 430 }), scrollHeight: 430 }, watch = class { observe() {} };
+  box.computedStyleMap = () => ({ get: (k) => says[k] || "auto" });
+  const document = { readyState: "complete", documentElement: box, body: box, adoptedStyleSheets: ["its own"], addEventListener() {} };
+  const ctx = { location: { protocol }, chrome: { webview: { postMessage: (m) => posted.push(m) }, tabs }, browser: { tabs }, document, ResizeObserver: watch, MutationObserver: watch, setTimeout, innerWidth: 800, visualViewport: { width: 800 - bar }, addEventListener: (n, f) => (on[n] = f), CSSStyleSheet: class { replaceSync(t) { this.text = t; } } };
+  ctx.window = ctx.top = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(addonWindow, ctx);
+  return { posted, tabs, says, on, sheets: document.adoptedStyleSheets, sets: (k) => new RegExp(`[ {]${k}: ([^!]*) !important`).exec(document.adoptedStyleSheets[1].text)?.[1] };
+}
+
+test("to an add-on, its window isn't a tab", async () => {
+  const { tabs, posted } = addonPage();
+  assert.strictEqual(await tabs.getCurrent(), undefined);
+  same(await new Promise((r) => tabs.getCurrent((...a) => r(a))), []);
+  // It isn't shown before its size is known, so nothing may get in the way of that.
+  for (const odd of [Object.freeze({ getCurrent() {} }), null]) same(addonPage({ tabs: odd }).posted, ["size 600x430"]);
+  same(posted, ["size 600x430"]);
+  const site = addonPage({ protocol: "https:" });
+  same(site.posted, []);
+  same(await site.tabs.getCurrent(), { id: 4 });
+});
+
+test("an add-on's window takes the size the add-on asks for, but not a share of itself", () => {
+  const none = addonPage();
+  same(["width", "min-width", "max-width", "height"].map(none.sets), ["min-content", "0", "800px", "auto"]);
+  assert.strictEqual(none.sheets[0], "its own");
+  const own = addonPage({ says: { width: "400px", "min-width": "440.5px", height: "500px" } });
+  same(["width", "min-width", "max-width", "height"].map(own.sets), [undefined, undefined, "800px", undefined]);
+  const share = addonPage({ says: { width: "100%", "min-width": "calc(100% - 20px)", height: "100%" } });
+  same(["width", "min-width", "height"].map(share.sets), ["min-content", "0", "auto"]);
+  // Its style sheet was late.
+  none.says["min-width"] = "440px";
+  none.on.load();
+  assert.strictEqual(none.sets("min-width"), undefined);
+  same(addonPage({ bar: 15 }).posted, ["size 615x430"], "room for a scrollbar");
 });
 
 function storePage(address, h1 = "Some Add-on") {
