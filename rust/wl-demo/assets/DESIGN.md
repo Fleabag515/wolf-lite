@@ -21,7 +21,8 @@ content-first: neutral surfaces, one accent, hairline borders, no decoration.
 | Motion | `--dur-fast` 120ms (hover/color), `--dur` 180ms (movement), `--ease` (single curve). Both drop to 0 under reduced motion. |
 | Controls | `--control-sm` 28, `--control` 32, `--control-lg` 40 (heights) |
 
-Light is the default; dark comes automatically from `prefers-color-scheme`.
+Light is the default; dark comes automatically from `prefers-color-scheme`, which follows
+the computer or what is chosen under Settings > Display > Theme.
 It's a separate palette (surfaces get lighter as they rise, the accent is
 lifted for contrast), not an inversion. Never hard-code a color that only works
 in one theme.

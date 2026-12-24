@@ -4,8 +4,9 @@
 #
 # First push the tag v0.2.0 and wait until CI (release-shell.yml) has made the draft
 # release. This downloads the draft's files, checks them, signs them with the private key
-# on this computer, and asks before it makes the release public. With -Try it stops just
-# before that question and changes nothing.
+# on this computer, and asks before it makes the release public (one that is public already
+# is only offered as an update). With -Try it stops just before that question and changes
+# nothing.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$Notes,
@@ -79,7 +80,8 @@ Write-Host "Signed WolfLite $Version for $($signed -join ' and '): $Notes"
 
 if ($Try) { Write-Host "Nothing was published (-Try). The signed file: $manifest"; exit 0 }
 Write-Host ""
-if ((Read-Host "Make WolfLite $Version public? Everyone who has WolfLite will be offered it. Type yes") -ne "yes") { Write-Host "Nothing was published."; exit 1 }
+$question = if ($release.draft) { "Make WolfLite $Version public and offer it to everyone who has WolfLite?" } else { "Offer WolfLite $Version to everyone who has WolfLite?" }
+if ((Read-Host "$question Type yes") -ne "yes") { Write-Host "Nothing was published."; exit 1 }
 $release.assets | Where-Object { $_.name -eq "latest.json" } | ForEach-Object { Invoke-RestMethod $_.url -Method Delete -Headers $asJson | Out-Null }
 Invoke-RestMethod "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=latest.json" -Method Post -Headers $asJson -ContentType "application/json" -InFile $manifest | Out-Null
 Invoke-RestMethod "$api/releases/$($release.id)" -Method Patch -Headers $asJson -ContentType "application/json" -Body '{"draft":false,"prerelease":false,"make_latest":"true"}' | Out-Null

@@ -64,6 +64,10 @@ Type an address to go there, or type anything else and press Enter to search the
 
 Use the arrow keys to move through the list. Everything except the search predictions is worked out on your computer. For the predictions, what you type is sent to DuckDuckGo, but never a web address. You can turn them off in Settings → Search.
 
+### Light or dark
+
+WolfLite looks light or dark like the rest of your computer. To have it always one of the two, choose **Light** or **Dark** in Settings → Display → Theme. Websites that have a dark mode of their own follow it, as they do in other browsers. For sites that only come in white, there's dimming.
+
 ### Dim bright pages
 
 <img src="docs/media/dim-compare.jpg" width="900" alt="The same Wikipedia article, left half with dimming off and right half with dimming on">

@@ -167,8 +167,19 @@
   </div>
 
   <h2 class="overline">Display</h2>
-  <p class="page-note">Dimming softens very bright pages by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. The same controls are in the toolbar, under the arrow next to the dim button.</p>
+  <p class="page-note">The theme is for WolfLite itself, and for websites that have a dark mode of their own. Dimming softens very bright pages of any site by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. Its controls are in the toolbar too, under the arrow next to the dim button.</p>
   <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Theme</div>
+        <div class="list-row-meta" id="theme-meta"></div>
+      </div>
+      <div class="segmented" role="group" aria-label="Theme" id="theme">
+        <button type="button" data-theme-to="system">System</button>
+        <button type="button" data-theme-to="light">Light</button>
+        <button type="button" data-theme-to="dark">Dark</button>
+      </div>
+    </div>
     <div class="list-row">
       <div class="list-row-main">
         <div class="list-row-title">Dim bright pages</div>
@@ -387,6 +398,18 @@ $('save').onclick = async () => {
 })();
 
 (async () => {
+  const $ = id => document.getElementById(id), buttons = [...document.querySelectorAll('[data-theme-to]')];
+  const META = { system: "Light or dark, like your computer's setting", light: 'Always light', dark: 'Always dark' };
+  const show = d => {
+    if (!d || !d.theme) return;
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeTo === d.theme)));
+    $('theme-meta').textContent = d.error ? 'Not saved: ' + d.error : META[d.theme];
+  };
+  buttons.forEach(b => b.onclick = async () => show(await api('/api/theme/set?to=' + b.dataset.themeTo)));
+  show(await api('/api/theme'));
+})();
+
+(async () => {
   const root = $('yt'), size = $('yt-size'), err = $('yt-err'), card = $('yt-card'), sizeMeta = $('yt-size-meta');
   // How many fit in a row at this window size: YouTube's content area is the window
   // minus its sidebar (240 px when expanded, 72 px collapsed) and 24 px margins, 16 px between videos.
@@ -441,7 +464,8 @@ $('save').onclick = async () => {
     if (d.busy) { $('upd-meta').textContent = 'Installing the update, the app will restart'; inst.hidden = true; return; }
     if (d.available) { $('upd-meta').textContent = 'Version ' + d.available.version + ' is available' + (d.available.notes ? ': ' + d.available.notes : ''); inst.hidden = false; inst.textContent = 'Install ' + d.available.version; return; }
     inst.hidden = true;
-    $('upd-meta').textContent = d.error ? 'Could not check: ' + d.error : 'Up to date. Last checked ' + when(d.checked_at);
+    $('upd-meta').textContent = d.error ? 'Could not check for a newer version. Check your internet connection and try again.' : d.checked_at ? 'Up to date. Last checked ' + when(d.checked_at) : 'Not checked yet';
+    $('upd-meta').title = d.error || '';
   };
   show(await api('/api/update'));
   $('upd-check').onclick = async () => { $('upd-check').disabled = true; $('upd-meta').textContent = 'Checking'; show(await api('/api/update/check')); $('upd-check').disabled = false; };

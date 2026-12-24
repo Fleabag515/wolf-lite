@@ -104,6 +104,46 @@ pub struct Settings {
     /// Start with the tabs from last time (off: the start page offers them).
     #[serde(default)]
     pub restore_tabs: bool,
+    /// Light, dark, or whatever the computer is set to.
+    #[serde(default)]
+    pub theme: Theme,
+}
+
+/// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
+/// have a light and a dark look of their own. (Dimming is something else: see `dim_on`.)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+    pub fn named(name: &str) -> Option<Theme> {
+        [Theme::System, Theme::Light, Theme::Dark].into_iter().find(|t| t.name() == name)
+    }
+}
+
+impl From<String> for Theme {
+    /// Anything else in a hand-edited file means the default.
+    fn from(name: String) -> Theme {
+        Theme::named(&name).unwrap_or_default()
+    }
+}
+
+impl From<Theme> for &'static str {
+    fn from(t: Theme) -> &'static str {
+        t.name()
+    }
 }
 
 /// What the injected youtube.js does on YouTube and YouTube Music.
@@ -193,6 +233,7 @@ impl Default for Settings {
             search_suggestions: true,
             remember_tabs: true,
             restore_tabs: false,
+            theme: Theme::System,
         }
     }
 }
@@ -329,6 +370,8 @@ pub enum ShellCommand {
     YouTube { json: String },
     /// Add (true) or remove (false) the Windows Start menu shortcut.
     StartMenu { on: bool },
+    /// Look light, dark or like the system from now on.
+    Theme { theme: Theme },
     /// The address bar's suggestions panel, in logical px of the chrome page
     /// (x, y, width, height), drawn over the page; None when it closes.
     ChromeOverlay { rect: Option<[u32; 4]> },
@@ -2249,6 +2292,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 incoming.search_suggestions = cur.search_suggestions;
                 incoming.remember_tabs = cur.remember_tabs;
                 incoming.restore_tabs = cur.restore_tabs;
+                incoming.theme = cur.theme;
             }
             let mut cur = comps.settings.lock().unwrap();
             return match incoming.save() {
@@ -2337,6 +2381,33 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         // Page dimming: GET state, or ?on=0|1, ?strength=5..40 and/or ?media=0|1 to change.
+        // Light, dark or like the system: /set?to=system|light|dark
+        "/api/theme" | "/api/theme/set" => {
+            let mut save_error: Option<String> = None;
+            let mut st = comps.settings.lock().unwrap();
+            if route == "/api/theme/set" {
+                let Some(theme) = query_get(&params, "to").and_then(Theme::named) else {
+                    drop(st);
+                    return json_err(&mut stream, "to must be system, light or dark");
+                };
+                let previous = std::mem::replace(&mut st.theme, theme);
+                match st.save() {
+                    Ok(()) => {
+                        if let Some(tx) = &comps.shell_tx {
+                            let _ = tx.send(ShellCommand::Theme { theme });
+                        }
+                    }
+                    Err(e) => {
+                        st.theme = previous;
+                        save_error = Some(format!("could not save settings: {e}"));
+                    }
+                }
+            }
+            let theme = st.theme;
+            drop(st);
+            json_ok(&mut stream, serde_json::json!({ "theme": theme, "error": save_error }));
+        }
+
         "/api/dim" | "/api/dim/set" => {
             let mut save_error: Option<String> = None;
             let snapshot = {
@@ -3139,6 +3210,37 @@ Sec-Fetch-Site: cross-site
         assert_eq!(json("/api/suggest/web?q=wolf+facts")["items"], serde_json::json!([]), "off: nothing is asked");
         assert_eq!(json("/api/suggest/setting/set?on=1")["on"], true);
         assert!(get("/suggest.js", "").contains("WLSuggest"));
+    }
+
+    #[test]
+    fn the_theme_is_chosen_by_the_app_only_and_saved() {
+        let _turn = tabs::tests::turn();
+        let (port, sent, _server) = start_with_window();
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(p, ""))).unwrap();
+        assert_eq!(json("/api/theme")["theme"], "system", "follows the computer until you choose");
+        let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
+        for p in ["/api/theme", "/api/theme/set?to=dark"] {
+            assert!(get(p, page).starts_with("HTTP/1.1 403"), "a website can neither read nor change it");
+        }
+        assert_eq!(json("/api/theme/set?to=dark")["theme"], "dark");
+        assert_eq!(sent(), ["Theme { theme: Dark }"], "the window is told");
+        assert_eq!(Settings::load().theme, Theme::Dark);
+        assert!(json("/api/theme/set?to=blue")["error"].is_string());
+        assert!(json("/api/theme/set")["error"].is_string());
+        assert_eq!((Settings::load().theme, sent().len()), (Theme::Dark, 0), "nonsense changes nothing");
+        // Saving the main settings form keeps it.
+        let form = r#"{"exceptions":[],"sb_skip_categories":["sponsor"]}"#;
+        request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{form}", form.len()));
+        assert_eq!(json("/api/theme")["theme"], "dark");
+        assert_eq!(json("/api/theme/set?to=light")["theme"], "light");
+        assert_eq!(json("/api/theme/set?to=system")["theme"], "system");
+        // A file from before this setting, or with something odd in it, keeps everything else.
+        for (theme, want) in [("", Theme::System), (r#","theme":"blue""#, Theme::System), (r#","theme":"light""#, Theme::Light)] {
+            std::fs::write(data_dir().join("settings.json"), format!(r#"{{"dim_on":true{theme}}}"#)).unwrap();
+            let s = Settings::load();
+            assert_eq!((s.dim_on, s.theme), (true, want), "{theme}");
+        }
     }
 
     #[test]
