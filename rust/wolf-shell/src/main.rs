@@ -979,8 +979,8 @@ fn handle_command(
                 state.fullscreen = Some(tab_id);
                 let _ = chrome.set_visible(false);
                 // In split view the other pane is hidden until the page leaves fullscreen.
-                for e in tabs.values() {
-                    let _ = e.webview.set_visible(e.id == tab_id);
+                for e in tabs.values_mut() {
+                    e.show(e.id == tab_id);
                 }
                 // tao keeps a maximized window's inside area to the screen minus the
                 // taskbar, even in fullscreen, which left the taskbar's strip unpainted.
@@ -1002,8 +1002,8 @@ fn handle_command(
                 apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
             } else if !on && state.fullscreen == Some(tab_id) {
                 leave_fullscreen(window, chrome, tabs, state);
-                for e in tabs.values() {
-                    let _ = e.webview.set_visible(e.id == state.active || state.split_right == Some(e.id));
+                for e in tabs.values_mut() {
+                    e.show(e.id == state.active || state.split_right == Some(e.id));
                 }
                 apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
             }
@@ -1056,9 +1056,8 @@ fn handle_command(
             leave_fullscreen(window, chrome, tabs, state);
             state.split_right = right;
             state.active = left;
-            for e in tabs.values() {
-                let visible = Some(e.id) == right || e.id == left;
-                let _ = e.webview.set_visible(visible);
+            for e in tabs.values_mut() {
+                e.show(Some(e.id) == right || e.id == left);
             }
             apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
         }
