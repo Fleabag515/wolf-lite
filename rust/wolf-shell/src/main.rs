@@ -20,7 +20,6 @@
 use std::collections::HashMap;
 
 #[cfg(windows)]
-mod toolbar;
 mod addons;
 #[cfg(windows)]
 mod resize_edges;
@@ -32,6 +31,7 @@ mod overlay;
 mod start_menu;
 #[cfg(windows)]
 mod tab_events;
+mod toolbar;
 
 use serde_json::json;
 use tao::dpi::LogicalSize;
