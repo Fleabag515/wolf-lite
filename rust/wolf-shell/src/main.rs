@@ -20,6 +20,8 @@
 use std::collections::HashMap;
 
 #[cfg(windows)]
+mod addons;
+#[cfg(windows)]
 mod resize_edges;
 #[cfg(windows)]
 mod overlay;
@@ -35,7 +37,30 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
 
-const PORT: u16 = 8090;
+/// WolfLite's own pages and settings are served on this port of this computer only.
+/// WOLFLITE_PORT runs a second copy next to the one in use (for testing; see is_test_copy).
+struct Port;
+const PORT: Port = Port;
+impl Port {
+    fn get(&self) -> u16 {
+        static P: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+        *P.get_or_init(|| std::env::var("WOLFLITE_PORT").ok().and_then(|v| v.parse().ok()).filter(|p| *p > 1023).unwrap_or(8090))
+    }
+}
+impl std::fmt::Display for Port {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.get().fmt(f)
+    }
+}
+/// A copy started for testing leaves the Start menu entry of the installed one alone.
+fn is_test_copy() -> bool {
+    std::env::var_os("WOLFLITE_PORT").is_some()
+}
+/// With WOLFLITE_HIDDEN=1 it is never seen or heard either.
+fn is_hidden() -> bool {
+    is_test_copy() && std::env::var_os("WOLFLITE_HIDDEN").is_some()
+}
+
 /// Default chrome webview height in logical px: tab strip (40) + toolbar (44).
 /// Must match --strip-h + --bar-h in assets/chrome.html. Scaled by the
 /// window DPI factor in apply_layout; the extensions shelf can grow it at
@@ -117,6 +142,28 @@ fn ipc_flag() -> &'static str {
     if cfg!(target_os = "linux") { "window.WL_IPC=true;" } else { "" }
 }
 
+/// How the engine is started: the same for every webview, or it refuses to make one.
+/// Add-ons are switched on, and WolfLite's own address is declared their shop: that is the
+/// one place the engine never lets add-ons read, change or send requests to, so they can't
+/// get at your history or settings there. The rest is what wry passes by itself.
+#[cfg(windows)]
+fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    use wry::WebViewBuilderExtWindows;
+    let mut args = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:{PORT}/");
+    // A test copy can be looked into with developer tools from outside.
+    if let Some(port) = std::env::var("WOLFLITE_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()).filter(|_| is_test_copy()) {
+        args.push_str(&format!(" --remote-debugging-port={port}"));
+    }
+    if is_hidden() {
+        args.push_str(" --mute-audio");
+    }
+    builder.with_browser_extensions_enabled(true).with_additional_browser_args(args)
+}
+#[cfg(not(windows))]
+fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    builder
+}
+
 fn attach<'a>(
     builder: WebViewBuilder<'a>,
     window: &'a tao::window::Window,
@@ -165,7 +212,8 @@ fn dim_key(level: u8, media: bool) -> u32 {
 /// the tab was created, so a page that starts loading in an older tab after dimming
 /// was turned on, off or changed is sent the current setting. That script may run
 /// just before the page scripts, which then keep the values it set (WL_DIM ?? ...),
-/// or just after, when __wlDim applies them.
+/// or just after, when __wlDim applies them. When the page is there it is checked once
+/// more: a change made while it was on its way reached the page before it instead.
 fn on_page_load(
     tab_id: u64,
     created_with: u32,
@@ -173,9 +221,11 @@ fn on_page_load(
 ) -> impl Fn(wry::PageLoadEvent, String) + 'static {
     move |ev: wry::PageLoadEvent, url: String| {
         let now = DIM_NOW.load(std::sync::atomic::Ordering::Relaxed);
-        if matches!(ev, wry::PageLoadEvent::Started) && now != created_with {
+        let finished = matches!(ev, wry::PageLoadEvent::Finished);
+        if finished || now != created_with {
             let (level, media) = (now & 0xFF, now >> 8 != 0);
-            let js = format!("window.WL_DIM={level};window.WL_DIM_MEDIA={media};window.__wlDim&&window.__wlDim({level},{media})");
+            let set = format!("window.WL_DIM={level};window.WL_DIM_MEDIA={media};window.__wlDim&&window.__wlDim({level},{media})");
+            let js = if finished { format!("if(window.WL_DIM!=={level}||window.WL_DIM_MEDIA!=={media}){{{set}}}") } else { set };
             let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
         }
         report_load(tab_id, ev, &url);
@@ -260,16 +310,21 @@ fn main() {
             wl_update::Startup::Normal => wl_update::cleanup_old(&exe),
         }
     }
-    if std::env::args().any(|a| a == "--after-update") {
+    let after_update = std::env::args().any(|a| a == "--after-update");
+    if after_update {
+        // The old WolfLite is still closing. Its port comes free when it has ended, its web
+        // engine a moment later: until then the engine refuses to start in the same data
+        // folder if the new version starts it any differently.
+        let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
         for _ in 0..60 {
-            if std::net::TcpListener::bind(("127.0.0.1", PORT)).is_ok() {
+            if std::net::TcpListener::bind(("127.0.0.1", PORT.get())).is_ok() && !engine.exists() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
-    let server = wl_demo::spawn_with_commands(PORT, Some(cmd_tx))
+    let server = wl_demo::spawn_with_commands(PORT.get(), Some(cmd_tx), after_update)
         .expect("component server failed to start");
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
     sync_start_menu(wl_demo::Settings::load().start_menu);
@@ -290,6 +345,7 @@ fn main() {
         .with_title("WolfLite")
         .with_inner_size(LogicalSize::new(1280.0, 840.0))
         .with_decorations(false) // we draw the chrome: tabs + window controls
+        .with_visible(!is_hidden())
         .with_window_icon(app_icon(false));
     #[cfg(windows)]
     let builder = {
@@ -298,7 +354,6 @@ fn main() {
     };
     let window = builder.build(&event_loop).expect("window");
 
-    let start_url = format!("http://127.0.0.1:{PORT}/start");
     // Page-dim level (0 = off) and media flag from saved settings, so new pages dim
     // from first paint.
     let dim_state = ureq::get(&format!("http://127.0.0.1:{PORT}/api/dim"))
@@ -316,17 +371,8 @@ fn main() {
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
     let mut web_context = wry::WebContext::new(Some(wl_demo::data_dir().join("webview")));
-    // Each tab's page scripts get that tab's own secret (see /api/tab-token).
-    let tab1_token = ureq::get(&format!("http://127.0.0.1:{PORT}/api/tab-token?id=1"))
-        .timeout(std::time::Duration::from_secs(2))
-        .call()
-        .ok()
-        .and_then(|r| r.into_string().ok())
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["token"].as_str().map(str::to_owned))
-        .unwrap_or_default();
     let chrome = attach(
-        WebViewBuilder::with_web_context(&mut web_context)
+        engine(WebViewBuilder::with_web_context(&mut web_context))
             .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
             .with_initialization_script(&format!("window.WL_PORT={PORT};")),
         &window,
@@ -334,27 +380,15 @@ fn main() {
     )
     .expect("chrome webview");
 
-    // Tab 1 — seeded by the server's tab state.
-    let content = attach(
-        with_bridge(WebViewBuilder::with_web_context(&mut web_context), 1, event_loop.create_proxy())
-        .with_url(&start_url)
-        .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_TAB_ID=1;window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{dim0};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{dim_media0};{}", js_str(&tab1_token), ipc_flag()))
-        .with_initialization_script(include_str!("../assets/defense.js"))
-        .with_initialization_script(include_str!("../assets/dim.js"))
-        .with_initialization_script(include_str!("../assets/youtube.js"))
-        .with_document_title_changed_handler(title_reporter(1, tab1_token.clone()))
-        .with_on_page_load_handler(on_page_load(1, dim_key(dim0, dim_media0), event_loop.create_proxy()))
-        , &window, &container)
-        .expect("content webview");
     #[cfg(windows)]
-    tab_events::install(&content, 1, event_loop.create_proxy(), open_in_new_tab, address_reporter(1));
+    addons::sync(&chrome, server.addons(), server.addon_renamer());
 
+    // The first tab: the start page, or the tab that was in front last time.
+    let (first, first_url, first_token) = server.first_tab();
     let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
-    tabs.insert(1, TabEntry { id: 1, webview: content });
-
     let mut state = ShellState {
         split_right: None,
-        active: 1,
+        active: first,
         chrome_h: CHROME_HEIGHT,
         dim: dim0,
         dim_media: dim_media0,
@@ -365,7 +399,13 @@ fn main() {
         fullscreen_from_maximized: false,
         overlay: None,
         overlay_h: 0,
+        #[cfg(windows)]
+        addon: None,
+        #[cfg(windows)]
+        addon_closed: None,
     };
+    let webview = open_tab(first, &first_url, &first_token, &window, &mut state).expect("content webview");
+    tabs.insert(first, TabEntry { id: first, webview });
 
     #[cfg(windows)]
     {
@@ -391,13 +431,41 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => *control_flow = ControlFlow::Exit,
+            Event::LoopDestroyed => server.closing(),
             _ => {}
         }
     });
 }
 
+/// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
+fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
+    let init = format!(
+        "window.WL_PORT={PORT};window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
+        js_str(token), state.dim, state.dim_media, ipc_flag()
+    );
+    let webview = attach(
+        with_bridge(engine(WebViewBuilder::with_web_context(&mut state.web_context)), id, state.proxy.clone())
+            .with_url(url)
+            .with_initialization_script(&init)
+            .with_initialization_script(include_str!("../assets/defense.js"))
+            .with_initialization_script(include_str!("../assets/dim.js"))
+            .with_initialization_script(include_str!("../assets/youtube.js"))
+            .with_initialization_script(if cfg!(windows) { include_str!("../assets/stores.js") } else { "" })
+            .with_document_title_changed_handler(title_reporter(id, token.to_string()))
+            .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone())),
+        window,
+        &state.container,
+    )?;
+    #[cfg(windows)]
+    tab_events::install(&webview, id, state.proxy.clone(), open_in_new_tab, address_reporter(id));
+    Ok(webview)
+}
+
 /// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
 fn sync_start_menu(on: bool) {
+    if is_test_copy() {
+        return;
+    }
     #[cfg(windows)]
     std::thread::spawn(move || {
         if let Err(e) = start_menu::sync(on) {
@@ -448,7 +516,35 @@ struct ShellState {
     /// How tall the toolbar's webview has grown for the panel since it opened (logical
     /// px). It only grows while the panel is open, so typing doesn't resize it each time.
     overlay_h: u32,
+    /// The add-on window that is open.
+    #[cfg(windows)]
+    addon: Option<AddonView>,
+    /// The one that closed last, and when: pressing its button closes it (you clicked
+    /// elsewhere) just before the press itself arrives, which must not open it again.
+    #[cfg(windows)]
+    addon_closed: Option<(String, std::time::Instant)>,
 }
+
+/// An add-on's little window under the toolbar.
+#[cfg(windows)]
+struct AddonView {
+    webview: wry::WebView,
+    url: String,
+    /// Where its right edge goes (logical px; 0: the window's edge).
+    right: u32,
+    /// Its content's size in logical px, once known. Until then it stays out of sight.
+    size: Option<(u32, u32)>,
+}
+
+#[cfg(windows)]
+fn close_addon(state: &mut ShellState) {
+    if let Some(a) = state.addon.take() {
+        let _ = a.webview.set_visible(false);
+        state.addon_closed = Some((a.url, std::time::Instant::now()));
+    }
+}
+#[cfg(not(windows))]
+fn close_addon(_state: &mut ShellState) {}
 
 fn handle_command(
     cmd: wl_demo::ShellCommand,
@@ -458,21 +554,14 @@ fn handle_command(
     state: &mut ShellState,
     control_flow: &mut ControlFlow,
 ) {
+    use wl_demo::ShellCommand as C;
+    // Another tab in front, or a tab gone: an add-on's window is about the page it was opened on.
+    if matches!(cmd, C::NewTab { .. } | C::ActivateTab { .. } | C::CloseTab { .. } | C::SplitLayout { .. } | C::NavigateTab { .. } | C::Fullscreen { on: true, .. }) {
+        close_addon(state);
+    }
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url, token } => {
-            let init = format!("window.WL_PORT={PORT};window.WL_TAB_ID={tab_id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}", js_str(&token), state.dim, state.dim_media, ipc_flag());
-            let created_with = dim_key(state.dim, state.dim_media);
-            let webview = attach(
-                with_bridge(WebViewBuilder::with_web_context(&mut state.web_context), tab_id, state.proxy.clone())
-                .with_url(&url)
-                .with_initialization_script(&init)
-                .with_initialization_script(include_str!("../assets/defense.js"))
-                .with_initialization_script(include_str!("../assets/dim.js"))
-                .with_initialization_script(include_str!("../assets/youtube.js"))
-                .with_document_title_changed_handler(title_reporter(tab_id, token.clone()))
-                .with_on_page_load_handler(on_page_load(tab_id, created_with, state.proxy.clone()))
-                , window, &state.container);
-            let webview = match webview {
+            let webview = match open_tab(tab_id, &url, &token, window, state) {
                 Ok(w) => w,
                 Err(e) => {
                     // The engine refused this tab: drop it and keep the browser running.
@@ -485,8 +574,6 @@ fn handle_command(
                     return;
                 }
             };
-            #[cfg(windows)]
-            tab_events::install(&webview, tab_id, state.proxy.clone(), open_in_new_tab, address_reporter(tab_id));
             leave_fullscreen(window, chrome, tabs, state);
             // hide every other tab, show the new one — then, if split view is
             // active, the server's follow-up SplitLayout re-asserts the panes
@@ -637,6 +724,50 @@ fn handle_command(
 
         wl_demo::ShellCommand::StartMenu { on } => sync_start_menu(on),
 
+        #[cfg(windows)]
+        C::Engine { op, reply } => addons::run(chrome, op, reply),
+        #[cfg(windows)]
+        C::AddonWindow { url: None, .. } => close_addon(state),
+        #[cfg(windows)]
+        C::AddonWindow { url: Some(url), right } => {
+            close_addon(state);
+            if state.addon_closed.take().is_some_and(|(u, at)| u == url && at.elapsed().as_millis() < 400) {
+                return;
+            }
+            let proxy = state.proxy.clone();
+            let builder = engine(WebViewBuilder::with_web_context(&mut state.web_context))
+                .with_url(&url)
+                .with_initialization_script(addons::MEASURE)
+                .with_focused(false) // not before it is shown
+                .with_ipc_handler(move |m: wry::http::Request<String>| {
+                    if let Some((width, height)) = addons::size(m.body()) {
+                        let _ = proxy.send_event(C::AddonWindowSize { width, height });
+                    }
+                });
+            match attach(builder, window, &state.container) {
+                Ok(webview) => {
+                    addons::close_when_left(&webview, state.proxy.clone());
+                    tab_events::install(&webview, 0, state.proxy.clone(), open_in_new_tab, |_, _| {});
+                    state.addon = Some(AddonView { webview, url, right, size: None });
+                    apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+                }
+                Err(e) => eprintln!("WolfLite: could not open an add-on's window: {e}"),
+            }
+        }
+        #[cfg(windows)]
+        C::AddonWindowSize { width, height } => {
+            let Some(a) = &mut state.addon else { return };
+            let first = a.size.replace((width, height)).is_none();
+            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            if let (true, Some(a)) = (first, &state.addon) {
+                let _ = a.webview.focus();
+            }
+        }
+        #[cfg(not(windows))]
+        C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
+        #[cfg(not(windows))]
+        C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
+
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 let _ = entry.webview.evaluate_script(&js);
@@ -764,6 +895,17 @@ fn apply_layout(
             (0, left_w)
         };
         place(&state.container, &e.webview, x, chrome_px as i32, w, height, scale);
+    }
+    #[cfg(windows)]
+    if let Some(a) = &state.addon {
+        // Under the toolbar, its right edge below its button, inside the window. Out of
+        // sight (but laid out) until its size is known.
+        let (w, h) = a.size.unwrap_or((800, 600));
+        let (w, h) = ((px(w) as u32).min(size.width.max(1)), (px(h) as u32).min(height.saturating_sub(px(12) as u32).max(1)));
+        let right = if a.right == 0 { size.width as i32 - px(8) } else { px(a.right).min(size.width as i32 - px(8)) };
+        let x = if a.size.is_some() { (right - w as i32).max(0) } else { size.width as i32 + 10 };
+        place(&state.container, &a.webview, x, chrome_px as i32 + px(4), w, h, scale);
+        overlay::round(&a.webview, w as i32, h as i32, px(10));
     }
     #[cfg(windows)]
     resize_edges::update(false);

@@ -6,12 +6,12 @@
 //! - **Keyboard shortcuts.** While a page has focus, the page's webview gets every
 //!   key, so the toolbar's Ctrl+T, Ctrl+W and Ctrl+L did nothing. WebView2 shows the
 //!   app each shortcut key before the page sees it (AcceleratorKeyPressed). These
-//!   three are passed on to the toolbar, and the page never sees them. A page can't
+//!   (and Ctrl+Shift+T) are passed on to the toolbar, and the page never sees them. A page can't
 //!   fake this event or stop it. Ctrl+R, F5 and Alt+arrows are left to WebView2,
 //!   which already reloads and goes back or forward.
 //! - **Links that open a new window** (target=_blank, window.open). WebView2 would
 //!   open a bare window with no toolbar, ad blocking or dimming. They open as a
-//!   WolfLite tab instead. A window the site asks for at a set size or position stays
+//!   WolfLite tab instead, and so do pages an add-on opens. A window the site asks for at a set size or position stays
 //!   a pop-up window, as in other browsers, because sign-in windows report back to
 //!   the page that opened them. A window a site opens without you clicking anything
 //!   is blocked: WebView2 has no pop-up blocker of its own.
@@ -39,13 +39,14 @@ use wry::WebViewExtWindows;
 /// The toolbar shortcut a key press stands for, if any (`vk` is a Windows virtual-key code).
 pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
     // Ctrl+Alt is AltGr on many keyboards: that types a character, it isn't a shortcut.
-    if !ctrl || shift || alt {
+    if !ctrl || alt {
         return None;
     }
-    match vk {
-        0x54 => Some("t"), // T: new tab
-        0x57 => Some("w"), // W: close tab
-        0x4C => Some("l"), // L: address bar
+    match (vk, shift) {
+        (0x54, false) => Some("t"),     // T: new tab
+        (0x54, true) => Some("reopen"), // Shift+T: the tab closed last
+        (0x57, false) => Some("w"),     // W: close tab
+        (0x4C, false) => Some("l"),     // L: address bar
         _ => None,
     }
 }
@@ -65,7 +66,7 @@ pub fn new_window(uri: &str, user_initiated: bool, sized: bool) -> NewWindow {
     let l = uri.to_ascii_lowercase();
     if !user_initiated {
         NewWindow::Block
-    } else if !sized && (l.starts_with("http://") || l.starts_with("https://")) {
+    } else if !sized && (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("chrome-extension://")) {
         NewWindow::Tab
     } else {
         NewWindow::Popup
@@ -198,12 +199,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_plain_ctrl_t_w_l_are_shortcuts() {
+    fn ctrl_t_w_l_and_ctrl_shift_t_are_shortcuts() {
         assert_eq!(shortcut(0x54, true, false, false), Some("t"));
         assert_eq!(shortcut(0x57, true, false, false), Some("w"));
         assert_eq!(shortcut(0x4C, true, false, false), Some("l"));
         assert_eq!(shortcut(0x54, false, false, false), None, "a plain T is typing");
-        assert_eq!(shortcut(0x54, true, true, false), None, "Ctrl+Shift+T is something else");
+        assert_eq!(shortcut(0x54, true, true, false), Some("reopen"));
+        assert_eq!(shortcut(0x57, true, true, false), None, "Ctrl+Shift+W is something else");
         assert_eq!(shortcut(0x4C, true, false, true), None, "Ctrl+Alt (AltGr) types a character");
         assert_eq!(shortcut(0x52, true, false, false), None, "Ctrl+R stays with WebView2");
         assert_eq!(shortcut(0x43, true, false, false), None, "Ctrl+C copies");

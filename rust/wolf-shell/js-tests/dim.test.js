@@ -14,8 +14,8 @@ const YELLOW = "rgb(255, 204, 0)", RED = "rgb(255, 0, 51)";
 function page(opts = {}) {
   const log = [], els = [], extra = [], frames = [], unguarded = [], timers = [], docListeners = [];
   let observer = null;
-  // "*", "[attr]" and "[a],[b]" are all the selectors dim.js uses.
-  const matching = (list, q) => (q === "*" ? list : list.filter((e) => q.split(",").some((a) => e.hasAttribute(a.slice(1, -1)))));
+  // "*", tag names, "[attr]" and lists of those are all the selectors dim.js uses.
+  const matching = (list, q) => (q === "*" ? list : list.filter((e) => q.split(",").some((a) => (a[0] === "[" ? e.hasAttribute(a.slice(1, -1)) : e.tagName === a))));
   const inside = (e) => e.kids.reduce((all, k) => all.concat(k, inside(k)), []);
   function el(tag, bg, parent) {
     const attrs = new Map(), styles = new Map();
@@ -23,7 +23,10 @@ function page(opts = {}) {
       nodeType: 1, tagName: tag, isConnected: true, bg, kids: [],
       hasAttribute: (n) => attrs.has(n), getAttribute: (n) => (attrs.has(n) ? attrs.get(n) : null),
       setAttribute: (n, v) => attrs.set(n, String(v)), removeAttribute: (n) => attrs.delete(n),
-      querySelectorAll: (q) => matching(inside(e), q),
+      querySelectorAll: (q) => matching(inside(e), q), parentElement: parent || null,
+      closest: (q) => { for (let x = e; x; x = x.parentElement) if (matching([x], q).length) return x; return null; },
+      getBoundingClientRect: () => ({ width: e.size ? e.size[0] : 0, height: e.size ? e.size[1] : 0 }),
+      inline: (p) => styles.get(p),
       style: {
         getPropertyValue: (p) => (styles.has(p) ? styles.get(p) : ""),
         setProperty: (p, v) => {
@@ -62,7 +65,9 @@ function page(opts = {}) {
     getComputedStyle: (e, ps) => {
       log.push("r");
       if (ps) return e.before && ps === "::before" ? { content: '""', backgroundColor: e.before, backgroundImage: "none" } : { content: "none", backgroundColor: CLEAR, backgroundImage: "none" };
-      return { backgroundColor: e.fadeFrom || e.inlineBg() || e.bg, backgroundImage: "none", colorScheme: "normal", transitionDuration: e.fades ? "0.2s" : "0s" };
+      const cs = { backgroundColor: e.fadeFrom || e.inlineBg() || e.bg, backgroundImage: "none", colorScheme: "normal", transitionDuration: e.fades ? "0.2s" : "0s", borderWidth: e.line ? "1px 0px 0px" : "0px" };
+      if (e.line) Object.assign(cs, { borderTopWidth: "1px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", borderTopColor: e.inline("border-top-color") || e.line });
+      return Object.assign(cs, e.paint && { fill: e.inline("fill") || e.paint.fill || "none", stroke: e.inline("stroke") || e.paint.stroke || "none", stopColor: e.inline("stop-color") || e.paint.stop, opacity: "1", fillOpacity: "1", strokeOpacity: "1" });
     },
     MutationObserver: function (cb) { observer = { cb }; this.observe = () => {}; this.disconnect = () => { observer = null; }; },
     requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame: () => { frames.length = 0; },
@@ -76,6 +81,13 @@ function page(opts = {}) {
     ctx, log, body, blocks, extra, frames, unguarded,
     add(bg) { const e = el("DIV", bg, body); observer.cb([{ type: "childList", target: body, addedNodes: [e] }]); return e; },
     inside: (parent, bg) => el("DIV", bg, parent),
+    // An <svg>, or a shape in one: size [w, h], paint { fill, stroke, stop }.
+    svg(parent, tag, size, paint, id) {
+      const e = el(tag, CLEAR, parent), owner = parent.closest("svg");
+      Object.assign(e, { namespaceURI: "http://www.w3.org/2000/svg", ownerSVGElement: owner, size, paint });
+      if (id) extra.push(Object.assign(e, { id }));
+      return e;
+    },
     // The page changed an attribute of an element (its class, unless another is named).
     changed(e, name = "class") { observer.cb([{ type: "attributes", target: e, attributeName: name }]); },
     rules: () => ((extra.find((x) => x.id === "wl-dim-style") || {}).sheet || { cssRules: [] }).cssRules,
@@ -230,4 +242,78 @@ test("a change high up in a big page is checked a few hundred elements a frame, 
   assert.strictEqual(p.blocks[2].inlineBg(), undefined);
   p.ctx.__wlDim(0);
   assert.ok(!p.blocks[3].hasAttribute("data-wl-dim-w") && !p.blocks[3].hasAttribute("data-wl-dim"), "off: nothing of ours is left on the page");
+});
+
+test("newer color formats are read too: a mixed color is reported as color(srgb ...)", () => {
+  const p = page({ blocks: 3 });
+  p.blocks[1].bg = "color(srgb 0.95 0.96 0.95)";
+  p.blocks[2].bg = "color(srgb 0.95 0.96 0.95 / 0.3)";
+  p.blocks[0].bg = "color(srgb 0.05 0.06 0.05)";
+  p.ctx.__wlDim(20);
+  assert.strictEqual(p.blocks[1].inlineBg(), "rgba(194,196,194,1)");
+  assert.strictEqual(p.blocks[2].inlineBg(), undefined, "mostly see-through: left alone, as rgba() is");
+  assert.strictEqual(p.blocks[0].inlineBg(), undefined, "dark: left alone");
+});
+
+test("a big drawing used as the background is dimmed (GitHub's home page), icons and small details are not", () => {
+  const p = page({ blocks: 1 });
+  const PALE = "rgb(242, 245, 243)", grid = p.svg(p.body, "svg", [1400, 800]);
+  const defs = p.svg(grid, "defs"), fade = p.svg(defs, "linearGradient", null, {}, "fade"), stop = p.svg(fade, "stop", null, { stop: PALE });
+  const back = p.svg(grid, "rect", [1400, 800], { fill: PALE }), over = p.svg(grid, "rect", [1400, 800], { fill: 'url("#fade")' });
+  const lines = p.svg(grid, "path", [1400, 790], { stroke: "rgb(228, 235, 230)" }), square = p.svg(grid, "rect", [20, 20], { fill: WHITE });
+  const icon = p.svg(p.body, "svg", [24, 24]), inIcon = p.svg(icon, "path", [24, 24], { fill: WHITE });
+  p.ctx.__wlDim(20);
+  assert.strictEqual(back.inline("fill"), "rgba(194,196,194,1)");
+  assert.strictEqual(lines.inline("stroke"), "rgba(182,188,184,1)", "its lines stay darker than what they are drawn on");
+  assert.strictEqual(stop.inline("stop-color"), "rgba(194,196,194,1)", "and the gradient laid over it");
+  assert.strictEqual(over.inline("fill"), undefined, "which itself stays a gradient");
+  assert.strictEqual(square.inline("fill"), undefined, "a small detail keeps its color");
+  assert.strictEqual(inIcon.inline("fill"), undefined, "so does an icon");
+
+  back.paint.fill = DARK;                 // the site recolors a shape we had dimmed
+  p.changed(back, "fill");
+  p.nextFrame();
+  assert.strictEqual(back.inline("fill"), undefined, "a dimmed shape follows the page");
+  assert.strictEqual(lines.inline("stroke"), "rgba(182,188,184,1)");
+  p.changed(inIcon, "d");
+  assert.strictEqual(p.pending(), 0, "an animated icon never starts a check");
+  p.ctx.__wlDim(0);
+  assert.ok(!lines.inline("stroke") && !stop.inline("stop-color") && !stop.hasAttribute("data-wl-dim-w"), "off: the drawing is as it was");
+});
+
+test("a drawing that only gets its size later is dimmed then", () => {
+  const p = page({ level: 20, blocks: 1 });
+  const grid = p.svg(p.body, "svg", [0, 0]), back = p.svg(grid, "rect", [0, 0], { fill: WHITE });
+  p.ctx.__wlDim(20);
+  assert.strictEqual(back.inline("fill"), undefined);
+  grid.size = back.size = [1400, 800];
+  p.changed(grid, "width");
+  p.nextFrame();
+  assert.strictEqual(back.inline("fill"), "rgba(204,204,204,1)");
+});
+
+test("light divider lines are dimmed with the page they are on, a white outline on something dark is not", () => {
+  const p = page({ blocks: 2 });
+  p.blocks[1].line = "rgb(228, 235, 230)";
+  p.blocks[0].line = WHITE;               // blocks[0] is dark
+  p.ctx.__wlDim(20);
+  assert.strictEqual(p.blocks[1].inline("border-top-color"), "rgba(182,188,184,1)");
+  assert.strictEqual(p.blocks[0].inline("border-top-color"), undefined);
+  p.ctx.__wlDim(0);
+  assert.strictEqual(p.blocks[1].inline("border-top-color"), undefined);
+});
+
+test("a site switching to its light look while you are on it is dimmed, all of it", () => {
+  const p = page({ level: 20, blocks: 5, bodyBg: DARK });
+  p.blocks.forEach((b) => { b.bg = DARK; });
+  p.ctx.__wlDim(20);
+  assert.strictEqual(p.dimmedCount(), 0);
+  p.body.bg = WHITE;                      // the theme button: a class on <html>
+  p.blocks.forEach((b) => { b.bg = WHITE; });
+  p.changed(p.ctx.document.documentElement);
+  p.runAll();
+  assert.strictEqual(p.dimmedCount(), 5);
+  p.changed(p.ctx.document.documentElement);
+  p.nextFrame();
+  assert.strictEqual(p.pending(), 0, "any other class on <html> costs nothing more");
 });

@@ -18,14 +18,14 @@ const HELP = `node youtube-live.js [name=value ...]
                      "git show main:rust/wolf-shell/assets/youtube.js"), or
                      youtube=none for YouTube as it is without WolfLite's script
   dim=<file>  defense=<file>   the same for the other two scripts
-  flags=<a,b>        the no-ads flags to use, in order. flags=yAEB,oAEBogYBLg shows
+  flags=<a,b>        the no-ads flags to use, in order. flags=yAEB,eAFgAQ shows
                      the fallback (yAEB is refused); flags= uses none
   click=popout       the "open videos in the pop-out player" setting
   dimming=<0-100>    dimming strength (default 30; 0 is off)
   eval=<file>        after the first video, print the value of this file's expression
 
-Each video gets one line: ok, AD (an ad showed), SLOW or NOT PLAYING. The exit code is
-1 unless every video was ok. A brand-new profile gets a first-visit reload from YouTube
+Each video gets one line: ok, AD (an ad showed), SLOW, MUTED (it started without sound)
+or NOT PLAYING. The exit code is 1 unless every video was ok. A brand-new profile gets a first-visit reload from YouTube
 itself (about 2 s), and an ad is due on its first video.`;
 
 const http = require("node:http"), fs = require("node:fs"), path = require("node:path");
@@ -66,6 +66,7 @@ const STATE = `(() => { try {
     t: v ? +v.currentTime.toFixed(1) : null, dur: v && isFinite(v.duration) ? Math.round(v.duration) : null, paused: v ? v.paused : null,
     vid: (pr && pr.videoDetails && pr.videoDetails.videoId) || null, play: pr && pr.playabilityStatus ? pr.playabilityStatus.status : null,
     nag: !!document.querySelector("ytd-enforcement-message-view-model"), adText, nerd,
+    muted: !!(p && p.isMuted && p.isMuted()), told: !!(pr && pr.playerConfig && pr.playerConfig.audioConfig && pr.playerConfig.audioConfig.muteOnStart),
     dot: dot ? getComputedStyle(dot).backgroundColor : null,
     err: err ? err.innerText.replace(/\\s+/g, " ").slice(0, 120) : undefined,
     probe: window.__probe ? window.__probe.splice(0) : [] });
@@ -109,7 +110,7 @@ const STATES = { "-1": "not started", 0: "ended", 1: "playing", 2: "paused", 3: 
     // Follows the player for `secs` seconds and prints one verdict line, then the detail.
     const watch = async (name, secs, slowAfter) => {
       const t0 = Date.now(), line = [], probes = new Map(), dots = new Set(), texts = new Set();
-      let last = "", adPolls = 0, playingAt = null, vid = null, nag = false, err = null, play = null;
+      let last = "", adPolls = 0, playingAt = null, vid = null, nag = false, err = null, play = null, muted = false, told = false;
       while (Date.now() - t0 < secs * 1000) {
         await sleep(400);
         let s; try { s = JSON.parse(await page.eval(STATE)); } catch { continue; }
@@ -121,15 +122,17 @@ const STATES = { "-1": "not started", 0: "ended", 1: "playing", 2: "paused", 3: 
         if (s.adText) texts.add(s.adText);
         if (s.dot) dots.add((s.ad ? "during an ad " : "") + s.dot);
         if (playingAt === null && !s.ad && s.st === 1 && s.t > 0.3) playingAt = (Date.now() - t0) / 1000;
+        if (!s.ad && s.st === 1) { muted = muted || s.muted; told = told || s.told; }
         vid = s.vid || vid; nag = nag || s.nag; err = s.err || err; play = s.play || play;
         const sig = (s.st === null ? "no player" : STATES[s.st] || s.st) + (s.ad ? " (AD)" : "");
         if (sig !== last) { line.push(((Date.now() - t0) / 1000).toFixed(1) + "s " + sig + (s.st === 3 && s.nerd.trim() ? " {" + s.nerd.trim() + "}" : "")); last = sig; }
       }
       const adSecs = adPolls * 0.4;
-      const verdict = playingAt === null ? "NOT PLAYING" : adSecs >= 1 ? "AD" : playingAt > slowAfter ? "SLOW" : "ok";
+      const verdict = playingAt === null ? "NOT PLAYING" : adSecs >= 1 ? "AD" : muted ? "MUTED" : playingAt > slowAfter ? "SLOW" : "ok";
       if (verdict !== "ok") failed++;
       console.log(`${verdict.padEnd(11)} ${name}: ${vid || "no video"}, ` + (playingAt === null ? `nothing playing after ${secs} s` : `playing after ${playingAt.toFixed(1)} s`) +
         (adSecs ? `, an ad on screen for about ${adSecs.toFixed(1)} s` : ", no ad") + (play && play !== "OK" ? `, YouTube says ${play}` : "") +
+        (muted ? ", MUTED" : "") + (told ? " (YouTube's data says to start without sound)" : "") +
         (nag ? ", AD-BLOCKER MESSAGE SHOWN" : "") + (err ? `, error: ${err}` : ""));
       console.log("            " + line.join(" > "));
       if (texts.size) console.log("            ad text: " + [...texts].join(" / ").slice(0, 200));

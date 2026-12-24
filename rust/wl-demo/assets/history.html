@@ -27,6 +27,10 @@
   a.list-row-title { display: block; color: var(--text); }
   a.list-row-title:hover { text-decoration: underline; text-underline-offset: 2px; }
 
+  .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 28px; margin: var(--space-6) 0 var(--space-2); }
+  .head h2 { margin: 0; font: var(--fw-semibold) var(--fs-md)/var(--lh-md) var(--font-sans); }
+  #closed[hidden] { display: none; }
+
   .empty { margin-top: 0; padding: var(--space-10) var(--space-6); font-size: var(--fs-base); }
   .empty .icon { display: block; margin: 0 auto var(--space-3); color: var(--text-3); }
 </style>
@@ -41,6 +45,10 @@
     </nav>
   </header>
   <div class="meta" id="meta">loading…</div>
+  <section id="closed" hidden>
+    <div class="head"><h2>Recently closed</h2><button class="btn secondary btn-sm" id="reopen-all" hidden></button></div>
+    <div class="list" id="closed-list"></div>
+  </section>
   <div class="toolbar">
     <label class="search">
       <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#search"/></svg>
@@ -74,9 +82,33 @@ async function load() {
     : '<div class="empty"><svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#history"/></svg>No pages visited yet this session.</div>';
 }
 
+// Closed tabs, and the ones that were open last time: a click opens one again.
+async function loadClosed() {
+  const d = await api('/api/tabs/closed'), $ = (id) => document.getElementById(id);
+  const rows = d.last.map(t => ({ ...t, when: 'open last time' })).concat(d.closed.map(t => ({ ...t, when: fmtTime(t.ts) }))).slice(0, 12);
+  $('closed-list').innerHTML = rows.map(t => `<a class="list-row is-link" href="${esc(safeUrl(t.url))}" data-closed="${Number(t.id)}" title="Open this tab again">
+      <svg class="icon row-icon" aria-hidden="true"><use href="/icons.svg#globe"/></svg>
+      <div class="list-row-main"><div class="list-row-title">${esc(t.title)}</div><div class="list-row-meta">${esc(t.url)}</div></div>
+      <span class="list-row-trail num">${esc(t.when)}</span></a>`).join('');
+  $('reopen-all').hidden = d.last.length < 2;
+  $('reopen-all').textContent = `Reopen all ${d.last.length} from last time`;
+  $('closed').hidden = !rows.length;
+}
+document.getElementById('closed-list').addEventListener('click', async (e) => {
+  const a = e.target.closest('[data-closed]');
+  if (!a) return;
+  e.preventDefault();
+  await api('/api/tabs/reopen?id=' + a.dataset.closed);
+  loadClosed();
+});
+document.getElementById('reopen-all').onclick = async () => { await api('/api/tabs/reopen?all=1'); loadClosed(); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadClosed(); });
+loadClosed();
+
 document.getElementById('clear').onclick = async () => {
-  if (!confirm('Clear all browsing history, including history imported from other browsers? This cannot be undone.')) return;
+  if (!confirm('Clear all browsing history, including closed tabs and history imported from other browsers? This cannot be undone.')) return;
   await api('/api/history/clear');
+  loadClosed();
   load().then(applyFilter);
 };
 load().then(applyFilter);

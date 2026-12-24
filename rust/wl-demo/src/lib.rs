@@ -20,7 +20,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use wl_adblock::BlockingEngine;
 
+pub mod addons;
 pub mod suggest;
+pub mod tabs;
 use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
 use wl_sponsorblock::{
     active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
@@ -36,6 +38,7 @@ pub mod pages {
     pub const ABOUT: &str = include_str!("../assets/about.html");
     pub const BOOKMARKS: &str = include_str!("../assets/bookmarks.html");
     pub const IMPORT: &str = include_str!("../assets/import.html");
+    pub const ADDONS: &str = include_str!("../assets/addons.html");
 }
 
 const DEMO_RULES: &str = "\
@@ -95,6 +98,12 @@ pub struct Settings {
     /// Address bar: search predictions from DuckDuckGo as you type (not for addresses).
     #[serde(default = "default_true")]
     pub search_suggestions: bool,
+    /// Keep the tabs that are open, and the ones closed lately, after WolfLite closes.
+    #[serde(default = "default_true")]
+    pub remember_tabs: bool,
+    /// Start with the tabs from last time (off: the start page offers them).
+    #[serde(default)]
+    pub restore_tabs: bool,
 }
 
 /// What the injected youtube.js does on YouTube and YouTube Music.
@@ -182,6 +191,8 @@ impl Default for Settings {
             youtube: YouTubeSettings::default(),
             start_menu: true,
             search_suggestions: true,
+            remember_tabs: true,
+            restore_tabs: false,
         }
     }
 }
@@ -321,11 +332,18 @@ pub enum ShellCommand {
     /// The address bar's suggestions panel, in logical px of the chrome page
     /// (x, y, width, height), drawn over the page; None when it closes.
     ChromeOverlay { rect: Option<[u32; 4]> },
-    /// A toolbar shortcut ("t", "w" or "l") pressed while a page had focus. Sent by
+    /// A toolbar shortcut ("t", "w", "l" or "reopen") pressed while a page had focus. Sent by
     /// the shell itself, never by the server.
     Shortcut { key: String },
     /// A page in `tab_id` entered (`on`) or left fullscreen. Sent by the shell itself.
     Fullscreen { tab_id: u64, on: bool },
+    /// Load, remove or switch an add-on in the engine; the outcome goes to `reply`.
+    Engine { op: addons::EngineOp, reply: Sender<Result<String, String>> },
+    /// Show an add-on's little window under the toolbar (its right edge at `right` logical
+    /// px, 0 for the window's edge), or close it.
+    AddonWindow { url: Option<String>, right: u32 },
+    /// The page in the add-on's window wants to be this big (logical px). Sent by the shell itself.
+    AddonWindowSize { width: u32, height: u32 },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -337,6 +355,9 @@ pub struct TabInfo {
     /// True while this tab occupies the right split pane.
     #[serde(default)]
     pub split: bool,
+    /// Brought back from last time and not looked at yet: it has no page loaded, and the
+    /// shell has no webview for it, until you switch to it.
+    pub asleep: bool,
     /// The address `title` was reported for (a new page's title can arrive before it finishes loading).
     #[serde(skip)]
     pub title_url: String,
@@ -572,6 +593,13 @@ pub struct Components {
     pub tab_tokens: Mutex<std::collections::HashMap<u64, String>>,
     /// The tab shown in the right split pane, if split view is on.
     pub split_with: Mutex<Option<u64>>,
+    /// Closed tabs and the tabs from last time.
+    pub memory: Mutex<tabs::TabMemory>,
+    /// An update is about to restart WolfLite: what is open is written down for the new version.
+    restarting: std::sync::atomic::AtomicBool,
+    /// This run was started by an update.
+    updated: bool,
+    pub addons: addons::Addons,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
     pub bookmarks: Mutex<Vec<Bookmark>>,
     pub update: Mutex<UpdateState>,
@@ -599,10 +627,10 @@ impl Components {
     }
 
     pub fn new() -> Arc<Self> {
-        Self::with_shell(None, "http://127.0.0.1:8080/start")
+        Self::with_shell(None, "http://127.0.0.1:8080/start", false)
     }
 
-    pub fn with_shell(shell_tx: Option<Sender<ShellCommand>>, start_url: &str) -> Arc<Self> {
+    pub fn with_shell(shell_tx: Option<Sender<ShellCommand>>, start_url: &str, after_update: bool) -> Arc<Self> {
         let settings = Settings::load();
         let sb = Arc::new(SbState::new());
         // Apply persisted SB categories to the live config.
@@ -615,6 +643,39 @@ impl Components {
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
         let bookmarks = BookmarksStore::load();
+        let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
+        if !settings.remember_tabs {
+            memory.forget_file(); // an update leaves one either way
+        }
+        // The tabs from last time, only the front one loaded; without them, or if one of
+        // WolfLite's own pages was in front, the start page. After an update you go on where
+        // you were, whatever the settings say.
+        let again = if settings.restore_tabs || after_update && memory.last_is_fresh { memory.take_last() } else { Default::default() };
+        let mut open: Vec<TabInfo> = again
+            .tabs
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| TabInfo {
+                id: i as u64 + 1,
+                title_url: t.url.clone(),
+                url: t.url,
+                title: t.title,
+                active: again.active == Some(i),
+                split: false,
+                asleep: again.active != Some(i),
+            })
+            .collect();
+        if !open.iter().any(|t| t.active) {
+            open.push(TabInfo {
+                id: open.len() as u64 + 1,
+                url: start_url.to_string(),
+                title: "New Tab".to_string(),
+                active: true,
+                split: false,
+                asleep: false,
+                title_url: String::new(),
+            });
+        }
         let comps = Arc::new(Components {
             engine_tx: spawn_engine(),
             sb,
@@ -625,23 +686,27 @@ impl Components {
             current: Mutex::new((0, String::new())),
             settings: Mutex::new(settings),
             defense_patterns: rule_patterns(DEMO_RULES),
-            tabs: Mutex::new(vec![TabInfo {
-                id: 1,
-                url: start_url.to_string(),
-                title: "New Tab".to_string(),
-                active: true,
-                split: false,
-                title_url: String::new(),
-            }]),
-            next_tab_id: Mutex::new(1),
+            next_tab_id: Mutex::new(open.len() as u64),
+            tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
             split_with: Mutex::new(None),
+            memory: Mutex::new(memory),
+            restarting: Default::default(),
+            updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
+            addons: addons::Addons::load(),
             bookmarks: Mutex::new(bookmarks),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
         comps.rebuild_index();
         if comps.shell_tx.is_some() {
+            // What is open, written down shortly after it changes.
+            let c = Arc::downgrade(&comps);
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(1500));
+                let Some(c) = c.upgrade() else { break };
+                c.save_tabs(false);
+            });
             // Background update check: shortly after start, then at most daily.
             let c = Arc::clone(&comps);
             std::thread::spawn(move || {
@@ -650,12 +715,103 @@ impl Components {
                     let due = now_secs().saturating_sub(c.update.lock().unwrap().checked_at) >= 86_400;
                     if due && c.settings.lock().unwrap().update_check {
                         run_update_check(&c);
+                        if let Err(e) = c.addons.update() {
+                            eprintln!("WolfLite: could not look for newer add-ons: {e}");
+                        }
                     }
                     std::thread::sleep(Duration::from_secs(3_600));
                 }
             });
         }
         comps
+    }
+
+    /// Asks the window to do something with an add-on, and waits for the outcome.
+    fn engine(&self, op: addons::EngineOp) -> Result<String, String> {
+        let tx = self.shell_tx.as_ref().filter(|_| cfg!(windows) || cfg!(test)).ok_or("add-ons only work in WolfLite for Windows so far")?;
+        let (reply, answer) = mpsc::channel();
+        tx.send(ShellCommand::Engine { op, reply }).map_err(|_| "WolfLite is closing")?;
+        answer.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| Err("the engine didn't answer".into()))
+    }
+
+    /// A page of an add-on you have, such as its settings.
+    fn is_addon_page(&self, url: &str) -> bool {
+        let id = url.strip_prefix("chrome-extension://").and_then(|r| r.split('/').next()).unwrap_or("");
+        !id.is_empty() && self.addons.list.lock().unwrap().iter().any(|a| a.engine_id == id)
+    }
+
+    /// Opens a new tab in front.
+    fn open_tab(&self, url: String) -> u64 {
+        let id = self.new_tab_id();
+        {
+            let mut tabs = self.tabs.lock().unwrap();
+            tabs.iter_mut().for_each(|t| t.active = false);
+            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: true, title_url: String::new() });
+        }
+        self.show_tab(id);
+        id
+    }
+
+    fn new_tab_id(&self) -> u64 {
+        let mut id = self.next_tab_id.lock().unwrap();
+        *id += 1;
+        *id
+    }
+
+    /// Shows a tab in the window, loading it first if it is still asleep.
+    fn show_tab(&self, id: u64) {
+        let asleep = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
+            std::mem::take(&mut t.asleep).then(|| t.url.clone())
+        };
+        let Some(tx) = &self.shell_tx else { return };
+        let Some(url) = asleep else {
+            let _ = tx.send(ShellCommand::ActivateTab { tab_id: id });
+            return;
+        };
+        let _ = tx.send(ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
+        // In split view a tab that is made now takes the left pane; re-assert the layout
+        // so the right pane stays visible (FIFO after NewTab).
+        let right = *self.split_with.lock().unwrap();
+        if let Some(right) = right.filter(|r| *r != id) {
+            let _ = tx.send(ShellCommand::SplitLayout { left: id, right: Some(right) });
+        }
+    }
+
+    /// Opens saved tabs again, one of them in front. The others wait, not loaded, until
+    /// you switch to them, so bringing back thirty tabs doesn't load thirty pages at once.
+    fn reopen(&self, r: tabs::Reopen) -> usize {
+        let (n, front) = (r.tabs.len(), r.active.unwrap_or(0));
+        let mut show = None;
+        {
+            let mut tabs = self.tabs.lock().unwrap();
+            for (i, t) in r.tabs.into_iter().enumerate() {
+                let id = self.new_tab_id();
+                if i == front {
+                    tabs.iter_mut().for_each(|t| t.active = false);
+                    show = Some(id);
+                }
+                // A single tab goes back to its old place, a whole set to the end.
+                let at = if n == 1 { t.at.min(tabs.len()) } else { tabs.len() };
+                tabs.insert(at, TabInfo { id, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true });
+            }
+        }
+        if let Some(id) = show {
+            self.show_tab(id);
+        }
+        n
+    }
+
+    /// Writes down what is open, if the setting says so (`now`: WolfLite is closing).
+    fn save_tabs(&self, now: bool) {
+        if !self.settings.lock().unwrap().remember_tabs && !self.restarting.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let open = self.tabs.lock().unwrap().clone();
+        if let Err(e) = self.memory.lock().unwrap().save(&open, now) {
+            eprintln!("WolfLite: could not save the open tabs: {e}");
+        }
     }
 
     /// Rebuild the search index from seeds + bookmarks + session history.
@@ -905,6 +1061,9 @@ fn is_local_origin(o: &str) -> bool {
 /// - Any other /api/ request that a browser marks cross-site (Sec-Fetch-Site),
 ///   or that carries a non-local Origin, is refused: this stops a web page from
 ///   reading your history or triggering actions via <img>, fetch or redirects.
+/// - So is one that comes from no page at all (Sec-Fetch-Site: none), as an add-on's
+///   does. The engine already keeps add-ons away from this address (see the shell's
+///   ENGINE_ARGS); this is for when it doesn't.
 /// Requests with none of these headers (the shell, curl) are allowed.
 pub fn gate(route: &str, host: Option<&str>, origin: Option<&str>, site: Option<&str>) -> Result<bool, &'static str> {
     if host.is_some_and(|h| !is_local_host(h)) {
@@ -914,7 +1073,7 @@ pub fn gate(route: &str, host: Option<&str>, origin: Option<&str>, site: Option<
         return Ok(true);
     }
     if route.starts_with("/api/") {
-        let cross_site = matches!(site, Some("cross-site") | Some("same-site"));
+        let cross_site = matches!(site, Some("cross-site") | Some("same-site") | Some("none"));
         let foreign_origin = origin.is_some_and(|o| o != "null" && !is_local_origin(o)) || origin == Some("null");
         if cross_site || foreign_origin {
             return Err("cross-site request blocked");
@@ -933,6 +1092,18 @@ fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str)
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
+}
+
+/// A picture that came with an add-on. An .svg can hold scripts: they never run, not even
+/// if the picture is opened by itself.
+fn respond_picture(stream: &mut TcpStream, picture: Option<(Vec<u8>, &'static str)>) {
+    let Some((bytes, kind)) = picture else { return respond(stream, "404 Not Found", "text/plain", "no picture") };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n",
+        bytes.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(&bytes);
 }
 
 fn json_ok(stream: &mut TcpStream, value: serde_json::Value) {
@@ -1138,6 +1309,8 @@ pub struct UpdateState {
     pub available: Option<wl_update::Update>,
     pub error: Option<String>,
     pub busy: bool,
+    /// How much of it has been downloaded, in percent.
+    pub progress: u8,
 }
 
 fn manifest_url() -> String {
@@ -1163,7 +1336,7 @@ fn run_update_check(comps: &Components) {
 }
 
 /// Download, verify and install `u` over the running exe, then relaunch.
-fn apply_update(u: &wl_update::Update) -> Result<(), String> {
+fn apply_update(u: &wl_update::Update, progress: impl Fn(u8)) -> Result<(), String> {
     let cur = wl_update::running_binary().map_err(|e| e.to_string())?;
     // Fail before downloading anything if this install can't be replaced in place.
     wl_update::can_self_update(&cur)?;
@@ -1177,7 +1350,7 @@ fn apply_update(u: &wl_update::Update) -> Result<(), String> {
         });
     }
     let tmp = wl_update::unique_path(&dir, "update");
-    wl_update::download_verified(u, &tmp)?;
+    wl_update::download_verified(u, &tmp, |bytes| progress((bytes * 100 / u.asset.size.max(1)) as u8))?;
     let r = wl_update::swap_exe(&tmp, &cur);
     let _ = std::fs::remove_file(&tmp);
     r?;
@@ -1340,6 +1513,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             "text/html; charset=utf-8",
             pages::BOOKMARKS,
         ),
+        "/addons" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages::ADDONS,
+        ),
         "/wolf-mark.svg" => respond(
             &mut stream,
             "200 OK",
@@ -1454,7 +1633,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     tab.url = url.clone();
                 }
             }
-            if !url.is_empty() && !started {
+            if !url.is_empty() && !started && !url.starts_with("chrome-extension:") {
                 comps.record_visit(&url, title.as_deref().unwrap_or(&url));
                 let mut cur = comps.current.lock().unwrap();
                 cur.0 += 1;
@@ -1494,39 +1673,10 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         "/api/tabs/new" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
             // The engine refuses anything else (e.g. "https //x"), so don't make a tab for it.
-            if !is_openable_url(&url) {
+            if !is_openable_url(&url) && !comps.is_addon_page(&url) {
                 return json_err(&mut stream, "not a web address");
             }
-            let background = query_get(&params, "background").map(|v| v == "1").unwrap_or(false);
-            let mut id_guard = comps.next_tab_id.lock().unwrap();
-            *id_guard += 1;
-            let tab_id = *id_guard;
-            drop(id_guard);
-            {
-                let mut tabs = comps.tabs.lock().unwrap();
-                for t in tabs.iter_mut() {
-                    t.active = false;
-                }
-                tabs.push(TabInfo {
-                    id: tab_id,
-                    url: url.clone(),
-                    title: "New Tab".to_string(),
-                    active: !background,
-                    split: false,
-                    title_url: String::new(),
-                });
-            }
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::NewTab { tab_id, url: url.clone(), token: comps.token_for(tab_id) });
-                // In split view the new tab takes the left pane; re-assert the
-                // layout so the right pane stays visible (FIFO after NewTab).
-                let split = *comps.split_with.lock().unwrap();
-                if !background {
-                    if let Some(right) = split {
-                        let _ = tx.send(ShellCommand::SplitLayout { left: tab_id, right: Some(right) });
-                    }
-                }
-            }
+            let tab_id = comps.open_tab(url);
             json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": tab_id }));
         }
 
@@ -1558,11 +1708,9 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     t.split = *sp == Some(t.id);
                 }
             }
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::ActivateTab { tab_id: id });
-                if let Some(cmd) = swap {
-                    let _ = tx.send(cmd);
-                }
+            comps.show_tab(id);
+            if let (Some(tx), Some(cmd)) = (&comps.shell_tx, swap) {
+                let _ = tx.send(cmd);
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
@@ -1574,14 +1722,15 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let mut split_ended = false;
             {
                 let mut tabs = comps.tabs.lock().unwrap();
-                let was_active = tabs.iter().find(|t| t.id == id).map(|t| t.active).unwrap_or(false);
-                let len_before = tabs.len();
-                tabs.retain(|t| t.id != id);
-                if was_active && !tabs.is_empty() && tabs.len() < len_before {
-                    // activate the last tab as the natural neighbor
-                    if let Some(last) = tabs.last_mut() {
-                        last.active = true;
-                        activate = Some(last.id);
+                if let Some(at) = tabs.iter().position(|t| t.id == id) {
+                    let closed = tabs.remove(at);
+                    comps.memory.lock().unwrap().note_closed(&closed, at);
+                    // The tab that moves into its place is shown next, or the one before
+                    // it if it was the last one.
+                    if closed.active && !tabs.is_empty() {
+                        let next = at.min(tabs.len() - 1);
+                        tabs[next].active = true;
+                        activate = Some(tabs[next].id);
                     }
                 }
             }
@@ -1604,7 +1753,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             if let Some(tx) = &comps.shell_tx {
                 let _ = tx.send(ShellCommand::CloseTab { tab_id: id });
                 if let Some(a) = activate {
-                    let _ = tx.send(ShellCommand::ActivateTab { tab_id: a });
+                    comps.show_tab(a);
                 }
                 if split_ended {
                     let left = activate.or_else(|| {
@@ -1616,6 +1765,142 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true, "activate": activate }));
+        }
+
+        // Add-ons you have.
+        "/api/addons" => {
+            let list = comps.addons.list.lock().unwrap().clone();
+            json_ok(&mut stream, serde_json::json!({ "supported": cfg!(windows), "addons": list }));
+        }
+
+        // Mozilla's catalogue: ?q=words, or without them some well-known ones.
+        "/api/addons/search" => {
+            let q = clean_text(query_get(&params, "q").unwrap_or(""), 100);
+            match if q.is_empty() { addons::store::picks() } else { addons::store::search(&q) } {
+                Ok(found) => json_ok(&mut stream, serde_json::json!({ "q": q, "found": found })),
+                Err(e) => json_err(&mut stream, &e),
+            }
+        }
+
+        // Adding one takes two steps. ?id=firefox:name or chrome:letters gets it and says
+        // what it is; /add?token= puts it to work once you agreed, /cancel?token= throws it away.
+        "/api/addons/prepare" => match comps.addons.prepare(query_get(&params, "id").unwrap_or("")) {
+            Ok((token, addon)) => json_ok(&mut stream, serde_json::json!({ "token": token, "addon": addon })),
+            Err(e) => json_err(&mut stream, &e),
+        },
+        "/api/addons/add" => match comps.addons.add(query_get(&params, "token").unwrap_or(""), |op| comps.engine(op)) {
+            Ok(addon) => json_ok(&mut stream, serde_json::json!({ "ok": true, "addon": addon })),
+            Err(e) => json_err(&mut stream, &e),
+        },
+        "/api/addons/cancel" => {
+            comps.addons.cancel(query_get(&params, "token").unwrap_or(""));
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/addons/set" | "/api/addons/remove" => {
+            let key = query_get(&params, "key").unwrap_or("");
+            let done = if route == "/api/addons/set" {
+                comps.addons.set(key, query_get(&params, "on") == Some("1"), |op| comps.engine(op))
+            } else {
+                comps.addons.remove(key, |op| comps.engine(op))
+            };
+            match done {
+                Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
+                Err(e) => json_err(&mut stream, &e),
+            }
+        }
+
+        // ?key= opens its little window (&right= where), &page=options its settings in a tab.
+        "/api/addons/open" => {
+            let Some(a) = comps.addons.get(query_get(&params, "key").unwrap_or("")) else { return json_err(&mut stream, "no such add-on") };
+            let options = query_get(&params, "page") == Some("options") || a.about.popup.is_empty();
+            let page = if options { &a.about.options } else { &a.about.popup };
+            if page.is_empty() || !a.on {
+                return json_err(&mut stream, "it has nothing to open");
+            }
+            let url = format!("chrome-extension://{}/{page}", a.engine_id);
+            if options {
+                comps.open_tab(url);
+            } else if let Some(tx) = &comps.shell_tx {
+                let right = query_get(&params, "right").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let _ = tx.send(ShellCommand::AddonWindow { url: Some(url), right });
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        "/api/addons/icon" => {
+            let get = |k| query_get(&params, k).unwrap_or("");
+            let picture = comps.addons.icon(get("key")).or_else(|| comps.addons.waiting_icon(get("token")));
+            respond_picture(&mut stream, picture);
+        }
+
+        // Tabs you can get back: closed ones, and the ones from last time.
+        "/api/tabs/closed" => {
+            let m = comps.memory.lock().unwrap();
+            json_ok(&mut stream, serde_json::json!({ "last": m.last, "last_ts": m.last_ts, "closed": m.closed }));
+        }
+
+        // ?id=N opens that one again (with &here=1 the page that asked goes there itself),
+        // ?all=1 every tab from last time; without either, whatever was closed last
+        // (Ctrl+Shift+T). &instead=TAB closes that tab afterwards, if it is one of
+        // WolfLite's own pages: the start page the tabs were brought back from.
+        "/api/tabs/reopen" => {
+            let id: Option<u64> = query_get(&params, "id").map(|v| v.parse().unwrap_or(0));
+            let picked = {
+                let mut m = comps.memory.lock().unwrap();
+                match id {
+                    Some(id) => match m.take(id) {
+                        Some(t) if query_get(&params, "here") == Some("1") => {
+                            drop(m);
+                            return json_ok(&mut stream, serde_json::json!({ "ok": true, "url": t.url }));
+                        }
+                        t => tabs::Reopen { tabs: t.into_iter().collect(), active: Some(0) },
+                    },
+                    None if query_get(&params, "all") == Some("1") => m.take_last(),
+                    None => m.take_newest(),
+                }
+            };
+            let opened = comps.reopen(picked);
+            let instead: Option<u64> = query_get(&params, "instead").and_then(|v| v.parse().ok());
+            if let Some(old) = instead.filter(|_| opened > 0) {
+                let mut open = comps.tabs.lock().unwrap();
+                if let Some(at) = open.iter().position(|t| t.id == old && !t.active && !tabs::is_web_page(&t.url)) {
+                    open.remove(at);
+                    drop(open);
+                    comps.tab_tokens.lock().unwrap().remove(&old);
+                    if let Some(tx) = &comps.shell_tx {
+                        let _ = tx.send(ShellCommand::CloseTab { tab_id: old });
+                    }
+                }
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": opened > 0, "opened": opened }));
+        }
+
+        // What happens to tabs when WolfLite closes: GET state, /set?remember=0|1 and/or
+        // ?restore=0|1 to change.
+        "/api/tabs/setting" | "/api/tabs/setting/set" => {
+            let mut save_error: Option<String> = None;
+            let (remember, restore) = {
+                let mut st = comps.settings.lock().unwrap();
+                if route == "/api/tabs/setting/set" {
+                    let previous = (st.remember_tabs, st.restore_tabs);
+                    if let Some(v) = query_get(&params, "remember") {
+                        st.remember_tabs = v == "1";
+                    }
+                    if let Some(v) = query_get(&params, "restore") {
+                        st.restore_tabs = v == "1";
+                    }
+                    if let Err(e) = st.save() {
+                        (st.remember_tabs, st.restore_tabs) = previous;
+                        save_error = Some(format!("could not save settings: {e}"));
+                    }
+                }
+                (st.remember_tabs, st.restore_tabs)
+            };
+            if !remember {
+                comps.memory.lock().unwrap().forget_file();
+            }
+            json_ok(&mut stream, serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }));
         }
 
         // Split view toggle (SearchBrowser parity): ?tab_id=N splits the
@@ -1650,6 +1935,11 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 }
             }
             if let (Some(tx), Some(cmd)) = (&comps.shell_tx, layout) {
+                // A tab that is still asleep has to be loaded before it can be shown.
+                let asleep = comps.tabs.lock().unwrap().iter().any(|t| t.id == id && t.asleep && t.split);
+                if asleep {
+                    comps.show_tab(id);
+                }
                 let _ = tx.send(cmd);
             }
             json_ok(&mut stream, result);
@@ -1944,6 +2234,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 incoming.youtube = cur.youtube.clone();
                 incoming.start_menu = cur.start_menu;
                 incoming.search_suggestions = cur.search_suggestions;
+                incoming.remember_tabs = cur.remember_tabs;
+                incoming.restore_tabs = cur.restore_tabs;
             }
             let mut cur = comps.settings.lock().unwrap();
             return match incoming.save() {
@@ -2091,11 +2383,13 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     }
                     let u = st.available.clone();
                     st.busy = u.is_some();
+                    st.progress = 0;
                     u
                 };
                 let Some(u) = upd else { return json_err(&mut stream, "no update available") };
-                return match apply_update(&u) {
+                return match apply_update(&u, |p| comps.update.lock().unwrap().progress = p) {
                     Ok(()) => {
+                        comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
                         json_ok(&mut stream, serde_json::json!({ "ok": true, "restarting": true }));
                         let _ = tx.send(ShellCommand::WindowClose);
                     }
@@ -2111,6 +2405,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             json_ok(&mut stream, serde_json::json!({
                 "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
                 "available": st.available, "error": st.error.clone().or(update_save_error), "busy": st.busy,
+                "progress": st.progress, "updated": comps.updated,
             }));
         }
 
@@ -2193,6 +2488,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             comps.history.lock().unwrap().clear();
             comps.watched.lock().unwrap().clear();
             ImportedHistoryStore::clear();
+            comps.memory.lock().unwrap().clear();
+            comps.save_tabs(true);
             comps.rebuild_index();
             comps.next_doc_id.lock().unwrap().clone_from(&10_000);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
@@ -2303,25 +2600,54 @@ pub fn gen_session(n_tabs: usize) -> wl_session::Session {
     wl_session::Session::new(vec![wl_session::Window { tabs, active: 0 }])
 }
 
-/// Server handle: the port everything is served on.
+/// Server handle: the port everything is served on, and what the shell asks it directly.
 pub struct ServerHandle {
     pub port: u16,
+    comps: Arc<Components>,
+}
+
+impl ServerHandle {
+    /// The tab to show first: its id, address and secret.
+    pub fn first_tab(&self) -> (u64, String, String) {
+        let tabs = self.comps.tabs.lock().unwrap();
+        let t = tabs.iter().find(|t| t.active).unwrap_or(&tabs[0]);
+        (t.id, t.url.clone(), self.comps.token_for(t.id))
+    }
+
+    /// The add-ons the engine should have: its id for each, its folder, and whether it is on.
+    pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool)> {
+        let a = &self.comps.addons;
+        a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on)).collect()
+    }
+
+    /// For when the engine gives an add-on another id than it had.
+    pub fn addon_renamer(&self) -> impl Fn(&str, &str) + Clone + 'static {
+        let c = Arc::clone(&self.comps);
+        move |old, new| c.addons.renamed(old, new)
+    }
+
+    /// WolfLite is closing: write down what is open.
+    pub fn closing(&self) {
+        self.comps.save_tabs(true);
+    }
 }
 
 /// Start the component server (no native shell — standalone demo mode).
 pub fn spawn(port: u16) -> std::io::Result<ServerHandle> {
-    spawn_with_commands(port, None)
+    spawn_with_commands(port, None, false)
 }
 
 /// Start the component server with a channel to the native shell. The shell
 /// receives tab/window commands through `shell_tx` and applies them to its
-/// tao window + webviews.
+/// tao window + webviews. `after_update`: an update just restarted WolfLite.
 pub fn spawn_with_commands(
     port: u16,
     shell_tx: Option<Sender<ShellCommand>>,
+    after_update: bool,
 ) -> std::io::Result<ServerHandle> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
-    let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"));
+    let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"), after_update);
+    let handle = ServerHandle { port, comps: Arc::clone(&comps) };
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
@@ -2329,11 +2655,11 @@ pub fn spawn_with_commands(
             std::thread::spawn(move || handle_client(stream, &comps));
         }
     });
-    Ok(ServerHandle { port })
+    Ok(handle)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
 
@@ -2348,7 +2674,7 @@ mod tests {
     }
 
     /// Keep tests away from the real user data folder.
-    fn isolate() {
+    pub(crate) fn isolate() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let d = std::env::temp_dir().join(format!("wolflite-test-data-{}", std::process::id()));
@@ -2391,7 +2717,8 @@ mod tests {
         // our own pages and the shell still work
         assert_eq!(gate("/api/history", h, local, Some("same-origin")), Ok(false));
         assert_eq!(gate("/api/history", h, None, None), Ok(false)); // shell / curl
-        assert_eq!(gate("/api/history", h, None, Some("none")), Ok(false));
+        assert!(gate("/api/history", h, None, Some("none")).is_err(), "an add-on's background");
+        assert!(gate("/api/history", h, Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop"), None).is_err());
         assert_eq!(gate("/settings", h, None, Some("cross-site")), Ok(false)); // page navigations
         // DNS rebinding: attacker hostname pointing at 127.0.0.1
         assert!(gate("/api/history", Some("evil.example:8090"), None, None).is_err());
@@ -2415,7 +2742,7 @@ mod tests {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        spawn_with_commands(port, None).unwrap();
+        spawn_with_commands(port, None, false).unwrap();
         // a web page cannot read history, with or without Origin
         let r = get(port, "/api/history", "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n");
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
@@ -2524,7 +2851,7 @@ mod tests {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        spawn_with_commands(port, None).unwrap();
+        spawn_with_commands(port, None, false).unwrap();
         port
     }
 
@@ -2597,6 +2924,176 @@ mod tests {
         for bad in ["", "999", "abc"] {
             assert!(body_of(&get(&format!("/api/tabs/activate?id={bad}"))).contains("no such tab"), "{bad}");
             assert_eq!(active(), before, "an unknown id ({bad:?}) leaves the active tab alone");
+        }
+    }
+
+    /// A server with a stand-in for the window: the commands it is sent, as text.
+    fn start_with_window() -> (u16, impl Fn() -> Vec<String>, ServerHandle) {
+        start_window(false)
+    }
+    fn start_window(after_update: bool) -> (u16, impl Fn() -> Vec<String>, ServerHandle) {
+        isolate();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        let server = spawn_with_commands(port, Some(tx), after_update).unwrap();
+        let sent = move || {
+            rx.try_iter()
+                .map(|c| match c {
+                    ShellCommand::NewTab { tab_id, url, .. } => format!("load {tab_id} {url}"),
+                    ShellCommand::ActivateTab { tab_id } => format!("show {tab_id}"),
+                    ShellCommand::CloseTab { tab_id } => format!("close {tab_id}"),
+                    ShellCommand::SplitLayout { left, right } => format!("split {left} {right:?}"),
+                    c => format!("{c:?}"),
+                })
+                .collect()
+        };
+        (port, sent, server)
+    }
+
+    #[test]
+    fn after_an_update_you_go_on_where_you_were_even_if_tabs_are_not_remembered() {
+        let _turn = tabs::tests::turn();
+        let get = |port: u16, p: &str| {
+            let r = request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+            serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap_or_else(|e| panic!("{p}: {e}: {r}"))
+        };
+        let open = |port: u16| -> Vec<String> {
+            get(port, "/api/tabs")["tabs"].as_array().unwrap().iter()
+                .map(|t| format!("{}{}", t["url"].as_str().unwrap().rsplit("//").next().unwrap().split(':').next().unwrap(), if t["active"] == true { " (front)" } else { "" }))
+                .collect()
+        };
+        // (Other tests save their own settings to the same file meanwhile: try until this one's held.)
+        let start = |after_update: bool| {
+            (0..50)
+                .find_map(|_| {
+                    Settings { remember_tabs: false, restore_tabs: false, ..Settings::load() }.save().unwrap();
+                    let s = start_window(after_update);
+                    let off = !s.2.comps.settings.lock().unwrap().remember_tabs;
+                    off.then_some(s)
+                })
+                .unwrap()
+        };
+        let file = data_dir().join("tabs.json");
+        let (port, _sent, server) = start(false);
+        for u in ["a", "b"] {
+            get(port, &format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F"));
+        }
+        get(port, "/api/tabs/activate?id=2");
+        server.closing();
+        assert!(!file.exists(), "closing it yourself leaves nothing");
+        assert_eq!(get(port, "/api/update")["updated"], false);
+
+        // An update closes it and starts the new version.
+        server.comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
+        server.closing();
+        wl_update::mark_pending(&data_dir(), "0.0.1", APP_VERSION).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        let (port, _sent, server) = start_window(true);
+        assert_eq!(open(port), ["a.test/ (front)", "b.test/"]);
+        assert_eq!(server.first_tab().1, "https://a.test/", "the front one is loaded");
+        assert_eq!(get(port, "/api/update")["updated"], true, "and the toolbar can say so");
+        assert!(!file.exists() || server.comps.settings.lock().unwrap().remember_tabs, "the file was only for the restart");
+        let _ = std::fs::remove_file(data_dir().join("update-pending"));
+
+        // Tabs from longer ago that were only being offered are not opened by an update.
+        let offered = String::from_utf8(saved).unwrap().replacen("\"open\"", "\"was\"", 1).replacen("\"last\":[]", "\"last\":[{\"title\":\"Old\",\"url\":\"https://old.test/\"}]", 1);
+        std::fs::write(&file, offered).unwrap();
+        let (port, _sent, server) = start_window(true);
+        assert_eq!(open(port), ["127.0.0.1 (front)"], "just the start page");
+        assert_eq!(server.comps.memory.lock().unwrap().last.len(), 1, "still offered");
+        assert_eq!(get(port, "/api/update")["updated"], false, "started that way, but no new version came of it");
+        let _ = std::fs::remove_file(&file);
+        Settings::default().save().unwrap();
+    }
+
+    #[test]
+    fn tabs_from_last_time_come_back_and_only_the_one_in_front_is_loaded() {
+        let _turn = tabs::tests::turn();
+        let get = |port: u16, p: &str| {
+            let r = request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+            serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap_or_else(|e| panic!("{p}: {e}: {r}"))
+        };
+        let strip = |port: u16| -> Vec<String> {
+            get(port, "/api/tabs")["tabs"].as_array().unwrap().iter()
+                .map(|t| format!("{}{}{}", t["url"].as_str().unwrap().rsplit("//").next().unwrap(), if t["active"] == true { " (front)" } else { "" }, if t["asleep"] == true { " (asleep)" } else { "" }))
+                .collect()
+        };
+
+        // Three sites open, the middle one in front; then WolfLite closes.
+        let (port, sent, server) = start_with_window();
+        for u in ["a", "b", "c"] {
+            get(port, &format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F"));
+        }
+        get(port, "/api/tabs/activate?id=3");
+        assert_eq!(sent().last().unwrap(), "show 3", "a loaded tab is only shown");
+        server.closing();
+
+        // Next time: the start page, and an offer.
+        let (port, sent, server) = start_with_window();
+        assert_eq!(server.first_tab().1, format!("http://127.0.0.1:{port}/start"));
+        let offer = get(port, "/api/tabs/closed");
+        assert_eq!(offer["last"].as_array().unwrap().len(), 3);
+        let v = get(port, "/api/tabs/reopen?all=1&instead=1");
+        assert_eq!(v["opened"], 3);
+        assert_eq!(strip(port), ["a.test/ (asleep)", "b.test/ (front)", "c.test/ (asleep)"], "in place of the start page");
+        assert_eq!(sent(), ["load 3 https://b.test/", "close 1"]);
+        assert_eq!(get(port, "/api/tabs/closed")["last"].as_array().unwrap().len(), 0);
+
+        // Switching to a sleeping tab loads it, once.
+        get(port, "/api/tabs/activate?id=4");
+        get(port, "/api/tabs/activate?id=3");
+        get(port, "/api/tabs/activate?id=4");
+        assert_eq!(sent(), ["load 4 https://c.test/", "show 3", "show 4"]);
+        // So does putting one in the right half of split view.
+        get(port, "/api/tabs/split?id=2");
+        assert_eq!(sent(), ["load 2 https://a.test/", "split 4 Some(2)"]);
+        get(port, "/api/tabs/split?id=2");
+        sent();
+
+        // Closing the front tab shows the one that takes its place; Ctrl+Shift+T undoes it.
+        get(port, "/api/tabs/activate?id=3");
+        get(port, "/api/tabs/close?id=3");
+        assert_eq!(strip(port), ["a.test/", "c.test/ (front)"]);
+        assert_eq!(get(port, "/api/tabs/reopen")["ok"], true);
+        assert_eq!(strip(port), ["a.test/", "b.test/ (front)", "c.test/"], "back in its old place");
+        assert_eq!(get(port, "/api/tabs/reopen")["ok"], false, "nothing else to bring back");
+
+        // The setting: start with them right away.
+        assert_eq!(get(port, "/api/tabs/setting/set?restore=1")["restore"], true);
+        server.closing();
+        // (Other tests save their own settings to the same file meanwhile: try until this one's held.)
+        let (port, _sent, server) = (0..50)
+            .find_map(|_| {
+                Settings { restore_tabs: true, ..Settings::load() }.save().unwrap();
+                let s = start_with_window();
+                let on = s.2.comps.settings.lock().unwrap().restore_tabs;
+                on.then_some(s)
+            })
+            .unwrap();
+        assert_eq!(server.first_tab().1, "https://b.test/");
+        assert_eq!(strip(port), ["a.test/ (asleep)", "b.test/ (front)", "c.test/ (asleep)"]);
+        // Saving the main settings form keeps it, and it can keep nothing at all.
+        let form = r#"{"exceptions":[],"sb_skip_categories":["sponsor"]}"#;
+        request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{form}", form.len()));
+        assert_eq!(get(port, "/api/tabs/setting")["restore"], true);
+        get(port, "/api/tabs/close?id=1");
+        assert_eq!(get(port, "/api/tabs/setting/set?remember=0&restore=0")["remember"], false);
+        server.closing();
+        assert!(!data_dir().join("tabs.json").exists(), "nothing on disk");
+        assert_eq!(get(port, "/api/tabs/reopen")["ok"], true, "but a tab closed by mistake still comes back");
+
+        // Clearing the history clears closed tabs too, here and on disk.
+        get(port, "/api/tabs/setting/set?remember=1");
+        get(port, "/api/tabs/close?id=1");
+        get(port, "/api/tabs/close?id=4");
+        get(port, "/api/history/clear");
+        assert_eq!(get(port, "/api/tabs/closed")["closed"].as_array().unwrap().len(), 0);
+        assert!(!std::fs::read_to_string(data_dir().join("tabs.json")).unwrap().contains("a.test"));
+
+        // Websites can neither see nor use any of it.
+        for p in ["/api/tabs/closed", "/api/tabs/reopen?all=1", "/api/tabs/setting/set?remember=0"] {
+            let r = request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
+            assert!(r.starts_with("HTTP/1.1 403"), "{p}");
         }
     }
 

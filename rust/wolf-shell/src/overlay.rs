@@ -19,6 +19,15 @@ fn host(webview: &wry::WebView) -> Option<HWND> {
     (!hwnd.is_invalid()).then_some(hwnd)
 }
 
+/// Gives a webview of `width` x `height` physical px round corners, and puts it above the pages.
+pub fn round(webview: &wry::WebView, width: i32, height: i32, radius: i32) {
+    let Some(hwnd) = host(webview) else { return };
+    unsafe {
+        SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2), true);
+        let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
 /// Clips the toolbar's webview to `width` x `bar` (the toolbar) plus `panel`
 /// (x, y, w, h) with corners of `radius`, all in physical px, and keeps it above the
 /// pages. `None` removes the clip.
