@@ -31,6 +31,7 @@ mod overlay;
 mod start_menu;
 #[cfg(windows)]
 mod tab_events;
+mod toolbar;
 
 use serde_json::json;
 use tao::dpi::LogicalSize;
@@ -384,9 +385,6 @@ fn main() {
     .expect("chrome webview");
     set_theme(wl_demo::Settings::load().theme, &window, &chrome);
 
-    #[cfg(windows)]
-    addons::sync(&chrome, server.addons(), server.addon_renamer());
-
     // The first tab: the start page, or the tab that was in front last time.
     let (first, first_url, first_token) = server.first_tab();
     let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
@@ -419,10 +417,24 @@ fn main() {
     let initial = layout_size(&window);
     apply_layout(&chrome, &tabs, &state, initial, window.scale_factor());
 
+    let mut toolbar = toolbar::Watch::new(event_loop.create_proxy());
+    #[cfg(windows)]
+    let mut addons_due = true;
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            Event::UserEvent(wl_demo::ShellCommand::ToolbarCheck) => {
+                let there = toolbar.check(&chrome);
+                // Not before the toolbar is up: giving the engine an add-on while the first
+                // pages load is asking for trouble.
+                #[cfg(windows)]
+                if there && std::mem::take(&mut addons_due) {
+                    addons::sync(&chrome, server.addons(), server.addon_renamer());
+                }
+                let _ = there;
+            }
             Event::UserEvent(cmd) => {
                 handle_command(cmd, &window, &chrome, &mut tabs, &mut state, control_flow);
             }
@@ -814,6 +826,7 @@ fn handle_command(
         C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
         #[cfg(not(windows))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
+        C::ToolbarCheck => {} // (the event loop's own)
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {

@@ -208,22 +208,26 @@ fn with_parts(dir: &Path, js: String) -> String {
     }
 }
 
-/// Tells one WolfLite's changes to add-ons from another's.
-pub fn changes() -> String {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&(SHIM_JS, PARTS_JS), &mut h);
-    format!("{:x}", std::hash::Hasher::finish(&h))
+/// The shim for an add-on you already had.
+fn shim_for((id, version): (&str, &str)) -> String {
+    SHIM_JS.replace("const before = null;", &format!("const before = {};", json!([id, version])))
 }
+
+/// Which of WolfLite's changes the engine must have been given an add-on with. Give this
+/// another value only for a change that add-ons already in place can't do without: each of
+/// them is then given to the engine again, once.
+pub const CHANGES: &str = "f93bbc32c0e86d89";
 
 /// Brings an add-on that an older WolfLite put in place up to date with this one's changes.
 /// Only WolfLite's own files are written, so the add-on keeps its id and its data.
-pub fn refresh(dir: &Path, firefox: bool) {
+/// `had` is the id and version the engine has it under.
+pub fn refresh(dir: &Path, firefox: bool, had: (&str, &str)) {
     let put = |name: &str, new: &str| {
         if std::fs::read(dir.join(name)).is_ok_and(|old| old != new.as_bytes()) {
             let _ = std::fs::write(dir.join(name), new);
         }
     };
-    put(SHIM, SHIM_JS);
+    put(SHIM, &shim_for(had));
     // Its last line is the one that loads the add-on's own scripts.
     let old = std::fs::read_to_string(dir.join(BACKGROUND)).unwrap_or_default();
     if let Some(last) = old.lines().last().filter(|l| firefox && l.starts_with("importScripts(")) {
@@ -462,12 +466,12 @@ mod tests {
         // As WolfLite 0.2.3 left it.
         std::fs::write(d.join(BACKGROUND), "importScripts(\"/wolflite-shim.js\", \"/bg.js\");\n").unwrap();
         std::fs::write(d.join(SHIM), "old").unwrap();
-        refresh(&d, false);
+        refresh(&d, false, ("x", "1"));
         assert!(std::fs::read_to_string(d.join(BACKGROUND)).unwrap().starts_with("importScripts"));
-        refresh(&d, true);
-        refresh(&d, true);
+        refresh(&d, true, ("x", "1"));
+        refresh(&d, true, ("x", "1"));
         assert_eq!(std::fs::read_to_string(d.join(BACKGROUND)).unwrap(), bg);
-        assert_eq!(std::fs::read_to_string(d.join(SHIM)).unwrap(), SHIM_JS);
+        assert!(std::fs::read_to_string(d.join(SHIM)).unwrap().contains(r#"const before = ["x","1"];"#));
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -83,6 +83,23 @@
     });
   }
 
+  // An add-on WolfLite changed or updated is given to the engine again, which calls that
+  // installing. To the add-on it is an update: no welcome page, and nothing is set up anew.
+  const before = null;   // [its id, its version then], filled in for one you already had
+  const installed = api.runtime.onInstalled;
+  if (before && before[0] === api.runtime.id && installed) {
+    const add = installed.addListener.bind(installed), drop = installed.removeListener.bind(installed), known = new Map();
+    const both = new Set([installed, globalThis.chrome && globalThis.chrome.runtime && globalThis.chrome.runtime.onInstalled]);
+    for (const ev of both) if (ev) {
+      put(ev, "addListener", (f) => {
+        const g = (d) => f(d && d.reason === "install" ? { ...d, reason: "update", previousVersion: before[1] } : d);
+        known.set(f, g);
+        add(g);
+      });
+      put(ev, "removeListener", (f) => drop(known.get(f) || f));
+    }
+  }
+
   // Firefox's own functions.
   if (!api.runtime.getBrowserInfo) put(api.runtime, "getBrowserInfo", async () => ({ name: "Firefox", vendor: "Mozilla", version: "140.0", buildID: "20250101000000" }));
   if (api.contextMenus && !api.menus) put(api, "menus", api.contextMenus);

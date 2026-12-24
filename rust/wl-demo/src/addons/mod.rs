@@ -47,7 +47,7 @@ pub struct Addon {
 
 impl Addon {
     fn now(&self) -> String {
-        format!("{} {}", self.about.version, adapt::changes())
+        format!("{} {}", self.about.version, adapt::CHANGES)
     }
     /// Its files are other ones than the engine was given. It goes on with the background it
     /// has until it is given the add-on again.
@@ -116,7 +116,9 @@ impl Addons {
             }
         }
         for a in &list {
-            adapt::refresh(&root.join(&a.key), a.from.starts_with("firefox:"));
+            // (`given` is the version, a space, and WolfLite's changes; older lists don't have it)
+            let had = a.given.split(' ').next().filter(|v| !v.is_empty()).unwrap_or(&a.about.version);
+            adapt::refresh(&root.join(&a.key), a.from.starts_with("firefox:"), (&a.engine_id, had));
         }
         // Leftovers: packages nobody said yes to, and versions that were replaced.
         for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
