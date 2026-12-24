@@ -13,10 +13,15 @@ build has no updater yet (LibreWolf removes Mozilla's); see "Not done yet".
    the public key compiled into the app (`PUBLIC_KEY_HEX` in `rust/wl-update`).
    The signature covers product, version, os, arch, SHA-256, size and download
    URL. Only strictly newer versions are offered (no downgrades).
-3. If a verified update exists, a small "Update" pill appears in the toolbar.
+3. If a verified update exists, an "Update" button appears in the toolbar and stays
+   there, with a small pop-up that says what changed. "Later" puts the pop-up away for
+   a day. The "what changed" text has its own signature and isn't shown without it.
 4. One click: download, check size + SHA-256 against the signed values, swap the
-   running exe (`wolf-shell.exe` -> `.old`, new -> `wolf-shell.exe`), relaunch.
-   The `.old` file is removed on the next start. A failed copy rolls back.
+   running exe (`wolf-shell.exe` -> `.old`, new -> `wolf-shell.exe`), relaunch. The
+   open tabs come back, whatever the tab settings say. A failed download or copy
+   changes nothing, and the pop-up says so.
+5. The new version is on probation for its first 20 seconds: if it doesn't get that far
+   three starts in a row, the `.old` file is put back. Otherwise it is deleted.
 
 Plain `http://` URLs are refused except loopback (used for local testing).
 
@@ -30,30 +35,31 @@ Plain `http://` URLs are refused except loopback (used for local testing).
 
 ## Publish an update
 
-1. Bump `version` in `rust/Cargo.toml` (`[workspace.package]`) and build:
-   `cd rust && cargo build -p wolf-shell --release`
-2. Create the GitHub release `vX.Y.Z` and upload
-   `rust/target/release/wolf-shell.exe` as an asset (name it
-   `wolf-shell-windows-x86_64.exe`).
-3. Sign it and write the manifest:
+1. Raise `version` in `rust/Cargo.toml` (`[workspace.package]`) and merge to `main`.
+2. Push the tag `vX.Y.Z`. CI (`release-shell.yml`) checks that it is that version,
+   builds and tests the app, and makes a **draft** release.
+3. Run this in the repo. It downloads the draft's files, checks them against
+   `SHA256SUMS`, signs them with your private key, and asks before it makes the release
+   public:
 
    ```powershell
-   cargo run -p wl-update --example sign -- `
-     --key $env:USERPROFILE\.wolflite\update-signing.key `
-     --product wolf-shell --version X.Y.Z --os windows --arch x86_64 `
-     --url https://github.com/Fleabag515/wolf-lite/releases/download/vX.Y.Z/wolf-shell-windows-x86_64.exe `
-     --file rust\target\release\wolf-shell.exe --notes "What changed" > latest.json
+   powershell -ExecutionPolicy Bypass -File packaging\publish-update.ps1 X.Y.Z "What changed, in a sentence or two"
    ```
 
-4. Upload `latest.json` as an asset of the **same** release. It must be on the
-   release GitHub marks "Latest", since the app reads `releases/latest/download`.
+   The text is what people read in the pop-up. Add `-Try` to go through everything
+   except publishing.
 
-Test without publishing: serve the exe and `latest.json` from a local web server
-and start the old build with `WOLF_UPDATE_URL=http://127.0.0.1:9000/latest.json`.
+The app reads `latest.json` from the release GitHub marks "Latest", so a prerelease is
+never offered to anyone.
+
+Test without publishing: make a key pair of your own (see above), build the old and the
+new version with `WOLFLITE_UPDATE_KEY` set to its public key, sign the new one with
+`cargo run -p wl-update --example sign`, serve it and `latest.json` from a local web
+server, and start the old one with `WOLF_UPDATE_URL=http://127.0.0.1:9000/latest.json`.
 
 ## Not done yet
 
-- CI automation of the steps above (signing needs the private key as a secret).
+- Signing in CI: it would need the private key as a secret, so it stays a step on your computer.
 - Linux and macOS (the swap logic is cross-platform; packaging is not). AppImage
   has its own delta updater; deb/rpm need a hosted package repository.
 - The Firefox-based build: needs either our own manifest wired into Mozilla's

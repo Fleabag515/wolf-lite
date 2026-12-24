@@ -55,6 +55,7 @@
   .tab-close:hover { background: var(--hover); color: var(--text); }
   .tab-close:active { background: var(--press); }
   .tab.active .tab-close, .tab:hover .tab-close, .tab-close:focus-visible { opacity: 1; }
+  .tab.asleep .tab-fav, .tab.asleep .tab-title { opacity: .55; }   /* from last time, not loaded yet */
   .tab.narrow:not(.active) .tab-close { display: none; }
   .tab.narrow .tab-title { display: none; }
   .tab.narrow .tab-in { justify-content: center; padding: 0 4px; }
@@ -116,6 +117,7 @@
   .dim-opt input[type=range] { width: 200px; cursor: pointer; }
   #dimval { min-width: 3ch; color: var(--text-2); }
   #dimshelf .shelf-close { margin-left: auto; }
+  #shelf .shelf-close { flex: 0 0 auto; }
   .shelf-title { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--text-3); margin-right: 4px; }
   .chip { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 10px; border-radius: var(--radius-md);
           background: var(--surface); box-shadow: var(--shadow-1); color: var(--text); font-size: var(--fs-sm); cursor: pointer;
@@ -123,15 +125,42 @@
   .chip:hover { background: var(--surface-2); }
   .chip .icon { color: var(--text-2); }
   .chip .state { font-size: var(--fs-xs); color: var(--success); }
-  .chip .state.later { color: var(--text-3); }
-  .chip.quiet { background: transparent; box-shadow: inset 0 0 0 1px var(--border); cursor: default; }
-  /* update pill: only visible when a verified update is available */
+  .chip.quiet { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+  .chip.quiet:hover { background: var(--hover); }
+  /* your add-ons: a row that scrolls sideways when there are many */
+  #addons { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; padding: 4px 2px; margin: 0 -2px; overflow-x: auto; scrollbar-width: none; }
+  #addons .chip { flex: 0 0 auto; max-width: 200px; }
+  #addons .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #addons img { width: 16px; height: 16px; object-fit: contain; flex: 0 0 auto; }
+  #addons .none { color: var(--text-3); font-size: var(--fs-sm); white-space: nowrap; }
+  #shelf .fill { flex: 1 0 8px; }
+  #shelf .chip { white-space: nowrap; }
+  @media (max-width: 900px) { #shelf .built-in { display: none; } }
+  /* update button: only there while a newer, verified version waits */
   #updbtn { display: none; align-items: center; gap: var(--space-1); height: 28px; padding: 0 var(--space-3);
             border: 0; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent);
             font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); cursor: pointer; flex: 0 0 auto; }
   #updbtn.show { display: inline-flex; }
   #updbtn:hover { background: var(--accent-soft-2); }
   #updbtn:disabled { opacity: .6; cursor: default; }
+  /* the pop-up that goes with it, laid over the page like the suggestions below. Where the
+     toolbar can't do that (Linux) it is a bar across the window, above the page. */
+  .upd { position: fixed; z-index: 40; width: 320px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-strong); }
+  .upd[hidden], .upd [hidden] { display: none; }
+  .upd-title { font-size: var(--fs-md); line-height: var(--lh-md); font-weight: var(--fw-semibold); color: var(--text); }
+  .upd-text { margin-top: 2px; font-size: var(--fs-base); line-height: var(--lh-base); color: var(--text-2); overflow-wrap: anywhere;
+              display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
+  .upd-hint { margin-top: 8px; font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-3); }
+  .upd-bar { height: 4px; margin-top: 12px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+  .upd-bar i { display: block; width: 0; height: 100%; border-radius: 2px; background: var(--accent-solid); transition: width var(--dur) var(--ease); }
+  .upd-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .upd.wide { left: 8px; right: 8px; width: auto; padding: 8px 8px 8px 14px; display: flex; align-items: center; gap: 12px; }
+  .upd.wide .upd-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
+  .upd.wide .upd-title { font-size: var(--fs-base); white-space: nowrap; }
+  .upd.wide .upd-text { margin: 0; -webkit-line-clamp: 1; }
+  .upd.wide .upd-hint { display: none; }
+  .upd.wide .upd-bar { flex: 1; margin: 0; }
+  .upd.wide .upd-btns { margin: 0; }
 
   /* ------------------------------- address bar suggestions (suggest.js) */
   /* Drawn over the page: the shell grows this webview and clips it to the toolbar plus
@@ -157,7 +186,7 @@
   <div id="strip">
     <img class="mark" src="/wolf-mark.svg" alt="WolfLite">
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
-    <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
+    <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
     <div id="dragzone"></div>
     <div class="winbtns">
       <button id="wmin" title="Minimize" aria-label="Minimize"><svg class="icon"><use href="/icons.svg#win-min"/></svg></button>
@@ -179,12 +208,12 @@
       </div>
       <button class="btn-icon" id="star" title="Bookmark this page" aria-label="Bookmark this page"><svg class="icon"><use id="staricon" href="/icons.svg#star"/></svg></button>
     </div>
-    <button id="updbtn" title="Update available" aria-label="Install update"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
+    <button id="updbtn" aria-label="Update WolfLite"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
     <button class="btn-icon" id="dimbtn" title="Dim bright pages" aria-label="Dim bright pages" aria-pressed="false"><svg class="icon"><use href="/icons.svg#contrast"/></svg></button>
     <button class="btn-icon" id="dimmore" title="Dimming options" aria-label="Dimming options" aria-expanded="false" aria-controls="dimshelf"><svg class="icon"><use href="/icons.svg#chevron-down"/></svg></button>
     <button class="btn-icon" id="splitbtn" title="Split view" aria-label="Split view" aria-pressed="false"><svg class="icon"><use href="/icons.svg#split"/></svg></button>
     <button class="btn-icon" id="historybtn" title="History" aria-label="History"><svg class="icon"><use href="/icons.svg#history"/></svg></button>
-    <button class="btn-icon" id="extbtn" title="Extensions" aria-label="Extensions" aria-expanded="false" aria-controls="shelf"><svg class="icon"><use href="/icons.svg#extensions"/></svg></button>
+    <button class="btn-icon" id="extbtn" title="Add-ons" aria-label="Add-ons" aria-expanded="false" aria-controls="shelf"><svg class="icon"><use href="/icons.svg#extensions"/></svg></button>
     <button class="btn-icon" id="setbtn" title="Settings" aria-label="Settings"><svg class="icon"><use href="/icons.svg#settings"/></svg></button>
   </div>
 
@@ -196,14 +225,28 @@
     <button class="btn-icon shelf-close" id="dimclose" title="Close" aria-label="Close dimming options"><svg class="icon"><use href="/icons.svg#close-sm"/></svg></button>
   </div>
 
-  <div id="shelf" class="shelf" role="region" aria-label="Built-in extensions">
-    <span class="shelf-title">Built in</span>
-    <div class="chip" tabindex="0" data-open="/settings" title="Engine-filtered requests and cosmetic hiding"><svg class="icon"><use href="/icons.svg#shield"/></svg>Content blocking<span class="state">On</span></div>
-    <div class="chip" tabindex="0" data-open="/settings" title="Crowd-sourced segment skipping, opt-out per category"><svg class="icon"><use href="/icons.svg#skip"/></svg>SponsorBlock<span class="state">On</span></div>
-    <div class="chip" tabindex="0" data-open="/start" title="History, bookmarks, tabs and downloads in one field"><svg class="icon"><use href="/icons.svg#search"/></svg>Unified search<span class="state">On</span></div>
-    <div class="chip quiet" title="uBO stays bundled until the native engine passes its parity gate"><svg class="icon"><use href="/icons.svg#extensions"/></svg>WebExtensions<span class="state later">Roadmap</span></div>
+  <div id="shelf" class="shelf" role="region" aria-label="Add-ons">
+    <span class="shelf-title">Add-ons</span>
+    <div id="addons"></div>
+    <div class="chip" tabindex="0" role="button" data-open="/addons" id="getaddons"><svg class="icon"><use href="/icons.svg#plus"/></svg>Get add-ons</div>
+    <span class="fill"></span>
+    <div class="chip quiet built-in" tabindex="0" role="button" data-open="/settings" title="Built in: blocks the biggest ad and tracking networks"><svg class="icon"><use href="/icons.svg#shield"/></svg>Content blocking<span class="state">On</span></div>
+    <div class="chip quiet built-in" tabindex="0" role="button" data-open="/settings" title="Built in: skips sponsor segments on YouTube"><svg class="icon"><use href="/icons.svg#skip"/></svg>SponsorBlock<span class="state">On</span></div>
+    <button class="btn-icon shelf-close" id="shelfclose" title="Close" aria-label="Close add-ons"><svg class="icon"><use href="/icons.svg#close-sm"/></svg></button>
   </div>
 
+<div class="upd" id="upd" role="region" aria-live="polite" aria-label="Update" hidden>
+  <div class="upd-main">
+    <div class="upd-title" id="updname"></div>
+    <div class="upd-text" id="updnote"></div>
+    <div class="upd-hint" id="updhint"></div>
+    <div class="upd-bar" id="updbar"><i id="updfill"></i></div>
+  </div>
+  <div class="upd-btns" id="updbtns">
+    <button class="btn secondary" id="updlater"></button>
+    <button class="btn" id="updnow"></button>
+  </div>
+</div>
 <div class="sg" id="sg" role="listbox" aria-label="Suggestions" hidden></div>
 <script src="/suggest.js"></script>
 <script>
@@ -215,7 +258,7 @@ const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
 const isInternal = (u) => { if (!u) return true; try { return new URL(u).origin === ORIGIN; } catch { return false; } };
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
-const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/': 'Components' };
+const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import', '/': 'Components' };
 
 let tabs = [], lastJson = '';
 const tabEls = new Map();
@@ -267,13 +310,24 @@ function renderTabs() {
     const title = t.title && t.title !== 'New Tab' ? t.title : (isInternal(t.url) ? 'New Tab' : t.url);
     const titleEl = el.querySelector('.tab-title');
     if (titleEl.textContent !== title) titleEl.textContent = title;
-    el.title = title + (t.split ? '\nRight split pane' : '');
+    el.title = title + (t.split ? '\nRight split pane' : '') + (t.asleep ? '\nLoads when you open it' : '');
     el.classList.toggle('active', t.active);
     el.classList.toggle('split', t.split);
+    el.classList.toggle('asleep', t.asleep);
     el.setAttribute('aria-selected', t.active);
     setFav(el, t.url);
   }
   for (const [id, el] of tabEls) if (!seen.has(id)) { tabEls.delete(id); removeTabEl(el); }
+  // A reopened tab goes back between the others: put any that is out of place in order
+  // (tabs still sliding shut don't count).
+  let next = null;
+  for (let i = tabs.length - 1; i >= 0; i--) {
+    const el = tabEls.get(tabs[i].id);
+    let after = el.nextElementSibling;
+    while (after && after.classList.contains('leave')) after = after.nextElementSibling;
+    if (after !== next) host.insertBefore(el, next);
+    next = el;
+  }
   fitTabs();
 }
 function removeTabEl(el) {
@@ -359,20 +413,63 @@ $('dimrange').addEventListener('pointerdown', () => { dimDragging = true; });
 document.addEventListener('pointerup', () => { dimDragging = false; });
 $('dimon').onchange = async () => showDim(await api('/api/dim/set?on=' + ($('dimon').checked ? 1 : 0)));
 $('dimmedia').onchange = async () => showDim(await api('/api/dim/set?media=' + ($('dimmedia').checked ? 1 : 0)));
-function showUpd(d) {
-  const b = $('updbtn');
-  if (d.available && !d.busy) { b.classList.add('show'); $('updtxt').textContent = 'Update'; b.title = 'Update to ' + d.available.version; }
-  else if (d.busy) { b.classList.add('show'); b.disabled = true; $('updtxt').textContent = 'Updating'; }
-  else b.classList.remove('show');
-}
-$('updbtn').onclick = async () => {
-  $('updbtn').disabled = true; $('updtxt').textContent = 'Updating';
-  try { const r = await api('/api/update/apply'); if (r.error) { $('updbtn').disabled = false; $('updtxt').textContent = 'Retry'; $('updbtn').title = r.error; } } catch {}
-};
 api('/api/dim').then(showDim).catch(() => {});
 $('dimbtn').onclick = async () => {
   const cur = $('dimbtn').getAttribute('aria-pressed') === 'true';
   showDim(await api('/api/dim/set?on=' + (cur ? 0 : 1)));
+};
+
+/* ------------------------------------------------------------- updates */
+// While a newer version waits there is an Update button in the toolbar, and one click on it
+// updates. A small pop-up tells you about it. Later puts the pop-up away for a day; the
+// button stays.
+const DAY = 24 * 3600 * 1000;
+let updating = false, updFailed = '', updNoted = false, updDrawn = '';
+function snoozed(version) {
+  try { const s = JSON.parse(localStorage.getItem('update-later')); return s.version === version && Date.now() < s.until; } catch { return false; }
+}
+function showUpd(d) {
+  const b = $('updbtn'), v = d.available && d.available.version, busy = d.busy || updating;
+  b.classList.toggle('show', !!v);
+  b.disabled = busy;
+  $('updtxt').textContent = busy ? 'Updating' : 'Update';
+  if (v) b.title = `Update to WolfLite ${v}`;
+  let say = null;
+  if (v && busy) say = { title: `Updating to WolfLite ${v}`, text: d.progress < 100 ? 'Downloading' : 'WolfLite closes now and opens again', progress: d.progress };
+  else if (v && updFailed) say = { title: "The update didn't work", text: updFailed, yes: 'Try again', no: 'Later' };
+  else if (v && !snoozed(v)) say = { title: `WolfLite ${v} is ready`, text: d.available.notes || 'A newer version is out.', hint: 'Takes a few seconds. Your tabs come back by themselves.', yes: 'Update now', no: 'Later' };
+  else if (!v && d.updated && !updNoted) say = { title: 'WolfLite is updated', text: `You now have version ${d.current}.`, no: 'OK' };
+  const drawn = JSON.stringify([say, v]);
+  if (drawn === updDrawn) return;
+  updDrawn = drawn;
+  $('upd').hidden = !say;
+  if (say) {
+    if (d.updated && !v) setTimeout(() => { updNoted = true; }, 10000);
+    $('updname').textContent = say.title;
+    $('updnote').textContent = say.text;   // text, never markup
+    for (const [id, text] of [['updhint', say.hint], ['updnow', say.yes], ['updlater', say.no]]) { $(id).textContent = text || ''; $(id).hidden = !text; }
+    $('updbtns').hidden = !say.no;
+    $('updbar').hidden = say.progress === undefined;
+    $('updfill').style.width = (say.progress || 0) + '%';
+  }
+  $('upd').dataset.version = v || '';
+  placeUpd();
+}
+async function update() {
+  updating = true;
+  updFailed = '';
+  try {
+    const r = await api('/api/update/apply');
+    if (r.error) updFailed = /^download failed/.test(r.error) ? "The download didn't finish. Check your internet connection and try again." : r.error;
+  } catch {}   // WolfLite is already closing
+  updating = false;
+}
+$('updbtn').onclick = $('updnow').onclick = update;
+$('updlater').onclick = () => {
+  const version = $('upd').dataset.version;
+  updFailed = '';
+  updNoted = true;
+  if (version) localStorage.setItem('update-later', JSON.stringify({ version, until: Date.now() + DAY }));
 };
 
 /* ------------------------------------------------------------- address */
@@ -401,6 +498,14 @@ function setAddress(url) {
   $('url').value = url;
   try {
     const x = new URL(url);
+    if (x.protocol === 'chrome-extension:') {   // an add-on's page: say whose it is
+      const a = addons.find(a => a.engine_id === x.host), b = document.createElement('b');
+      if (!a) loadAddons().then(() => { if (addons.some(a => a.engine_id === x.host)) shownUrl = null; });
+      b.textContent = a ? a.name : 'Add-on';
+      view.replaceChildren(b, document.createTextNode('  Add-on'));
+      omni.classList.add('has-view');
+      return;
+    }
     const rest = (x.pathname === '/' ? '' : x.pathname) + x.search;
     view.replaceChildren();
     const b = document.createElement('b');
@@ -415,6 +520,7 @@ function setSecurity(url) {
   if (!isInternal(url)) {
     if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
     else if (url.startsWith('http://')) { cls = 'insecure'; ic = 'alert'; tip = 'Connection is not secure'; }
+    else if (url.startsWith('chrome-extension://')) { cls = 'other'; ic = 'extensions'; tip = 'A page of an add-on'; }
     else { cls = 'other'; ic = 'info'; tip = 'Local or special page'; }
   }
   if (el.dataset.state === cls) return;
@@ -438,19 +544,36 @@ function navigateActive(url) {
   shownUrl = null;
   $('url').blur();
 }
-// Suggestions under the address bar. The panel is laid over the page: each time it
-// opens, changes size or closes, the shell is told where it is (in order).
-let overlayQueue = Promise.resolve();
+// Panels laid over the page: the suggestions, and else the pop-up about an update. Each time
+// the one on top opens, changes size or closes, the shell is told where it is (in order).
+const panels = { suggestions: '', update: '' };
+let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
+function layOver(name, r) {
+  panels[name] = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : '';
+  const q = panels.suggestions || panels.update || 'h=0';
+  if (q === overlayNow) return;
+  overlayNow = q;
+  overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).catch(() => {});
+}
+// The update pop-up hangs under its button.
+function placeUpd() {
+  const el = $('upd'), over = /Windows/.test(navigator.userAgent);
+  if (el.hidden) return layOver('update', null);
+  const b = $('updbtn').getBoundingClientRect(), right = Math.min(b.right || innerWidth, innerWidth - 8);
+  el.classList.toggle('wide', !over);
+  el.style.top = (shelf ? BASE_H + SHELF_H : BASE_H) + 4 + 'px';
+  el.style.left = over ? Math.max(8, Math.round(right) - el.offsetWidth) + 'px' : '';
+  layOver('update', el.getBoundingClientRect());
+}
+window.addEventListener('resize', placeUpd);
+// Suggestions under the address bar.
 const sug = WLSuggest($('url'), $('sg'), {
   api,
   go,
   open: navigateActive,
   search: (text) => navigateActive('https://duckduckgo.com/?q=' + encodeURIComponent(text)),
   switchTab: (id) => { api('/api/tabs/activate?id=' + id); shownUrl = null; $('url').blur(); },
-  changed: (r) => {
-    const q = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : 'h=0';
-    overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).catch(() => {});
-  },
+  changed: (r) => layOver('suggestions', r),
 });
 function placeSuggestions() {
   const r = $('omni').getBoundingClientRect(), p = $('sg').style;
@@ -536,6 +659,42 @@ $('star').onclick = async (e) => {
 
 /* shelves (extensions, dimming): one at a time, under the toolbar. They grow the
    chrome webview, since dropdowns cannot paint outside it. */
+// Your add-ons. A click opens the add-on's window below its button, or its settings if it
+// has no window.
+let addons = [], addonsJson = '';
+async function loadAddons() {
+  const d = await api('/api/addons').catch(() => null);
+  if (!d || JSON.stringify(d) === addonsJson) return;
+  addonsJson = JSON.stringify(d);
+  addons = d.addons;
+  $('getaddons').hidden = !d.supported;
+  const chips = addons.filter(a => a.on).map(a => {
+    const c = document.createElement('div'), name = document.createElement('span');
+    c.className = 'chip'; c.tabIndex = 0; c.setAttribute('role', 'button'); c.dataset.key = a.key; c.title = a.name;
+    name.textContent = a.name;
+    c.innerHTML = icon('extensions');
+    if (a.icon) {
+      const img = new Image();
+      img.alt = ''; img.onload = () => c.firstChild.replaceWith(img); img.src = '/api/addons/icon?key=' + encodeURIComponent(a.key);
+    }
+    c.append(name);
+    return c;
+  });
+  if (!chips.length) {
+    const none = document.createElement('span');
+    none.className = 'none';
+    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : 'Only in WolfLite for Windows so far';
+    chips.push(none);
+  }
+  $('addons').replaceChildren(...chips);
+}
+$('addons').addEventListener('click', (e) => {
+  const c = e.target.closest('[data-key]');
+  if (c) api(`/api/addons/open?key=${encodeURIComponent(c.dataset.key)}&right=${Math.round(Math.max(c.getBoundingClientRect().right, 400))}`);
+});
+$('addons').addEventListener('wheel', (e) => { $('addons').scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
+setInterval(() => { if (shelf === 'ext') loadAddons(); }, 1000);
+
 const BASE_H = 84, SHELF_H = 48;
 let shelf = null;   // 'ext' | 'dim' | null
 function setShelf(which) {
@@ -549,10 +708,12 @@ function setShelf(which) {
   $('dimmore').classList.toggle('is-on', which === 'dim');
   $('dimmore').setAttribute('aria-expanded', which === 'dim');
   if (resize) api('/api/window/chrome?h=' + (which ? BASE_H + SHELF_H : BASE_H));
+  placeUpd();
+  if (which === 'ext') loadAddons();
 }
 $('extbtn').onclick = () => setShelf(shelf === 'ext' ? null : 'ext');
 $('dimmore').onclick = () => setShelf(shelf === 'dim' ? null : 'dim');
-$('dimclose').onclick = () => setShelf(null);
+$('dimclose').onclick = $('shelfclose').onclick = () => setShelf(null);
 $('shelf').addEventListener('click', (e) => {
   const c = e.target.closest('[data-open]');
   if (c) { openInActiveTab(c.dataset.open); setShelf(null); }
@@ -577,10 +738,11 @@ document.addEventListener('mousedown', (e) => {
   api(twice ? '/api/window/maximize' : '/api/window/drag');
 });
 
-/* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+W and Ctrl+L before
-   the page does and calls __wlShortcut with the letter. */
+/* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+Shift+T, Ctrl+W and
+   Ctrl+L before the page does and calls __wlShortcut with the letter (or "reopen"). */
 function shortcut(k) {
   if (k === 't') newTab();
+  else if (k === 'reopen') api('/api/tabs/reopen');
   else if (k === 'l') $('url').focus();
   else if (k === 'w') { const a = activeTab(); if (a) closeTab(a.id); }
   else return false;
@@ -589,7 +751,7 @@ function shortcut(k) {
 window.__wlShortcut = shortcut;
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (e.ctrlKey && !e.shiftKey && !e.altKey && shortcut(k)) e.preventDefault();
+  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? (k === 't' ? 'reopen' : '') : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape') setShelf(null);
 });

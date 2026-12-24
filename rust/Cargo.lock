@@ -3249,9 +3249,12 @@ dependencies = [
 name = "wl-demo"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "getrandom 0.2.17",
+ "ring",
  "serde",
  "serde_json",
+ "sha2",
  "ureq",
  "wl-adblock",
  "wl-import",

@@ -19,12 +19,26 @@
   /* a big page, recolored from the top */
   .cell { display: inline-block; width: 6px; height: 6px; background: #fafafa; }
   body[data-mode="b"] .cell.odd { background: #181818; }
+  /* newer color formats, a divider line, and a dark look the site can switch to */
+  #mixed { background: color-mix(in srgb, white 90%, black); height: 10px; }
+  #modern { background: oklch(0.97 0.01 120); height: 10px; }
+  #line { border-top: 1px solid #e0e0e0; }
+  .card { background: #fff; height: 10px; }
+  html.night body, html.night .card { background: #111; }
 </style></head>
 <body>
   <div class="player ad" id="player"><div class="dot" id="dot"></div></div>
   <div class="fade" id="fade">fades</div>
   <div id="tabs"><span class="tab" id="t1" aria-selected="true">one</span><span class="tab" id="t2" aria-selected="false">two</span></div>
   <div class="pseudo" id="ps1"></div><div class="pseudo" id="ps2"></div>
+  <div id="mixed"></div><div id="modern"></div><div id="line">line</div><div id="cards"><div class="card"></div></div>
+  <!-- a drawing used as a background (GitHub's home page has one), and an icon -->
+  <svg width="600" height="200" viewBox="0 0 60 20">
+    <defs><linearGradient id="fade1"><stop id="stop" offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
+    <rect id="back" width="60" height="20" fill="#fff"/><path id="lines" d="M0 0H60M0 20H60M0 0V20M60 0V20" stroke="#e0e0e0" stroke-width=".1" fill="none"/>
+    <rect width="60" height="20" fill="url(#fade1)"/><rect id="detail" width="2" height="2" fill="#fff"/>
+  </svg>
+  <svg width="24" height="24" viewBox="0 0 24 24"><rect id="icon" width="24" height="24" fill="#fff"/></svg>
   <div id="grid"></div>
 <script>
   var cells = "";
@@ -110,9 +124,28 @@
     out.msUntilAllFollowed = followedAt;
     out.longestFrameMs = Math.round(worst);
 
+    // newer color formats, a line, drawings, the scrollbar
+    const css = (id, p) => getComputedStyle($(id))[p], html = document.documentElement;
+    out.formats = [bg($("mixed")), bg($("modern"))];
+    out.line = css("line", "borderTopColor");
+    out.drawing = [css("back", "fill"), css("lines", "stroke"), css("stop", "stopColor")];
+    out.smallDrawings = [css("detail", "fill"), css("icon", "fill")];
+    out.scrollbar = [getComputedStyle(html).scrollbarColor !== "auto", getComputedStyle(document.body).scrollbarColor];
+
+    // the site's dark look, a part added while it's on, and back to light
+    html.classList.add("night");
+    await sleep(400);
+    out.night = [bg(document.body), bg(document.querySelector(".card"))];
+    $("cards").insertAdjacentHTML("beforeend", '<div class="card"></div>');
+    await sleep(50);
+    html.classList.remove("night");
+    await sleep(700);
+    out.lightAgain = [bg(document.body), ...[...document.querySelectorAll(".card")].map(bg)];
+
     // off: nothing of ours left
     window.__wlDim(0);
-    out.marksLeftWhenOff = document.querySelectorAll("[data-wl-dim],[data-wl-dim-g],[data-wl-dim-p],[data-wl-dim-w]").length;
+    out.marksLeftWhenOff = [...document.querySelectorAll("*")].filter((e) => [...e.attributes].some((a) => a.name.startsWith("data-wl-")) || String(e.id).startsWith("wl-")).length;
+    out.drawingWhenOff = [css("back", "fill"), css("stop", "stopColor"), css("line", "borderTopColor"), getComputedStyle(html).scrollbarColor];
     out.bodyWhenOff = bg(document.body);
     out.dotWhenOff = bg($("dot"));
     return out;

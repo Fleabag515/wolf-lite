@@ -6,6 +6,7 @@
 //! hash, size and download URL, so a tampered manifest, a swapped URL or a
 //! swapped file all fail. The downloaded file must also match the signed
 //! SHA-256 and size. Only strictly newer versions are offered (no downgrades).
+//! The "what changed" text has a signature of its own and is dropped without it.
 //!
 //! Privacy: one plain GET of a static file. No identifiers, no telemetry.
 
@@ -15,8 +16,12 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 /// Ed25519 public key (hex) that release manifests must be signed with.
-/// Generate a pair with `cargo run -p wl-update --example keygen`.
-pub const PUBLIC_KEY_HEX: &str = "89452f67458992669de6151848268009ffe52a110cbbdd058a6c9fdee6e7a254";
+/// Generate a pair with `cargo run -p wl-update --example keygen`. A build made with
+/// WOLFLITE_UPDATE_KEY set trusts that key instead: for testing updates, or for a fork.
+pub const PUBLIC_KEY_HEX: &str = match option_env!("WOLFLITE_UPDATE_KEY") {
+    Some(key) => key,
+    None => "89452f67458992669de6151848268009ffe52a110cbbdd058a6c9fdee6e7a254",
+};
 
 /// Where the app looks for updates (GitHub serves the newest release's asset here).
 pub const DEFAULT_MANIFEST_URL: &str =
@@ -40,8 +45,12 @@ pub struct Asset {
 pub struct Manifest {
     pub product: String,
     pub version: String,
+    /// What changed, shown next to the Update button.
     #[serde(default)]
     pub notes: String,
+    /// Hex Ed25519 signature over [`notes_message`].
+    #[serde(default)]
+    pub notes_sig: String,
     pub assets: Vec<Asset>,
 }
 
@@ -66,6 +75,11 @@ pub fn signing_message(product: &str, version: &str, a: &Asset) -> String {
         "wolflite-update-v1|{product}|{version}|{}|{}|{}|{}|{}",
         a.os, a.arch, a.sha256, a.size, a.url
     )
+}
+
+/// The exact bytes that get signed for the "what changed" text.
+pub fn notes_message(product: &str, version: &str, notes: &str) -> String {
+    format!("wolflite-notes-v1|{product}|{version}|{notes}")
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -145,7 +159,10 @@ pub fn pick(m: &Manifest, product: &str, current: &str, os: &str, arch: &str, pu
                 && a.size <= MAX_DOWNLOAD
                 && verify(pubkey, &signing_message(&m.product, &m.version, a), &a.sig)
         })
-        .map(|a| Update { version: m.version.clone(), notes: m.notes.clone(), asset: a.clone() })
+        .map(|a| {
+            let genuine = verify(pubkey, &notes_message(&m.product, &m.version, &m.notes), &m.notes_sig);
+            Update { version: m.version.clone(), notes: if genuine { m.notes.clone() } else { String::new() }, asset: a.clone() }
+        })
 }
 
 /// Fetch the manifest and return a verified newer update, if there is one.
@@ -153,20 +170,23 @@ pub fn check(manifest_url: &str, product: &str, current: &str, pubkey: &str) -> 
     if !url_allowed(manifest_url) {
         return Err("update URL must be https".into());
     }
-    let body = ureq::get(manifest_url)
+    let answer = ureq::get(manifest_url)
         .timeout(std::time::Duration::from_secs(10))
         .set("User-Agent", "WolfLite-updater")
-        .call()
-        .map_err(|e| format!("update check failed: {e}"))?
-        .into_string()
-        .map_err(|e| format!("update check failed: {e}"))?;
+        .call();
+    let body = match answer {
+        Ok(r) => r.into_string().map_err(|e| format!("update check failed: {e}"))?,
+        // Nothing has been published there yet, so there is nothing newer.
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(e) => return Err(format!("update check failed: {e}")),
+    };
     let m = parse_manifest(&body)?;
     Ok(pick(&m, product, current, current_os(), current_arch(), pubkey))
 }
 
 /// Download `u` to `dest`, enforcing the signed size and SHA-256. Deletes the
-/// file and errors on any mismatch.
-pub fn download_verified(u: &Update, dest: &Path) -> Result<(), String> {
+/// file and errors on any mismatch. `progress` hears how many bytes are in.
+pub fn download_verified(u: &Update, dest: &Path, mut progress: impl FnMut(u64)) -> Result<(), String> {
     let a = &u.asset;
     let resp = ureq::get(&a.url)
         .timeout(std::time::Duration::from_secs(600))
@@ -193,6 +213,7 @@ pub fn download_verified(u: &Update, dest: &Path) -> Result<(), String> {
             }
             h.update(&buf[..n]);
             f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            progress(total);
         }
         if total != a.size {
             return Err("download shorter than the signed size".into());
@@ -241,7 +262,7 @@ pub fn can_self_update(binary: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(_) => Err(format!(
-            "WolfLite is installed in {} which you cannot write to. Update it with your package manager or reinstall.",
+            "WolfLite can't change its own folder ({}). Download the new version from github.com/Fleabag515/wolf-lite/releases and install it over this one.",
             dir.display()
         )),
     }
@@ -295,6 +316,12 @@ pub const MAX_UNHEALTHY_STARTS: u32 = 3;
 /// exists the previous build is kept (as `<exe>.old`) so we can go back.
 pub fn mark_pending(data_dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
     std::fs::write(data_dir.join(MARKER), format!("starts=0\nfrom={from}\nto={to}\n"))
+}
+
+/// The version an update that is still on probation installed.
+pub fn pending_version(data_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(data_dir.join(MARKER)).ok()?;
+    text.lines().find_map(|l| l.strip_prefix("to=")).map(str::to_owned)
 }
 
 #[derive(Debug, PartialEq)]
@@ -388,7 +415,8 @@ mod tests {
             sig: String::new(),
         };
         a.sig = hex(&*kp.sk.sign(signing_message("wolf-shell", version, &a).as_bytes(), None));
-        Manifest { product: "wolf-shell".into(), version: version.into(), notes: "n".into(), assets: vec![a] }
+        let notes_sig = hex(&*kp.sk.sign(notes_message("wolf-shell", version, "Faster | nicer").as_bytes(), None));
+        Manifest { product: "wolf-shell".into(), version: version.into(), notes: "Faster | nicer".into(), notes_sig, assets: vec![a] }
     }
 
     #[test]
@@ -422,7 +450,14 @@ mod tests {
         let (pk, kp) = keypair();
         let m = signed(&kp, "0.2.0", "https://example.com/w.exe", b"binary");
         let (os, arch) = (current_os(), current_arch());
-        assert!(pick(&m, "wolf-shell", "0.1.0", os, arch, &pk).is_some());
+        assert_eq!(pick(&m, "wolf-shell", "0.1.0", os, arch, &pk).unwrap().notes, "Faster | nicer");
+        // someone else's text is not shown; the update itself is still good
+        let mut t = m.clone();
+        t.notes = "Call this number".into();
+        assert_eq!(pick(&t, "wolf-shell", "0.1.0", os, arch, &pk).unwrap().notes, "");
+        // a manifest from before the text was signed
+        let old: Manifest = serde_json::from_str(&serde_json::to_string(&m).unwrap().replace("notes_sig", "other")).unwrap();
+        assert_eq!(pick(&old, "wolf-shell", "0.1.0", os, arch, &pk).unwrap().notes, "");
         // already current / older
         assert!(pick(&m, "wolf-shell", "0.2.0", os, arch, &pk).is_none());
         // wrong product
@@ -475,8 +510,10 @@ mod tests {
         let m = signed(&kp, "0.2.0", &url, &body);
         let u = Update { version: "0.2.0".into(), notes: String::new(), asset: m.assets[0].clone() };
         let dest = std::env::temp_dir().join(format!("wl-update-test-{}-a", std::process::id()));
-        download_verified(&u, &dest).unwrap();
+        let mut seen = 0;
+        download_verified(&u, &dest, |n| seen = n).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(seen, body.len() as u64, "progress reaches the end");
         let _ = std::fs::remove_file(&dest);
 
         // server serves different bytes than were signed -> rejected and removed
@@ -484,7 +521,7 @@ mod tests {
         let m2 = signed(&kp, "0.2.0", &url2, &body);
         let u2 = Update { version: "0.2.0".into(), notes: String::new(), asset: m2.assets[0].clone() };
         let dest2 = std::env::temp_dir().join(format!("wl-update-test-{}-b", std::process::id()));
-        assert!(download_verified(&u2, &dest2).is_err());
+        assert!(download_verified(&u2, &dest2, |_| {}).is_err());
         assert!(!dest2.exists(), "failed download must not leave a file");
     }
 
@@ -501,9 +538,11 @@ mod tests {
     #[test]
     fn a_new_build_that_keeps_failing_is_rolled_back() {
         let (dir, exe) = rollback_sandbox("fail");
+        assert_eq!(pending_version(&dir), None);
         mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
         // first starts are on probation and keep the old copy
         assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert_eq!(pending_version(&dir).as_deref(), Some("0.2.0"));
         assert_eq!(startup_check(&dir, &exe), Startup::Probation);
         assert!(old_path(&exe).is_file(), "old build kept while on probation");
         // third failed start: the old build is put back
@@ -554,7 +593,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("victim.txt");
         std::fs::write(&victim, b"precious").unwrap();
-        assert!(download_verified(&u, &victim).is_err(), "must refuse an existing target");
+        assert!(download_verified(&u, &victim, |_| {}).is_err(), "must refuse an existing target");
         assert_eq!(std::fs::read(&victim).unwrap(), b"precious", "target untouched");
         // names are unpredictable and unique
         assert_ne!(unique_path(&dir, "u"), unique_path(&dir, "u"));
