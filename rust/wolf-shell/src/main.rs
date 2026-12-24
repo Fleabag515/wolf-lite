@@ -22,6 +22,10 @@ use std::collections::HashMap;
 #[cfg(windows)]
 mod addons;
 #[cfg(windows)]
+mod blocking;
+#[cfg(target_os = "linux")]
+mod blocking_linux;
+#[cfg(windows)]
 mod resize_edges;
 #[cfg(target_os = "linux")]
 mod resize_edges_linux;
@@ -210,6 +214,10 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     }
     if is_hidden() {
         args.push_str(" --mute-audio");
+    }
+    // ... and be given other switches, to see what they do.
+    if let (true, Ok(more)) = (is_test_copy(), std::env::var("WOLFLITE_ENGINE_ARGS")) {
+        args = format!("{args} {more}");
     }
     builder.with_browser_extensions_enabled(!private).with_incognito(private).with_additional_browser_args(args)
 }
@@ -463,7 +471,10 @@ fn main() {
     // The first tab: the start page, or the tab that was in front last time.
     let (first, first_url, first_token) = server.first_tab();
     let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
+    #[cfg(target_os = "linux")]
+    blocking_linux::set(&engine_dir(private.is_some()), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
     let mut state = ShellState {
+        server: server.clone(),
         split_right: None,
         active: first,
         chrome_h: CHROME_HEIGHT + if server.marks_bar() { MARKS_HEIGHT } else { 0 },
@@ -533,6 +544,12 @@ fn main() {
     });
 }
 
+/// The script for every page, knowing the sites on which nothing is blocked.
+fn page_script(unblocked: &[String]) -> String {
+    let sites: Vec<String> = unblocked.iter().map(|s| js_str(s.trim().trim_start_matches("www.")).replace("*/", "")).collect();
+    include_str!("../assets/defense.js").replace("/*OFF*/", &sites.join(","))
+}
+
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
 fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
     let init = format!(
@@ -543,7 +560,7 @@ fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state
         with_bridge(engine(WebViewBuilder::with_web_context(&mut state.web_context)), id, state.proxy.clone())
             .with_url(url)
             .with_initialization_script(&init)
-            .with_initialization_script(include_str!("../assets/defense.js"))
+            .with_initialization_script(&page_script(&state.server.unblocked_sites()))
             .with_initialization_script(include_str!("../assets/dim.js"))
             .with_initialization_script(include_str!("../assets/youtube.js"))
             .with_initialization_script(if cfg!(windows) { include_str!("../assets/stores.js") } else { "" })
@@ -553,7 +570,12 @@ fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state
         &state.container,
     )?;
     #[cfg(windows)]
-    tab_events::install(&webview, id, state.proxy.clone(), open_in_new_tab, address_reporter(id));
+    {
+        tab_events::install(&webview, id, state.proxy.clone(), open_in_new_tab, address_reporter(id));
+        blocking::install(&webview, state.server.blocker());
+    }
+    #[cfg(target_os = "linux")]
+    blocking_linux::install(&webview);
     Ok(webview)
 }
 
@@ -647,6 +669,7 @@ fn app_icon(_big: bool) -> Option<tao::window::Icon> {
 
 /// Native-shell view state the web server doesn't own.
 struct ShellState {
+    server: wl_demo::ServerHandle,
     /// Tab id shown in the right split pane, if split view is on.
     split_right: Option<u64>,
     /// The active (left pane / single-view) tab.
@@ -930,6 +953,12 @@ fn handle_command(
             if let Some(entry) = tabs.get(&tab_id) {
                 let _ = entry.webview.evaluate_script(&js);
             }
+        }
+
+        C::Unblocked => {
+            // (Windows asks for each request anyway.)
+            #[cfg(target_os = "linux")]
+            blocking_linux::set(&engine_dir(wl_demo::is_private()), wl_demo::blocking::webkit_rules(&state.server.unblocked_sites()));
         }
 
         C::PrivateWindow { url } => {

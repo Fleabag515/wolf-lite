@@ -93,8 +93,7 @@
 (async () => {
   const s = await fetch('http://127.0.0.1:' + window.WL_PORT + '/api/stats').then(r => r.json());
   document.getElementById('stats').innerHTML = [
-    ['Network filter rules (demo set)', s.network_rules],
-    ['Cosmetic rules (demo set)', s.cosmetic_rules],
+    ['Ad and tracking networks blocked', s.networks],
     ['SponsorBlock cache (hash prefixes)', s.sb_cache_prefixes],
     ['History entries this session', s.history_entries],
     ['Blocking exceptions', s.exceptions],

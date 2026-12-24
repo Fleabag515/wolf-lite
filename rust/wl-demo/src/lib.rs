@@ -16,22 +16,19 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, UNIX_EPOCH};
-
-use wl_adblock::BlockingEngine;
+use std::time::{Duration, UNIX_EPOCH};
 
 pub mod addons;
+pub mod blocking;
 pub mod bookmarks;
 pub mod suggest;
 pub mod tabs;
-use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
 use wl_sponsorblock::{
     active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
     SegmentCache, SkipConfig, DEFAULT_PREFIX_CHARS,
 };
 
 pub mod pages {
-    pub const DEMO: &str = include_str!("../assets/index.html");
     pub const CHROME: &str = include_str!("../assets/chrome.html");
     pub const START: &str = include_str!("../assets/start.html");
     pub const HISTORY: &str = include_str!("../assets/history.html");
@@ -42,28 +39,6 @@ pub mod pages {
     pub const IMPORT: &str = include_str!("../assets/import.html");
     pub const ADDONS: &str = include_str!("../assets/addons.html");
 }
-
-const DEMO_RULES: &str = "\
-||doubleclick.net^
-||google-analytics.com^
-||googletagmanager.com^
-||connect.facebook.net^
-||scorecardresearch.com^
-||hotjar.com^
-||criteo.com^
-||criteo.net^
-||outbrain.com^
-||taboola.com^
-||ads.example^$script
-||tracker.example^
-@@||cdn.example^$domain=news.example
-example.org##.ad-slot
-example.org##.banner-ad
-##.sponsored-content
-##.ad-banner
-##.tracking-pixel
-example.com#@#.promo-box
-";
 
 // ---------------------------------------------------------------------------
 // Settings (persisted) + browsing history
@@ -328,25 +303,6 @@ impl Components {
     }
 }
 
-/// Demo rule-set counts for the stats page (honest: this is the shell's
-/// demo rule set, not EasyList — see /api/stats consumers).
-fn rule_counts(rules: &str) -> (usize, usize) {
-    let mut network = 0;
-    let mut cosmetic = 0;
-    for line in rules.lines() {
-        let l = line.trim();
-        if l.is_empty() || l.starts_with('!') || l.starts_with("@@") && l.contains("##") {
-            continue;
-        }
-        if l.contains("##") || l.contains("#@#") {
-            cosmetic += 1;
-        } else if !l.starts_with("@@") {
-            network += 1;
-        }
-    }
-    (network, cosmetic)
-}
-
 // ---------------------------------------------------------------------------
 // Shell integration: tabs, bookmarks, window commands
 // ---------------------------------------------------------------------------
@@ -365,6 +321,8 @@ pub enum ShellCommand {
     /// Split view: show `left` and `right` side-by-side; `right: None`
     /// returns to a single visible tab (SearchBrowser-parity feature).
     SplitLayout { left: u64, right: Option<u64> },
+    /// The sites on which nothing is blocked are others now.
+    Unblocked,
     /// Open a private window, at `url` if there is one.
     PrivateWindow { url: String },
     WindowMinimize,
@@ -448,46 +406,6 @@ impl TabInfo {
 }
 
 /// Commands the web-server sends to the native shell (tao/wry window owner).
-// ---------------------------------------------------------------------------
-// Blocking engine thread (adblock::Engine is !Send — it lives here alone)
-// ---------------------------------------------------------------------------
-
-pub enum EngineQuery {
-    Block {
-        url: String,
-        page: String,
-        rtype: String,
-        reply: Sender<bool>,
-    },
-    Hide {
-        page: String,
-        reply: Sender<Vec<String>>,
-    },
-}
-
-fn spawn_engine() -> Sender<EngineQuery> {
-    let (tx, rx) = mpsc::channel::<EngineQuery>();
-    std::thread::spawn(move || {
-        let engine = BlockingEngine::from_lists(vec![DEMO_RULES.to_string()]);
-        for q in rx {
-            match q {
-                EngineQuery::Block {
-                    url,
-                    page,
-                    rtype,
-                    reply,
-                } => {
-                    let _ = reply.send(engine.block_request(&url, &page, &rtype));
-                }
-                EngineQuery::Hide { page, reply } => {
-                    let _ = reply.send(engine.hide_selectors_for(&page));
-                }
-            }
-        }
-    });
-    tx
-}
-
 // ---------------------------------------------------------------------------
 // SponsorBlock state (client + TTL cache behind a mutex)
 // ---------------------------------------------------------------------------
@@ -591,79 +509,15 @@ fn cache_path() -> std::path::PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// Navigation state (shell plumbing)
-// ---------------------------------------------------------------------------
-
-#[derive(Default)]
-
-
-/// Network-filter patterns for the shell's in-page defense script.
-/// Honest scope: the shell filters at the app layer (fetch/XHR/element src);
-/// network-layer blocking is etp_engine's job in the real product.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DefensePattern {
-    /// 'h' = hostname suffix, 'c' = URL contains
-    pub t: &'static str,
-    pub v: String,
-}
-
-pub fn rule_patterns(rules: &str) -> Vec<DefensePattern> {
-    let mut out = Vec::new();
-    for line in rules.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('!') || line.starts_with("@@") {
-            continue; // comments and allow rules never filter network here
-        }
-        // cosmetic rules and their exceptions (##, #@#, #?#, #$#) hide elements, not requests
-        if line.contains("##") || line.contains("#@#") || line.contains("#?#") || line.contains("#$#") {
-            continue;
-        }
-        let (base, opts) = match line.split_once('$') {
-            Some((b, o)) => (b, o),
-            None => (line, ""),
-        };
-        // options that narrow a rule to certain pages or negate it: skip rather than over-block
-        if opts.split(',').any(|o| o.starts_with("domain=") || o.starts_with('~') || o == "badfilter") {
-            continue;
-        }
-        if let Some(rest) = base.strip_prefix("||") {
-            let end = rest.find(|c| matches!(c, '/' | '^' | '*' | ':' | '?')).unwrap_or(rest.len());
-            let host = rest[..end].to_ascii_lowercase();
-            let tail = rest[end..].trim_matches(|c| matches!(c, '^' | '*'));
-            if host.is_empty() {
-                continue;
-            }
-            if tail.is_empty() || tail == "/" {
-                out.push(DefensePattern { t: "h", v: host });
-            } else {
-                // host plus a path: match it as a substring of the full address
-                out.push(DefensePattern { t: "c", v: format!("{host}{}", tail.trim_end_matches('^')) });
-            }
-        } else {
-            let v = base.trim_end_matches('^').trim_start_matches('|').to_string();
-            if !v.is_empty() && !v.contains('*') {
-                out.push(DefensePattern { t: "c", v });
-            }
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
 // Shared components
 // ---------------------------------------------------------------------------
 
 pub struct Components {
-    pub engine_tx: Sender<EngineQuery>,
     pub sb: Arc<SbState>,
-    pub index: Mutex<SearchIndex>,
-    pub next_doc_id: Mutex<u64>,
     pub history: Mutex<Vec<HistoryEntry>>,
     /// YouTube videos played this session, most recent first.
     pub watched: Mutex<Vec<Watched>>,
-    pub current: Mutex<(u64, String)>,
     pub settings: Mutex<Settings>,
-    pub defense_patterns: Vec<DefensePattern>,
     /// Open tabs (chrome UI state); the native shell owns the webviews.
     pub tabs: Mutex<Vec<TabInfo>>,
     pub next_tab_id: Mutex<u64>,
@@ -765,15 +619,10 @@ impl Components {
         }
         let watched = std::mem::take(&mut memory.watched);
         let comps = Arc::new(Components {
-            engine_tx: spawn_engine(),
             sb,
-            index: Mutex::new(seeded_index()),
-            next_doc_id: Mutex::new(10_000),
             history: Mutex::new(if is_private() { Vec::new() } else { ImportedHistoryStore::load() }),
             watched: Mutex::new(watched),
-            current: Mutex::new((0, String::new())),
             settings: Mutex::new(settings),
-            defense_patterns: rule_patterns(DEMO_RULES),
             next_tab_id: Mutex::new(open.len() as u64),
             tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
@@ -787,7 +636,6 @@ impl Components {
             update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
-        comps.rebuild_index();
         // (Not in tests, where these would save and fetch in the middle of another one.)
         if comps.shell_tx.is_some() && !cfg!(test) {
             // What is open, written down shortly after it changes.
@@ -942,56 +790,15 @@ impl Components {
         }
     }
 
-    /// Rebuild the search index from seeds + bookmarks + session history.
-    fn rebuild_index(&self) {
-        let mut idx = seeded_index();
-        let mut id = 5_000;
-        for b in self.bookmarks.lock().unwrap().all() {
-            id += 1;
-            idx.add(SearchDoc {
-                id,
-                kind: DocKind::Bookmark,
-                title: b.title.clone(),
-                url: b.url.clone(),
-                keywords: vec![],
-                timestamp: b.ts,
-            });
-        }
-        for h in self.history.lock().unwrap().iter() {
-            id += 1;
-            idx.add(SearchDoc {
-                id,
-                kind: DocKind::History,
-                title: h.title.clone(),
-                url: h.url.clone(),
-                keywords: vec![],
-                timestamp: h.ts,
-            });
-        }
-        *self.index.lock().unwrap() = idx;
-    }
-
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
         if is_private() {
             return;
         }
-        let mut id = self.next_doc_id.lock().unwrap();
-        *id += 1;
-        let doc_id = *id;
-        drop(id);
         let now = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        self.index.lock().unwrap().add(SearchDoc {
-            id: doc_id,
-            kind: DocKind::History,
-            title: title.to_string(),
-            url: url.to_string(),
-            keywords: vec![],
-            timestamp: now,
-        });
         let mut history = self.history.lock().unwrap();
         history.insert(
             0,
@@ -1006,87 +813,10 @@ impl Components {
 
     /// Is blocking disabled for this site (settings exceptions, suffix match)?
     fn blocking_disabled_for(&self, url: &str) -> bool {
-        let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-        let auth = rest.split(|c| matches!(c, '/' | '?' | '#')).next().unwrap_or(rest);
-        let auth = auth.rsplit('@').next().unwrap_or(auth); // drop user:pass@
-        let host = auth.split(':').next().unwrap_or(auth).trim_end_matches('.').to_ascii_lowercase();
-        let host = host.trim_start_matches("www.").to_string();
+        let host = blocking::host(url);
         let settings = self.settings.lock().unwrap();
-        settings.exceptions.iter().any(|e| {
-            let e = e.trim().to_ascii_lowercase();
-            let e = e.trim_start_matches("www.");
-            !e.is_empty() && (host == e || host.ends_with(&format!(".{e}")))
-        })
+        settings.exceptions.iter().map(|e| e.trim().trim_start_matches("www.").to_ascii_lowercase()).any(|e| !e.is_empty() && blocking::within(&host, &e))
     }
-}
-
-fn seeded_index() -> SearchIndex {
-    let now = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let mut idx = SearchIndex::new();
-    let entries: &[(&str, &str, DocKind)] = &[
-        (
-            "Rust programming language",
-            "https://www.rust-lang.org/",
-            DocKind::Bookmark,
-        ),
-        (
-            "The Rust book — ownership and borrowing",
-            "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
-            DocKind::Bookmark,
-        ),
-        (
-            "Mozilla Bug 2013888 — content classifier",
-            "https://bugzilla.mozilla.org/show_bug.cgi?id=2013888",
-            DocKind::History,
-        ),
-        (
-            "Brave adblock-rust repository",
-            "https://github.com/brave/adblock-rust",
-            DocKind::History,
-        ),
-        (
-            "uBlock Origin on GitHub",
-            "https://github.com/gorhill/uBlock",
-            DocKind::Bookmark,
-        ),
-        (
-            "SponsorBlock — skip sponsor segments",
-            "https://sponsor.ajay.app/",
-            DocKind::Bookmark,
-        ),
-        (
-            "LibreWolf — privacy browser",
-            "https://librewolf.net/",
-            DocKind::Bookmark,
-        ),
-        (
-            "Search — a small, fast, quiet browser",
-            "https://searchbrowser.app/",
-            DocKind::Bookmark,
-        ),
-        ("DuckDuckGo", "https://duckduckgo.com/", DocKind::Bookmark),
-        ("Wikipedia", "https://en.wikipedia.org/", DocKind::Bookmark),
-        ("GitHub", "https://github.com/", DocKind::Bookmark),
-        (
-            "Hacker News",
-            "https://news.ycombinator.com/",
-            DocKind::Bookmark,
-        ),
-    ];
-    for (i, (title, url, kind)) in entries.iter().enumerate() {
-        idx.add(SearchDoc {
-            id: i as u64 + 1,
-            kind: *kind,
-            title: (*title).to_string(),
-            url: (*url).to_string(),
-            keywords: vec![],
-            timestamp: now - (i as u64 + 1) * 3600,
-        });
-    }
-    idx
 }
 
 // ---------------------------------------------------------------------------
@@ -1152,7 +882,7 @@ thread_local! {
 /// Endpoints the scripts injected into *web pages* call. Everything else under
 /// /api/ is for WolfLite's own pages and the shell, and is never reachable from
 /// a web page.
-const PAGE_API: &[&str] = &["/api/page-defense", "/api/sb/decision", "/api/report-title", "/api/youtube"];
+const PAGE_API: &[&str] = &["/api/sb/decision", "/api/report-title", "/api/youtube"];
 
 /// SponsorBlock answers only for requests that really come from a YouTube page,
 /// so other sites cannot probe which videos are in the cache.
@@ -1561,7 +1291,7 @@ fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
 }
 
 /// Requests that change nothing the toolbar shows. After any other, it looks again.
-const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/page-defense", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon"];
+const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon"];
 
 struct News<'a>(&'a Components);
 impl Drop for News<'_> {
@@ -1657,7 +1387,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             &mut stream,
             "200 OK",
             "text/html; charset=utf-8",
-            pages::DEMO,
+            if is_private() { pages::PRIVATE } else { pages::START },
         ),
         "/chrome" => respond(
             &mut stream,
@@ -1732,57 +1462,6 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             include_str!("../assets/suggest.js"),
         ),
 
-        "/api/block" => {
-            let url = query_get(&params, "url").unwrap_or("").to_string();
-            let page = query_get(&params, "page").unwrap_or("").to_string();
-            let rtype = query_get(&params, "type").unwrap_or("script").to_string();
-            let (tx, rx) = mpsc::channel();
-            let sent = comps
-                .engine_tx
-                .send(EngineQuery::Block {
-                    url: url.clone(),
-                    page: page.clone(),
-                    rtype: rtype.clone(),
-                    reply: tx,
-                })
-                .is_ok();
-            let blocked = if sent {
-                rx.recv().unwrap_or(false)
-            } else {
-                false
-            };
-            let (tx2, rx2) = mpsc::channel();
-            let _ = comps.engine_tx.send(EngineQuery::Hide {
-                page: page.clone(),
-                reply: tx2,
-            });
-            let selectors = rx2.recv().unwrap_or_default();
-            json_ok(
-                &mut stream,
-                serde_json::json!({ "url": url, "page": page, "type": rtype, "blocked": blocked, "hide_selectors": selectors }),
-            );
-        }
-
-        "/api/page-defense" => {
-            let page = query_get(&params, "url").unwrap_or("").to_string();
-            if comps.blocking_disabled_for(&page) {
-                return json_ok(
-                    &mut stream,
-                    serde_json::json!({ "patterns": [], "selectors": [], "disabled": true }),
-                );
-            }
-            let (tx2, rx2) = mpsc::channel();
-            let _ = comps.engine_tx.send(EngineQuery::Hide {
-                page: page.clone(),
-                reply: tx2,
-            });
-            let selectors = rx2.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-            json_ok(
-                &mut stream,
-                serde_json::json!({ "patterns": comps.defense_patterns, "selectors": selectors, "disabled": false }),
-            );
-        }
-
         // Back / forward / reload for the ACTIVE tab, sent natively by the shell.
         "/api/tabs/action" => {
             let action = query_get(&params, "action").unwrap_or("");
@@ -1823,9 +1502,6 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             }
             if !url.is_empty() && !started && !url.starts_with("chrome-extension:") {
                 comps.record_visit(&url, title.as_deref().unwrap_or(&url));
-                let mut cur = comps.current.lock().unwrap();
-                cur.0 += 1;
-                cur.1 = url.clone();
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
@@ -2272,7 +1948,6 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             };
             match done {
                 Ok(id) => {
-                    comps.rebuild_index();
                     json_ok(&mut stream, serde_json::json!({ "ok": true, "id": id }));
                 }
                 Err(e) => json_err(&mut stream, &e),
@@ -2296,42 +1971,6 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let bs = comps.bookmarks.lock().unwrap();
             let it = bs.of(query_get(&params, "url").unwrap_or(""));
             json_ok(&mut stream, serde_json::json!({ "bookmarked": it.is_some(), "id": it.map(|b| b.0.id), "title": it.map(|b| &b.0.title), "in": it.map(|b| b.1) }));
-        }
-
-        "/api/current-url" => {
-            let cur = comps.current.lock().unwrap();
-            json_ok(&mut stream, serde_json::json!({ "url": cur.1 }));
-        }
-
-        "/api/sb" => {
-            let Some(video) = query_get(&params, "video").filter(|v| !v.is_empty()) else {
-                return json_err(&mut stream, "missing ?video=");
-            };
-            match comps.sb.segments_for(video) {
-                Ok(segments) => {
-                    let duration = segments
-                        .segments
-                        .iter()
-                        .map(|s| s.end.max(s.start))
-                        .fold(0.0f64, f64::max)
-                        .max(60.0);
-                    json_ok(
-                        &mut stream,
-                        serde_json::json!({
-                            "video": segments.video_id,
-                            "duration": duration,
-                            "segments": segments.segments.iter().map(|s| serde_json::json!({
-                                "category": s.category.as_str(),
-                                "action": s.action.as_str(),
-                                "start": s.start,
-                                "end": s.end,
-                                "skippable": comps.sb.config.lock().unwrap().enabled.contains(&s.category) && s.action == wl_sponsorblock::ActionType::Skip,
-                            })).collect::<Vec<_>>(),
-                        }),
-                    );
-                }
-                Err(e) => json_err(&mut stream, &e),
-            }
         }
 
         "/api/sb/decision" => {
@@ -2424,27 +2063,6 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             json_ok(&mut stream, serde_json::json!({ "on": on, "error": save_error }));
         }
 
-        "/api/search" => {
-            let q = query_get(&params, "q").unwrap_or("");
-            let results = comps
-                .index
-                .lock()
-                .unwrap()
-                .search(q, &SearchOptions::default());
-            json_ok(
-                &mut stream,
-                serde_json::json!({
-                    "query": q,
-                    "results": results.iter().map(|s| serde_json::json!({
-                        "kind": s.doc.kind.as_str(),
-                        "title": s.doc.title,
-                        "url": s.doc.url,
-                        "score": s.score,
-                    })).collect::<Vec<_>>(),
-                }),
-            );
-        }
-
         "/api/settings" => {
             // GET → current settings; POST → merge JSON body, persist, apply live.
             if body.trim().is_empty() {
@@ -2462,25 +2080,17 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 .map(|s| wl_sponsorblock::Category::parse(s))
                 .collect();
             *comps.sb.config.lock().unwrap() = SkipConfig { enabled };
-            let mut incoming = incoming;
-            {
-                // The settings form doesn't own display options: keep them.
-                let cur = comps.settings.lock().unwrap();
-                incoming.dim_on = cur.dim_on;
-                incoming.dim_strength = cur.dim_strength;
-                incoming.dim_media = cur.dim_media;
-                incoming.update_check = cur.update_check;
-                incoming.youtube = cur.youtube.clone();
-                incoming.start_menu = cur.start_menu;
-                incoming.search_suggestions = cur.search_suggestions;
-                incoming.remember_tabs = cur.remember_tabs;
-                incoming.restore_tabs = cur.restore_tabs;
-                incoming.theme = cur.theme;
-            }
+            // Only these two are on the form; the rest have requests of their own.
             let mut cur = comps.settings.lock().unwrap();
-            return match incoming.save() {
+            let exceptions = incoming.exceptions.iter().map(|e| blocking::host(e.trim())).filter(|e| !e.is_empty()).collect();
+            let new = Settings { exceptions, sb_skip_categories: incoming.sb_skip_categories, ..cur.clone() };
+            return match new.save() {
                 Ok(()) => {
-                    *cur = incoming;
+                    let others = new.exceptions != cur.exceptions;
+                    *cur = new;
+                    if let (true, Some(tx)) = (others, &comps.shell_tx) {
+                        let _ = tx.send(ShellCommand::Unblocked);
+                    }
                     json_ok(&mut stream, serde_json::json!({ "ok": true }));
                 }
                 Err(e) => json_err(&mut stream, &format!("could not save settings: {e}")),
@@ -2727,7 +2337,6 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     save_errors.push(format!("could not save history: {e}"));
                 }
             }
-            comps.rebuild_index();
             if !save_errors.is_empty() {
                 return json_err(&mut stream, &save_errors.join("; "));
             }
@@ -2744,21 +2353,17 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             ImportedHistoryStore::clear();
             comps.memory.lock().unwrap().clear();
             comps.save_tabs(true);
-            comps.rebuild_index();
-            comps.next_doc_id.lock().unwrap().clone_from(&10_000);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/stats" => {
-            let (network, cosmetic) = rule_counts(DEMO_RULES);
             let sb_cache = comps.sb.cache.lock().unwrap().len();
             let history = comps.history.lock().unwrap().len();
             let exceptions = comps.settings.lock().unwrap().exceptions.len();
             json_ok(
                 &mut stream,
                 serde_json::json!({
-                    "network_rules": network,
-                    "cosmetic_rules": cosmetic,
+                    "networks": blocking::networks().count(),
                     "sb_cache_prefixes": sb_cache,
                     "history_entries": history,
                     "exceptions": exceptions,
@@ -2791,70 +2396,12 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             json_ok(&mut stream, serde_json::json!({ "videos": list }));
         }
 
-        "/api/session/bench" => {
-            let tabs: usize = query_get(&params, "tabs")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(50);
-            let tabs = tabs.clamp(1, 2000);
-            let dir = std::env::temp_dir().join("wl-demo").join("session-bench");
-            let path = dir.join("demo.session.json");
-            let session = gen_session(tabs);
-            let iters = 7;
-            if wl_session::save(&session, &path).is_err() {
-                return json_err(&mut stream, "save failed");
-            }
-            if wl_session::load(&path).is_err() {
-                return json_err(&mut stream, "load failed");
-            }
-            let mut saves = Vec::new();
-            for _ in 0..iters {
-                let t = Instant::now();
-                if wl_session::save(&session, &path).is_err() {
-                    return json_err(&mut stream, "save failed");
-                }
-                saves.push(t.elapsed());
-            }
-            let mut loads = Vec::new();
-            for _ in 0..iters {
-                let t = Instant::now();
-                match wl_session::load(&path) {
-                    Ok(s) if s.tab_count() == tabs => loads.push(t.elapsed()),
-                    _ => return json_err(&mut stream, "load failed"),
-                }
-            }
-            saves.sort();
-            loads.sort();
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            json_ok(
-                &mut stream,
-                serde_json::json!({
-                    "tabs": tabs,
-                    "iterations": iters,
-                    "save_median_ms": saves[iters / 2].as_secs_f64() * 1000.0,
-                    "load_median_us": loads[iters / 2].as_secs_f64() * 1e6,
-                    "file_bytes": size,
-                }),
-            );
-        }
-
         _ => respond(&mut stream, "404 Not Found", "text/plain", "not found"),
     }
 }
 
-pub fn gen_session(n_tabs: usize) -> wl_session::Session {
-    let tabs: Vec<wl_session::Tab> = (0..n_tabs)
-        .map(|i| wl_session::Tab {
-            id: i as u64,
-            url: format!("https://site{}.example/article/{i}", i % 97),
-            title: format!("Article {i} — session restore in tabbed browsers"),
-            pinned: i % 7 == 0,
-            discarded: i % 3 == 0,
-        })
-        .collect();
-    wl_session::Session::new(vec![wl_session::Window { tabs, active: 0 }])
-}
-
 /// Server handle: the port everything is served on, and what the shell asks it directly.
+#[derive(Clone)]
 pub struct ServerHandle {
     pub port: u16,
     /// Id and address of the tab in front at the start.
@@ -2888,6 +2435,18 @@ impl ServerHandle {
             self.first.1 = url.to_string();
             self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == self.first.0).for_each(|t| t.url = url.to_string());
         }
+    }
+
+    /// Should this request be stopped? `page` is the one in the tab that makes it;
+    /// `behind_the_scenes`: a script of the page makes it (see blocking.rs).
+    pub fn blocker(&self) -> impl Fn(&str, &str, bool) -> bool + Clone + 'static {
+        let c = Arc::clone(&self.comps);
+        move |url, page, behind_the_scenes| blocking::stops(url, page, behind_the_scenes) && !c.blocking_disabled_for(page)
+    }
+
+    /// The sites on which nothing is blocked.
+    pub fn unblocked_sites(&self) -> Vec<String> {
+        self.comps.settings.lock().unwrap().exceptions.clone()
     }
 
     /// Does the toolbar start with the bookmarks bar under it?
@@ -2937,16 +2496,6 @@ pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
 
-    #[test]
-    fn filter_lines_parse_without_over_blocking() {
-        let p = rule_patterns(
-            "||ads.test^\n||cdn.test/track/pixel.gif\n||only.test^$domain=news.test\n@@||ok.test^\n\
-             site.test#@#.promo\nsite.test##.ad\n! comment\n||x.test^$~third-party\n/banner/*/img\n/ads/\n",
-        );
-        let got: Vec<(&str, &str)> = p.iter().map(|d| (d.t, d.v.as_str())).collect();
-        assert_eq!(got, vec![("h", "ads.test"), ("c", "cdn.test/track/pixel.gif"), ("c", "/ads/")]);
-    }
-
     /// Keep tests away from the real user data folder.
     pub(crate) fn isolate() {
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -2979,7 +2528,7 @@ pub(crate) mod tests {
     fn gate_rules() {
         let (h, local, site) = (Some("127.0.0.1:8090"), Some("http://127.0.0.1:8090"), Some("cross-site"));
         // page-facing endpoints: open cross-origin
-        assert_eq!(gate("/api/page-defense", h, Some("https://evil.example"), site), Ok(true));
+        assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
         // everything else under /api/: closed to web pages
         for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings"] {
@@ -3029,7 +2578,7 @@ pub(crate) mod tests {
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(!r.to_lowercase().contains("access-control-allow-origin"), "{r}");
         // injected page scripts still work cross-origin on the page-facing endpoint
-        let r = get(port, "/api/page-defense?url=https%3A%2F%2Fexample.com", "Origin: https://example.com\r\nSec-Fetch-Site: cross-site\r\n");
+        let r = get(port, "/api/youtube", "Origin: https://example.com\r\nSec-Fetch-Site: cross-site\r\n");
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(r.to_lowercase().contains("access-control-allow-origin: *"), "{r}");
         // DNS rebinding

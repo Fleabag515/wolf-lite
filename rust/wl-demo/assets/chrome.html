@@ -311,7 +311,7 @@ const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
 const isInternal = (u) => { if (!u) return true; try { return new URL(u).origin === ORIGIN; } catch { return false; } };
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
-const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import', '/': 'Components' };
+const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
 let tabs = [], lastJson = '';
