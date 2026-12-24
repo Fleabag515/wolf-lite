@@ -34,6 +34,14 @@ const CHECKS = [
   ["6000 light cells are dimmed", (r) => r.cellsDimmed, 6000],
   ["a change on <body> is followed by all of them", (r) => [r.darkCellsStillDimmed, r.lightCellsDimmed], [0, 3000]],
   ["within 3 s, with no frame longer than 100 ms", (r) => r.msUntilAllFollowed !== null && r.msUntilAllFollowed < 3000 && r.longestFrameMs < 100, true],
+  ["color-mix() and oklch() backgrounds are dimmed", (r) => r.formats, ["rgb(161, 161, 161)", "rgb(171, 172, 167)"]],
+  ["a light divider line is dimmed", (r) => r.line, "rgb(157, 157, 157)"],
+  ["a big drawing's background, lines and gradient are dimmed", (r) => r.drawing, [DIM_WHITE, "rgb(157, 157, 157)", DIM_WHITE]],
+  ["its small details and icons are not", (r) => r.smallDrawings, ["rgb(255, 255, 255)", "rgb(255, 255, 255)"]],
+  ["the page's scrollbar is dimmed, and only that one", (r) => r.scrollbar, [true, "auto"]],
+  ["the site's own dark look is left alone", (r) => r.night, ["rgb(17, 17, 17)", "rgb(17, 17, 17)"]],
+  ["back in its light look everything is dimmed, with what was added meanwhile", (r) => r.lightAgain, [DIM_WHITE, DIM_WHITE, DIM_WHITE]],
+  ["turned off, drawings, lines and the scrollbar are as they were", (r) => r.drawingWhenOff, ["rgb(255, 255, 255)", "rgb(255, 255, 255)", "rgb(224, 224, 224)", "auto"]],
   ["turned off, nothing of ours is left", (r) => [r.marksLeftWhenOff, r.bodyWhenOff, r.dotWhenOff], [0, "rgb(255, 255, 255)", RED]],
 ];
 

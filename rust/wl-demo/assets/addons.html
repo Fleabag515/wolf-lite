@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WolfLite — add-ons</title>
+<link rel="stylesheet" href="/ui.css">
+<style>
+  body { max-width: 760px; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-16); }
+  [hidden] { display: none !important; }
+
+  .page-head { display: flex; align-items: center; gap: var(--space-3); }
+  .page-head img { width: 28px; height: 28px; flex: 0 0 auto; }
+  .page-head .title { margin: 0; flex: 1; min-width: 0; }
+  .page-head nav { display: flex; gap: var(--space-1); }
+  .meta { margin: var(--space-2) 0 0; font-size: var(--fs-base); line-height: var(--lh-base); color: var(--text-2); }
+
+  .find { display: block; position: relative; margin: var(--space-6) 0 0; }
+  .find .icon { position: absolute; left: var(--space-4); top: 50%; transform: translateY(-50%); color: var(--text-3); }
+  .find input { width: 100%; height: 44px; padding-left: 44px; font-size: var(--fs-md); background: var(--surface); border-radius: var(--radius-lg); }
+
+  h2 { margin: var(--space-8) 0 var(--space-3); font: var(--fw-semibold) var(--fs-md)/var(--lh-md) var(--font-sans); }
+
+  .addon { align-items: center; min-height: 68px; }
+  .addon .pic { width: 32px; height: 32px; flex: 0 0 auto; display: grid; place-items: center; color: var(--text-3); }
+  .addon .pic img { width: 32px; height: 32px; object-fit: contain; border-radius: var(--radius-sm); }
+  .addon .list-row-main { white-space: normal; }
+  .addon .list-row-meta { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .addon .list-row-title small { margin-left: var(--space-2); font-size: var(--fs-sm); font-weight: var(--fw-regular); color: var(--text-3); }
+  .addon .tail { display: flex; align-items: center; gap: var(--space-2); flex: 0 0 auto; }
+  .addon.off .pic, .addon.off .list-row-main { opacity: .55; }
+  .addon .have { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); font-size: var(--fs-sm); color: var(--success); }
+
+  .stores { margin-top: var(--space-4); font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-3); }
+  .problem { padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-base); }
+
+  /* the question before adding one */
+  dialog { width: min(440px, calc(100vw - 32px)); padding: var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-xl);
+           background: var(--surface); color: var(--text); box-shadow: var(--shadow-3); }
+  dialog::backdrop { background: var(--scrim); }
+  dialog .top { display: flex; align-items: center; gap: var(--space-4); }
+  dialog .top img { width: 48px; height: 48px; object-fit: contain; flex: 0 0 auto; }
+  dialog h3 { margin: 0; font: var(--fw-semibold) var(--fs-lg)/var(--lh-lg) var(--font-display); overflow-wrap: anywhere; }
+  dialog .ver { color: var(--text-3); font-size: var(--fs-sm); }
+  dialog .can { margin: var(--space-5) 0 var(--space-2); font-weight: var(--fw-medium); }
+  dialog ul { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); color: var(--text-2); }
+  dialog li { display: flex; gap: var(--space-2); }
+  dialog li .icon { flex: 0 0 auto; margin-top: 2px; color: var(--text-3); }
+  dialog li.note .icon { color: var(--warning); }
+  dialog .foot { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
+  dialog .problem { margin-top: var(--space-4); }
+</style>
+</head>
+<body>
+  <header class="page-head">
+    <img src="/wolf-mark.svg" alt="">
+    <h1 class="title">Add-ons</h1>
+    <nav>
+      <a class="btn btn-ghost btn-sm" href="/start"><svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#home"/></svg>Start</a>
+      <a class="btn btn-ghost btn-sm" href="/settings">Settings</a>
+    </nav>
+  </header>
+  <p class="meta" id="lead">Add-ons made for Firefox work in WolfLite. Find one here and press Add.</p>
+  <p class="problem" id="unsupported" hidden>Add-ons only work in WolfLite for Windows so far.</p>
+
+  <label class="find" id="find">
+    <svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg>
+    <input type="search" id="q" placeholder="Search Firefox add-ons, or paste an add-on's link" aria-label="Search add-ons" autocomplete="off" spellcheck="false">
+  </label>
+
+  <section id="mine" hidden>
+    <h2>Yours</h2>
+    <div class="list" id="mine-list"></div>
+  </section>
+
+  <section id="shop">
+    <h2 id="shop-title">Popular</h2>
+    <div id="shop-list"></div>
+    <p class="stores">From <a href="https://addons.mozilla.org/firefox/extensions/" target="_blank" rel="noreferrer">Mozilla's add-on site</a>. Only made for Chrome? Open it in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noreferrer">Chrome Web Store</a> and press "Add to WolfLite" there.</p>
+  </section>
+
+  <dialog id="ask" aria-labelledby="ask-name">
+    <div class="top"><img id="ask-icon" alt=""><div><h3 id="ask-name"></h3><div class="ver" id="ask-ver"></div></div></div>
+    <div class="can">It can:</div>
+    <ul id="ask-list"></ul>
+    <div class="problem" id="ask-problem" role="alert" hidden></div>
+    <div class="foot"><button class="btn secondary" id="ask-no">Cancel</button><button class="btn" id="ask-yes">Add</button></div>
+  </dialog>
+
+<script>
+const api = (p) => fetch('http://127.0.0.1:' + window.WL_PORT + p).then(r => r.json()).catch(() => ({ error: 'WolfLite did not respond' }));
+const $ = (id) => document.getElementById(id);
+const enc = encodeURIComponent;
+const icon = (n, c = '') => `<svg class="icon ${c}" aria-hidden="true"><use href="/icons.svg#${n}"/></svg>`;
+// Everything from an add-on or the catalogue goes in as text, never as markup.
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+function pic(src) {
+  const box = el('span', 'pic'), img = new Image();
+  box.innerHTML = icon('extensions', 'icon-lg');
+  if (src) { img.alt = ''; img.referrerPolicy = 'no-referrer'; img.onload = () => box.replaceChildren(img); img.src = src; }
+  return box;
+}
+const people = (n) => n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0', '') + ' million people' : n >= 1000 ? Math.round(n / 1000) + ',000 people' : n + ' people';
+
+let mine = [];
+/* ------------------------------------------------------------ the ones you have */
+async function loadMine() {
+  const d = await api('/api/addons');
+  mine = d.addons || [];
+  $('unsupported').hidden = d.supported !== false;
+  for (const id of ['lead', 'find', 'shop']) $(id).hidden = d.supported === false;
+  $('mine').hidden = !mine.length;
+  $('mine-list').replaceChildren(...mine.map((a) => {
+    const row = el('div', 'list-row addon' + (a.on ? '' : ' off')), main = el('div', 'list-row-main'), title = el('div', 'list-row-title', a.name), tail = el('div', 'tail');
+    title.append(el('small', '', a.version));
+    main.append(title, el('div', 'list-row-meta', a.wants_more ? `Version ${a.wants_more} is out and asks for more than you agreed to. To get it, remove this one and add it again.` : a.on ? a.summary : 'Off'));
+    if (a.options && a.on) {
+      const b = el('button', 'btn secondary btn-sm', 'Settings');
+      b.onclick = () => api('/api/addons/open?page=options&key=' + enc(a.key));
+      tail.append(b);
+    }
+    const sw = el('label', 'switch'), on = el('input');
+    on.type = 'checkbox'; on.checked = a.on; on.setAttribute('aria-label', a.name + ' on or off');
+    on.onchange = async () => { const r = await api(`/api/addons/set?key=${enc(a.key)}&on=${on.checked ? 1 : 0}`); if (r.error) say(r.error); loadMine(); };
+    sw.append(on, el('span', 'slider'));
+    const del = el('button', 'btn-icon');
+    del.title = 'Remove'; del.setAttribute('aria-label', 'Remove ' + a.name); del.innerHTML = icon('trash');
+    del.onclick = async () => {
+      if (!confirm(`Remove ${a.name}? Its settings are deleted too.`)) return;
+      const r = await api('/api/addons/remove?key=' + enc(a.key));
+      if (r.error) say(r.error);
+      await loadMine(); mark();
+    };
+    tail.append(sw, del);
+    row.append(pic(a.icon && '/api/addons/icon?key=' + enc(a.key)), main, tail);
+    return row;
+  }));
+}
+
+/* ---------------------------------------------------------------- finding more */
+let asked = 0;
+async function search(q) {
+  const turn = ++asked, list = $('shop-list');
+  $('shop-title').textContent = q ? `Results for "${q}"` : 'Popular';
+  if (!list.childElementCount) list.replaceChildren(el('div', 'empty', 'Loading'));
+  const d = await api('/api/addons/search?q=' + enc(q));
+  if (turn !== asked) return;     // something else was typed meanwhile
+  if (d.error) { list.replaceChildren(el('div', 'problem', 'Not available: ' + d.error)); return; }
+  if (!d.found.length) { list.replaceChildren(el('div', 'empty', 'No add-ons found. Try fewer or other words.')); return; }
+  const box = el('div', 'list');
+  box.append(...d.found.map((f) => {
+    const row = el('div', 'list-row addon'), main = el('div', 'list-row-main'), title = el('div', 'list-row-title', f.name), tail = el('div', 'tail');
+    title.append(el('small', '', `${f.by ? 'by ' + f.by + ' · ' : ''}${people(f.users)}${f.rating ? ' · ' + f.rating.toFixed(1) + ' of 5' : ''}`));
+    main.append(title, el('div', 'list-row-meta', f.summary));
+    const b = el('button', 'btn btn-sm', 'Add');
+    b.onclick = () => ask(f.id, b);
+    b.dataset.id = f.id;
+    tail.append(b);
+    row.append(pic(f.icon), main, tail);
+    return row;
+  }));
+  list.replaceChildren(box);
+  mark();
+}
+// "Added" instead of a button for the ones you have.
+function mark() {
+  const have = new Set(mine.map((a) => a.from));
+  document.querySelectorAll('#shop-list .tail').forEach((t) => {
+    const b = t.querySelector('button'), on = have.has(b.dataset.id);
+    b.hidden = on;
+    if (t.querySelector('.have')) t.querySelector('.have').remove();
+    if (on) { const h = el('span', 'have'); h.innerHTML = icon('check', 'icon-sm'); h.append('Added'); t.append(h); }
+  });
+}
+// A link to an add-on in either store, as the id WolfLite uses.
+function idFromLink(s) {
+  let u;
+  try { u = new URL(s); } catch { return ''; }
+  let m;
+  if (u.hostname === 'addons.mozilla.org' && (m = /\/addon\/([^/]+)/.exec(u.pathname))) return 'firefox:' + decodeURIComponent(m[1]);
+  if (/^(chromewebstore|chrome)\.google\.com$/.test(u.hostname) && (m = /\/detail\/(?:[^/]+\/)?([a-p]{32})/.exec(u.pathname))) return 'chrome:' + m[1];
+  return '';
+}
+let timer = 0;
+$('q').oninput = () => {
+  const q = $('q').value.trim(), id = idFromLink(q);
+  clearTimeout(timer);
+  if (id) { $('q').value = ''; ask(id); return; }
+  timer = setTimeout(() => search(q), q ? 350 : 0);
+};
+
+/* ------------------------------------------------------- the question, then adding */
+let token = '';
+function say(text) { $('shop-list').prepend(el('div', 'problem', text)); }
+async function ask(id, button) {
+  const dlg = $('ask'), yes = $('ask-yes');
+  const label = button && button.textContent;
+  if (button) { button.disabled = true; button.textContent = 'Getting it'; }
+  $('ask-name').textContent = 'Getting the add-on'; $('ask-ver').textContent = ''; $('ask-list').replaceChildren(); $('ask-problem').hidden = true;
+  $('ask-icon').hidden = true; dlg.querySelector('.can').hidden = true; yes.hidden = true; yes.disabled = false; yes.textContent = 'Add';
+  if (!button) dlg.showModal();
+  const d = await api('/api/addons/prepare?id=' + enc(id));
+  if (button) { button.disabled = false; button.textContent = label; }
+  if (d.error) {
+    $('ask-name').textContent = 'This one can\'t be added';
+    $('ask-problem').textContent = d.error.charAt(0).toUpperCase() + d.error.slice(1) + '.';
+    $('ask-problem').hidden = false;
+  } else {
+    token = d.token;
+    const a = d.addon;
+    $('ask-name').textContent = `Add ${a.name}?`;
+    $('ask-ver').textContent = `Version ${a.version}, ${a.from.startsWith('firefox:') ? 'made for Firefox' : 'made for Chrome'}`;
+    $('ask-icon').hidden = !a.icon;
+    if (a.icon) $('ask-icon').src = '/api/addons/icon?token=' + enc(token);
+    dlg.querySelector('.can').hidden = false;
+    const li = (text, name, cls) => { const e = el('li', cls); e.innerHTML = icon(name, 'icon-sm'); e.append(el('span', '', text)); return e; };
+    $('ask-list').replaceChildren(...a.asks.map((t) => li(t, 'check')), ...a.notes.map((t) => li(t, 'alert', 'note')));
+    yes.hidden = false;
+  }
+  if (!dlg.open) dlg.showModal();
+  if (!d.error) yes.focus();
+}
+$('ask-yes').onclick = async () => {
+  const yes = $('ask-yes');
+  yes.disabled = true; yes.textContent = 'Adding';
+  const r = await api('/api/addons/add?token=' + enc(token));
+  token = '';
+  if (r.error) {
+    $('ask-problem').textContent = 'Not added: ' + r.error + '.'; $('ask-problem').hidden = false; yes.hidden = true;
+    return;
+  }
+  $('ask').close();
+  await loadMine(); mark();
+  $('mine').scrollIntoView({ block: 'nearest' });
+};
+$('ask-no').onclick = () => $('ask').close();
+$('ask').onclose = () => { if (token) api('/api/addons/cancel?token=' + enc(token)); token = ''; };
+
+(async () => {
+  await loadMine();
+  if ($('shop').hidden) return;
+  search('');
+  // "Add to WolfLite" on a store page leads here.
+  const id = new URLSearchParams(location.search).get('add');
+  if (id) { history.replaceState(null, '', '/addons'); ask(id); }
+})();
+document.addEventListener('visibilitychange', async () => { if (!document.hidden) { await loadMine(); mark(); } });
+</script>
+</body>
+</html>

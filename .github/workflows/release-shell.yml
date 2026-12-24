@@ -29,6 +29,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # An update that installs a program with another version than it said would be offered again and again.
+      - name: The tag is the version in rust/Cargo.toml
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VER=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          case "$TAG" in "v$VER" | "v$VER"-*) echo "building $TAG" ;; *) echo "::error::the tag is $TAG, but rust/Cargo.toml says $VER"; exit 1 ;; esac
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

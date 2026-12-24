@@ -135,6 +135,25 @@
     </div>
   </div>
 
+  <h2 class="overline">Tabs</h2>
+  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed WolfLite are offered on the start page the next time.</p>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Start with the tabs from last time</div>
+        <div class="list-row-meta">They open by themselves, and each one loads when you switch to it</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="tabs-restore"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Remember tabs after closing WolfLite</div>
+        <div class="list-row-meta" id="tabs-meta">Addresses and titles, kept only on this computer. Clearing your history clears them too</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="tabs-remember"><span class="slider"></span></label>
+    </div>
+  </div>
+
   <h2 class="overline">Search</h2>
   <p class="page-note">As you type in the address bar or on the start page, WolfLite suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
   <div class="list">
@@ -451,6 +470,22 @@ $('save').onclick = async () => {
   };
   show(await api('/api/suggest/setting'));
   on.onchange = async () => show(await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0)));
+})();
+
+// Tabs from last time
+(async () => {
+  const restore = $('tabs-restore'), remember = $('tabs-remember'), meta = $('tabs-meta'), base = meta.textContent;
+  const show = (d) => {
+    remember.checked = d.remember;
+    restore.checked = d.restore && d.remember;
+    restore.disabled = !d.remember;   // nothing to start with if nothing is kept
+    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
+    meta.style.color = d.error ? 'var(--danger)' : '';
+  };
+  show(await api('/api/tabs/setting'));
+  for (const [el, name] of [[restore, 'restore'], [remember, 'remember']]) {
+    el.onchange = async () => show(await api(`/api/tabs/setting/set?${name}=${el.checked ? 1 : 0}`));
+  }
 })();
 </script>
 </body>

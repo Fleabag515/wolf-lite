@@ -106,6 +106,15 @@
   .dash { width: min(1120px, calc(100vw - 48px)); margin: var(--space-10) auto var(--space-12); display: grid; gap: var(--space-8); }
   .dash section[hidden] { display: none; }
   h2 { margin: 0 0 var(--space-3); color: var(--sky-text); font: var(--fw-semibold) var(--fs-md)/var(--lh-md) var(--font-display); }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 30px; margin-bottom: var(--space-3); }
+  .head h2 { margin: 0; }
+  .head a {
+    padding: 5px var(--space-4); border-radius: var(--radius-full); background: rgba(147, 163, 255, .22); border: 1px solid rgba(176, 190, 255, .38);
+    color: var(--sky-text); font: var(--fw-medium) var(--fs-sm)/var(--lh-sm) var(--font-sans); transition: background-color var(--dur-fast) var(--ease);
+  }
+  .head a:hover { background: rgba(147, 163, 255, .34); }
+  .head a[hidden] { display: none; }
+  #last { order: -1; }   /* the tabs from last time come first */
 
   .videos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
   @media (max-width: 900px) { .videos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -144,6 +153,8 @@
     color: #fff; font: var(--fw-semibold) var(--fs-xs)/1 var(--font-sans); text-transform: uppercase;
   }
   .chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .chips.wide { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 900px) { .chips.wide { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .chip {
     display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3);
     background: var(--glass); border: 1px solid var(--glass-line); border-radius: var(--radius-md); backdrop-filter: blur(14px);
@@ -161,6 +172,7 @@
     <nav>
       <a href="/bookmarks">Bookmarks</a>
       <a href="/history">History</a>
+      <a href="/addons">Add-ons</a>
       <a href="/import">Import</a>
       <a href="/settings">Settings</a>
       <a href="/about">About</a>
@@ -183,6 +195,11 @@
 
     <div class="dash">
       <section id="watching" hidden><h2>Continue watching</h2><div class="videos" id="videos"></div></section>
+      <section id="last" hidden>
+        <div class="head"><h2>Tabs from last time</h2><a href="#" id="reopen-all" role="button" hidden></a></div>
+        <div class="chips wide" id="last-chips"></div>
+      </section>
+      <section id="closed" hidden><h2>Recently closed</h2><div class="chips wide" id="closed-chips"></div></section>
       <div class="cols">
         <section id="recent" hidden><h2>Recently visited</h2><div class="list" id="recents"></div></section>
         <section id="marks" hidden><h2>Bookmarks</h2><div class="chips" id="chips"></div></section>
@@ -285,10 +302,11 @@ $('links').innerHTML = LINKS.map(([t, u]) =>
   `<a href="${esc(u)}" title="${esc(t)}"><b>${esc(t.charAt(0))}</b>${esc(t)}</a>`).join('');
 
 async function fill() {
-  const [w, r, b] = await Promise.all([
+  const [w, r, b, c] = await Promise.all([
     api('/api/watching').catch(() => ({ videos: [] })),
     api('/api/recents?limit=5').catch(() => ({ recents: [] })),
     api('/api/bookmarks').catch(() => ({ bookmarks: [] })),
+    api('/api/tabs/closed').catch(() => ({})),
   ]);
 
   // Started but not finished: at least 10 seconds in, more than 20 seconds left.
@@ -318,8 +336,32 @@ async function fill() {
     `<a class="chip" href="${esc(m.url)}" title="${esc(m.url)}">${mono(m.url, m.title)}<span>${esc(m.title || host(m.url))}</span></a>`).join('');
   $('marks').hidden = !marks.length;
 
-  document.body.classList.toggle('quiet', !videos.length && !recents.length && !marks.length);
+  // The tabs from last time, until they are brought back, and tabs you closed: while the
+  // former are offered, only those closed since.
+  const last = c.last || [], closed = (c.closed || []).filter(t => !last.length || t.ts >= c.last_ts).slice(0, last.length ? 4 : 8);
+  const chip = (t) => `<a class="chip" href="${esc(safeUrl(t.url))}" data-closed="${Number(t.id)}" title="${esc(t.title + '\n' + t.url)}">${mono(t.url, t.title)}<span>${esc(t.title || host(t.url))}</span></a>`;
+  $('last-chips').innerHTML = last.slice(0, 8).map(chip).join('');
+  $('reopen-all').hidden = last.length < 2;
+  $('reopen-all').textContent = `Reopen all ${last.length}`;
+  $('last').hidden = !last.length;
+  $('closed-chips').innerHTML = closed.map(chip).join('');
+  $('closed').hidden = !closed.length;
+
+  document.body.classList.toggle('quiet', !videos.length && !recents.length && !marks.length && !last.length && !closed.length);
 }
+
+document.querySelector('.dash').addEventListener('click', async (e) => {
+  const a = e.target.closest('[data-closed]');
+  if (!a || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault();
+  const r = await api('/api/tabs/reopen?here=1&id=' + a.dataset.closed).catch(() => ({}));
+  navTo(r.url || a.href);
+});
+// All of them, in place of this start page.
+$('reopen-all').addEventListener('click', (e) => {
+  e.preventDefault();
+  api('/api/tabs/reopen?all=1&instead=' + window.WL_TAB_ID);
+});
 
 (async () => {
   const q = new URLSearchParams(location.search).get('q');

@@ -56,8 +56,9 @@
   // YouTube Music loses it as well.
   var WWW = host === "www.youtube.com";
   var AD_KEYS = ["adPlacements", "adSlots", "playerAds"].concat(WWW ? [] : ["adBreakHeartbeatParams"]);
-  // The "Ad blockers are not allowed" message can come with a video's data too.
-  var KEYS = AD_KEYS.concat("enforcementMessageViewModel");
+  // The "Ad blockers are not allowed" message can come with a video's data too, and so
+  // can an order to start without sound (see FLAGS).
+  var MUTE = "muteOnStart", KEYS = AD_KEYS.concat("enforcementMessageViewModel", MUTE);
   // Each key is renamed to random letters of the same length (new on every page), so
   // a reply keeps its size.
   var RENAMED = {}, KEY_RE = new RegExp('"(' + KEYS.join("|") + ')"', "g"), LONGEST = 0;
@@ -66,7 +67,11 @@
     RENAMED[k] = r;
     LONGEST = Math.max(LONGEST, k.length + 2);
   });
-  function rename(text) { return text.replace(KEY_RE, function (m, k) { return '"' + RENAMED[k] + '"'; }); }
+  // The order to start without sound is only taken out for the video you open (`opened`):
+  // hover previews and the ads among the videos start that way on purpose.
+  function rename(text, opened) {
+    return text.replace(KEY_RE, function (m, k) { return k === MUTE && !opened ? m : '"' + RENAMED[k] + '"'; });
+  }
   // Text arrives in pieces, and a key can be cut in two: how much of this piece is whole.
   function wholeUpTo(text) {
     var i = text.lastIndexOf('"');
@@ -80,6 +85,8 @@
     AD_KEYS.forEach(function (k) { if (k in t) delete t[k]; });
     var m = t.auxiliaryUi && t.auxiliaryUi.messageRenderers;
     if (m && m.enforcementMessageViewModel) delete m.enforcementMessageViewModel;
+    var sound = asked && t.videoDetails && t.videoDetails.videoId === asked && t.playerConfig && t.playerConfig.audioConfig;
+    if (sound) delete sound[MUTE];
   }
   function pruneAds(o) {
     if (!S.block_ads || !o || typeof o !== "object") return o;
@@ -96,13 +103,17 @@
   if (WWW) window.google_ad_status = 1;
 
   // The "no ads" flags, in the order they are tried: protobuf bytes (base64) added to
-  // the request's params. The first gives the same data as a normal request minus the
-  // ads; the second also books the view as one from a channel page. YouTube has
-  // closed such doors before (a refused request answers UNPLAYABLE, "This content
-  // isn't available"), so a refusal is checked: the same video is asked for again
-  // with the next flag, then with none. What works is kept for the rest of the page.
-  // With none left, ads are still removed (2. above), but videos start late.
-  var FLAGS = ["oAEBogYBLg", "eAFgAQ"];
+  // the request's params. YouTube closes such doors now and then. It refuses the request
+  // (it answers UNPLAYABLE, "This content isn't available"), or it ignores the flag and
+  // sends the ads anyway, and the video starts 10 to 20 seconds late. Both are noticed:
+  // the same video is asked for again with the next flag, and what works is kept for the
+  // rest of the page. With none left, ads are still removed (2. above), but videos start
+  // late.
+  // The first asks the way a channel's page does for the video it plays by itself. That
+  // one starts without sound, so the data says so too, and that is taken out (MUTE).
+  // The second gave the data of a normal request minus the ads, until YouTube began to
+  // ignore it for every video in December 2026.
+  var FLAGS = ["eAFgAQ", "oAEBogYBLg"];
   var at = 0;        // the flag in use; FLAGS.length = none
   var back = -1;     // while a refusal is being checked: the flag to return to if the video itself is the problem
   var asked = "";    // the video last asked for
@@ -124,7 +135,10 @@
     // The related list's request has a videoId too, and its params mean something else.
     var plays = req.playbackContext && req.playbackContext.contentPlaybackContext;
     if (!c || c.clientName !== "WEB" || !req.videoId || !plays) return o;
-    if (/^YAHIAQ/.test(req.params || "")) return o; // a hover preview: those have no ads
+    if (/^YAHIAQ/.test(req.params || "")) { // a hover preview: those have no ads
+      if (asked === req.videoId) asked = ""; // the next data for this video is the preview's
+      return o;
+    }
     asked = req.videoId;
     // copies: YouTube's own objects are left as they are
     var mine = Object.assign({}, req, { params: flagged(req.params) });
@@ -156,6 +170,12 @@
     at++;
     again(asked);
   }
+  // The video can be played, but its data came with ads all the same.
+  function adsCame(id) {
+    if (id !== asked || back >= 0 || at + 1 >= FLAGS.length) return;
+    at++;
+    again(id);
+  }
   // The first page's data comes inside the page, where no flag can be put. Its ads are
   // removed, and the player is told to load the video again, which asks with the flag.
   try {
@@ -183,7 +203,7 @@
   // The same reply with its ad keys renamed, still streaming. Only text is touched.
   // A video's own reply also says, near its start, whether the video can be played.
   var STATUS = /"playabilityStatus":\{"status":"(\w+)"/, VIDEO = /"videoDetails":\{"videoId":"([\w-]+)"/;
-  var MAIN = /^\/youtubei\/v1\/(?:player|get_watch)$/;
+  var MAIN = /^\/youtubei\/v1\/(?:player|get_watch)$/, ADS = new RegExp('"(?:' + AD_KEYS.join("|") + ')"');
   function cleaned(win, res, urlOf) {
     try {
       if (!S.block_ads || !res || !res.body || res.status < 200 || res.status > 599) return res;
@@ -191,24 +211,33 @@
       var from = urlOf.call(res);
       if (!from || !carriesAds(from)) return res;
       if (!/json|text\//i.test(res.headers.get("content-type") || "")) return res;
-      var hold = "", head = MAIN.test(new URL(from).pathname) ? "" : null, status = "";
+      var where = new URL(from).pathname, main = MAIN.test(where), hold = "", head = main ? "" : null, status = "", video = "", ads = false;
       var look = function (end) {
         if (head === null) return;
         var m = !status && STATUS.exec(head), id = null;
         if (m) status = m[1];
         if (status) id = VIDEO.exec(head);
         if (!id && !end && head.length < 300000) return; // the video's name comes a little later
-        if (status) replied(status, id ? id[1] : "");
+        video = id ? id[1] : "";
+        if (status) replied(status, video);
         head = null;
       };
       var body = res.body.pipeThrough(new win.TextDecoderStream()).pipeThrough(new win.TransformStream({
         transform: function (chunk, c) {
           if (head !== null) { head += chunk; look(false); }
-          var s = rename(hold + chunk), i = wholeUpTo(s);
+          // Is this the video you open? get_watch is only asked when you go to one. Its data can
+          // name another video than the one asked for: a paid one comes with its trailer.
+          var opened = main && (/get_watch$/.test(where) || (!!video && video === asked));
+          if (main && !ads) ads = ADS.test(hold + chunk);
+          var s = rename(hold + chunk, opened), i = wholeUpTo(s);
           hold = s.slice(i);
           if (i) c.enqueue(s.slice(0, i));
         },
-        flush: function (c) { look(true); if (hold) c.enqueue(hold); },
+        flush: function (c) {
+          look(true);
+          if (hold) c.enqueue(hold);
+          if (ads && status === "OK") adsCame(video);
+        },
       })).pipeThrough(new win.TextEncoderStream());
       var out = new win.Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
       ["url", "type", "redirected"].forEach(function (k) { Object.defineProperty(out, k, { value: k === "url" ? from : res[k] }); });
@@ -243,7 +272,10 @@
           if (!S.block_ads || !ours.has(self)) return v;
           if (typeof v !== "string") return pruneAds(v);
           var was = last.get(self);
-          if (!was || was[0] !== v) last.set(self, was = [v, rename(v)]);
+          if (!was || was[0] !== v) {
+            var its = VIDEO.exec(v);
+            last.set(self, was = [v, rename(v, !!its && its[1] === asked)]);
+          }
           // still loading: a key cut in two waits for its other half
           return self.readyState === 4 ? was[1] : was[1].slice(0, wholeUpTo(was[1]));
         } }) });

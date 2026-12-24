@@ -68,11 +68,31 @@ Use the arrow keys to move through the list. Everything except the search predic
 
 <img src="docs/media/dim-compare.jpg" width="900" alt="The same Wikipedia article, left half with dimming off and right half with dimming on">
 
-This is not a dark mode that repaints sites. WolfLite only lowers the brightness of light backgrounds, and the whiter the background, the more it dims. Text colors stay exactly as the site made them, and so do photos and video unless you choose otherwise. The whole page changes at once, with no flicker.
+This is not a dark mode that repaints sites. WolfLite only lowers the brightness of light backgrounds, and the whiter the background, the more it dims. Text colors stay exactly as the site made them, and so do photos and video unless you choose otherwise. The whole page changes at once, with no flicker. Light divider lines, the page's scrollbar and large drawings used as a background follow along.
 
 - The **dim button** in the toolbar turns it on and off.
 - The **arrow next to it** opens a panel with a **strength** slider, which changes open pages as you drag, and a switch to **dim images and videos too**.
 - The same settings are in Settings → Display.
+
+### Add-ons, the ones made for Firefox included
+
+On Windows, WolfLite runs browser add-ons. Press the **puzzle button** in the toolbar, then **Get add-ons**:
+
+- **Search Mozilla's add-on catalogue** and press **Add**. WolfLite shows what the add-on may do and asks first.
+- **Or browse the stores themselves.** On an add-on's page at [addons.mozilla.org](https://addons.mozilla.org/firefox/) or in the Chrome Web Store, press **Add to WolfLite**. You can also paste an add-on's link into the search box.
+- **Your add-ons sit behind the puzzle button.** A click opens an add-on's window, as in other browsers. Switch them off, open their settings or remove them on the Add-ons page.
+- **They stay up to date.** Newer versions are fetched once a day and used from the next start. A version that wants to do more than you agreed to is never used by itself.
+
+uBlock Origin, Dark Reader, Bitwarden, Violentmonkey, Stylus, Privacy Badger, ClearURLs, Return YouTube Dislike and others were tried and load. Add-ons that need something only Firefox has, such as containers or its sidebar, can't work here, and WolfLite tells you before you add them. A Firefox package must match the checksum in Mozilla's catalogue, and a Chrome one must be signed by its maker. Add-ons can't see or change WolfLite's own pages, so your history and settings stay out of their reach.
+
+### Tabs you can get back
+
+- **<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>** reopens the tab you closed last, in its old place.
+- **After a restart**, the start page offers the tabs you had open: all of them at once, or just the ones you want. Each one loads when you switch to it, so getting thirty tabs back takes no time.
+- **Settings → Tabs** makes WolfLite start with them right away, or turns remembering them off.
+- The **History page** lists recently closed tabs too.
+
+Only addresses and titles are kept, on your computer. Clearing your history clears them.
 
 ### Split view
 
@@ -119,10 +139,10 @@ History is stored on your computer only. Filter it, or clear all of it with one 
 ### And also
 
 - **Import** bookmarks and history from Chrome, Edge, Brave, Vivaldi, Opera, Firefox and LibreWolf. On Linux this includes their Flatpak and Snap versions.
-- **Signed updates.** WolfLite checks for a new version at most once a day. It installs one only if the update's signature matches a key built into the app, and you can install it with one click from the toolbar. You can turn the check off in Settings.
+- **One-click updates.** When there's a newer version, a small pop-up says what changed and an **Update** button stays in the toolbar. One click installs it whenever it suits you: WolfLite closes, opens again a few seconds later, and your tabs are back. WolfLite checks at most once a day and only installs an update whose signature matches a key built into the app. You can turn the check off in Settings.
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
 - **Bookmarks**: use the star in the address bar.
-- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. On Windows they work wherever you are. On Linux, the first three work while the toolbar has focus.
+- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. On Windows they work wherever you are. On Linux, all but reload work while the toolbar has focus.
 - **Links that open a new window open as tabs** on Windows, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups a site opens without you clicking are blocked.
 - **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. On Windows, the address bar follows you from video to video. On Linux, it still shows the first page you opened in that tab.
 
@@ -134,6 +154,8 @@ History is stored on your computer only. Filter it, or clear all of it with one 
 | One request for `latest.json` on GitHub, with no identifiers | About 20 seconds after start, then at most once a day | Settings → Updates |
 | The first 4 characters of a hash of the YouTube video ID, so the video itself stays private | When a YouTube video plays | Settings → SponsorBlock |
 | Requests for the thumbnails of videos you were watching, from YouTube's image server | When the start page shows Continue watching | Clear your history, or close WolfLite |
+| Requests to Mozilla's add-on catalogue, with no identifiers. For an add-on from the Chrome Web Store, to Google | When you open the Add-ons page, search there or add something. Once a day if you have add-ons, to look for newer versions: that one names the add-ons | Don't use add-ons; Settings → Updates turns off the daily check |
+| Whatever your add-ons send | Up to each add-on | Switch it off or remove it on the Add-ons page |
 | What you type in the address bar or the start page's search box, except web addresses, for search predictions from DuckDuckGo | As you type | Settings → Search |
 
 That's all. There's no telemetry, crash reporting or account. Websites can't read your history or bookmarks, and they can't change your settings: only the app itself can. The one exception is that YouTube's own pages can read the YouTube settings, which they need in order to apply them.
@@ -217,6 +239,8 @@ $env:WOLFLITE_DATA_DIR = "$env:TEMP\wolflite-test"; .\target\release\wolf-shell.
 WOLFLITE_DATA_DIR=/tmp/wolflite-test ./target/release/wolf-shell
 ```
 
+Set `WOLFLITE_PORT` as well (to 8190, say) to run it next to the WolfLite you use. Such a copy leaves your Start menu entry alone. `WOLFLITE_HIDDEN=1` keeps its window from showing and its sound off, and `WOLFLITE_DEVTOOLS_PORT` opens it to developer tools, for automatic tests.
+
 ## How it's built
 
 WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/tao) and [wry](https://github.com/tauri-apps/wry). Each tab is a system web view. The toolbar, start page, settings and history are small local pages served by the app itself on `127.0.0.1:8090`. Websites are refused when they try to use that server.
@@ -231,7 +255,8 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-session` | Compressed, crash-safe session storage, and import of Firefox sessions |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
 | `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |
-| `rust/wolf-shell/assets/*.js` | Scripts added to pages: blocking (`defense.js`), dimming (`dim.js`), YouTube ad removal and features (`youtube.js`) |
+| `rust/wl-demo/src/addons/` | Add-ons: Mozilla's catalogue and the Chrome Web Store, unpacking, and adapting Firefox add-ons to the engine (with `assets/addon-shim.js`) |
+| `rust/wolf-shell/assets/*.js` | Scripts added to pages: blocking (`defense.js`), dimming (`dim.js`), YouTube ad removal and features (`youtube.js`), "Add to WolfLite" on store pages (`stores.js`) |
 
 ## The Firefox-based edition
 
