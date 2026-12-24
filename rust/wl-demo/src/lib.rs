@@ -400,6 +400,8 @@ pub enum ShellCommand {
     AddonWindowSize { width: u32, height: u32 },
     /// Time to see whether the toolbar is still there. Sent by the shell itself.
     ToolbarCheck,
+    /// Its process has ended. Sent by the shell itself.
+    ToolbarGone,
 }
 
 /// The height of the window in logical px, kept up to date by the shell.

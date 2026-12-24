@@ -456,29 +456,7 @@ fn main() {
     let container = make_container(&window);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
-    let mut web_context = wry::WebContext::new(Some(engine_dir(private)));
-    let chrome = attach(
-        engine(WebViewBuilder::with_web_context(&mut web_context))
-            .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
-            .with_background_color(backdrop.toolbar())
-            .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={};", server.marks_bar(), wl_demo::tor::port().is_some())),
-        &window,
-        &container,
-    )
-    .expect("chrome webview");
-    set_theme(wl_demo::Settings::load().theme, &window, &chrome);
-    #[cfg(windows)]
-    if private {
-        addons::protect(&chrome);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(tor) = wl_demo::tor::port() {
-            blocking_linux::go_through(&chrome, tor);
-        }
-        use tao::platform::unix::WindowExtUnix;
-        shortcuts::install(window.gtk_window(), event_loop.create_proxy());
-    }
+    let web_context = wry::WebContext::new(Some(engine_dir(private)));
 
     // The first tab: the start page, or the tab that was in front last time.
     let (first, first_url, first_token) = server.first_tab();
@@ -508,6 +486,15 @@ fn main() {
         #[cfg(windows)]
         addon_closed: None,
     };
+    let mut chrome = make_toolbar(&window, &mut state).expect("chrome webview");
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        if let Some(tor) = wl_demo::tor::port() {
+            blocking_linux::go_through(&chrome, tor);
+        }
+        shortcuts::install(window.gtk_window(), event_loop.create_proxy());
+    }
     let webview = open_tab(first, &first_url, &first_token, true, &window, &mut state).expect("content webview");
     tabs.insert(first, TabEntry::new(first, webview));
 
@@ -528,8 +515,21 @@ fn main() {
         *control_flow = ControlFlow::Wait;
 
         match event {
-            Event::UserEvent(wl_demo::ShellCommand::ToolbarCheck) => {
-                let there = toolbar.check(&chrome);
+            Event::UserEvent(ev @ (wl_demo::ShellCommand::ToolbarCheck | wl_demo::ShellCommand::ToolbarGone)) => {
+                let crashed = matches!(ev, wl_demo::ShellCommand::ToolbarGone);
+                let there = !crashed && toolbar.check(&chrome);
+                if if crashed { toolbar.crashed() } else { toolbar.is_gone() } {
+                    // A new one. (To load the page again isn't enough: while its old process
+                    // is still on the way out, the engine takes no notice of that.)
+                    eprintln!("WolfLite: the toolbar was gone; making another one");
+                    (state.overlay, state.overlay_h) = (None, 0);
+                    match make_toolbar(&window, &mut state) {
+                        Ok(new) => chrome = new,
+                        Err(e) => eprintln!("WolfLite: no toolbar: {e}"),
+                    }
+                    let _ = chrome.set_visible(state.fullscreen.is_none());
+                    apply_layout(&chrome, &tabs, &state, layout_size(&window), window.scale_factor());
+                }
                 // Not before the toolbar is up: giving the engine an add-on while the first
                 // pages load is asking for trouble.
                 #[cfg(windows)]
@@ -569,6 +569,28 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// The toolbar: a page like any other, in a webview above the tabs.
+fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
+    let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port().is_some());
+    let chrome = attach(
+        engine(WebViewBuilder::with_web_context(&mut state.web_context))
+            .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
+            .with_background_color(state.backdrop.toolbar())
+            .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", state.server.marks_bar())),
+        window,
+        &state.container,
+    )?;
+    set_theme(wl_demo::Settings::load().theme, window, &chrome);
+    #[cfg(windows)]
+    {
+        toolbar::say_when_gone(&chrome, state.proxy.clone());
+        if private {
+            addons::protect(&chrome);
+        }
+    }
+    Ok(chrome)
 }
 
 /// The script for every page, knowing the sites on which nothing is blocked.
@@ -1121,7 +1143,7 @@ fn handle_command(
         C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
         #[cfg(not(windows))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
-        C::ToolbarCheck => {} // (the event loop's own)
+        C::ToolbarCheck | C::ToolbarGone => {} // (the event loop's own)
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {

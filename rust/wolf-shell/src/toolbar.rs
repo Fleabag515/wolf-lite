@@ -1,10 +1,10 @@
 //! Sees to it that the toolbar is there. Without it there are no tabs, no address bar and no
-//! button to close the window, so if its page didn't load, or its process is gone, it is
-//! loaded again. (That doesn't help a page caught in an endless loop.)
+//! button to close the window, so if its page didn't load, hangs or its process is gone, it
+//! is replaced by a new one.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use wl_demo::ShellCommand;
 
@@ -17,6 +17,7 @@ pub struct Watch {
     answered: Arc<AtomicBool>,
     misses: u32,
     allowed: u32,
+    crashed: Option<Instant>,
 }
 
 impl Watch {
@@ -27,20 +28,15 @@ impl Watch {
                 return;
             }
         });
-        Watch { answered: Arc::default(), misses: 0, allowed: MISSES }
+        Watch { answered: Arc::default(), misses: 0, allowed: MISSES, crashed: None }
     }
 
-    /// Did it answer since the last time? Asks again, and loads it anew after too many misses.
+    /// Did it answer since the last time? Asks again.
     pub fn check(&mut self, chrome: &wry::WebView) -> bool {
         let there = self.answered.swap(false, Relaxed);
         self.misses += 1;
         if there {
             (self.misses, self.allowed) = (0, MISSES);
-        }
-        if self.misses > self.allowed {
-            (self.misses, self.allowed) = (0, (self.allowed * 2).min(60));
-            eprintln!("WolfLite: the toolbar was gone; loading it again");
-            let _ = chrome.load_url(&format!("http://127.0.0.1:{}/chrome", crate::PORT));
         }
         let answered = self.answered.clone();
         // Its last element, so that half a page doesn't count.
@@ -50,5 +46,45 @@ impl Watch {
             }
         });
         there
+    }
+
+    /// After a check: did it miss too many?
+    pub fn is_gone(&mut self) -> bool {
+        let gone = self.misses > self.allowed;
+        if gone {
+            (self.misses, self.allowed) = (0, (self.allowed * 2).min(60));
+        }
+        gone
+    }
+
+    /// The engine says that its process has ended: is it to be replaced at once? If that
+    /// happens again and again, only at the pace of the checks.
+    pub fn crashed(&mut self) -> bool {
+        let first = self.crashed.replace(Instant::now()).is_none_or(|t| t.elapsed() > Duration::from_secs(30));
+        if first {
+            self.misses = 0;
+        }
+        first
+    }
+}
+
+/// Sends [`ShellCommand::ToolbarGone`] when the toolbar's process has ended.
+#[cfg(windows)]
+pub fn say_when_gone(chrome: &wry::WebView, proxy: EventLoopProxy<ShellCommand>) {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
+    use wry::WebViewExtWindows;
+    let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        if let Some(args) = args {
+            unsafe { args.ProcessFailedKind(&mut kind)? };
+        }
+        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+            let _ = proxy.send_event(ShellCommand::ToolbarGone);
+        }
+        Ok(())
+    }));
+    let mut token = Default::default();
+    if let Err(e) = unsafe { chrome.controller().CoreWebView2().and_then(|c| c.add_ProcessFailed(&failed, &mut token)) } {
+        eprintln!("WolfLite: a toolbar that crashes is noticed late: {e}");
     }
 }
