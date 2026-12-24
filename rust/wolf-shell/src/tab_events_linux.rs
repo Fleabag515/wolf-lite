@@ -41,8 +41,8 @@ fn script_window(from: &WebView, url: String, open_tab: impl Fn(String) + 'stati
     window.add(&page);
     let w = window.clone();
     page.connect_ready_to_show(move |page| {
-        let size = page.window_properties().map(|p| p.geometry()).filter(|g| g.width() > 0 && g.height() > 0);
-        match size {
+        // (WebKit always names a size, but leaves the toolbar away only if one was asked for)
+        match page.window_properties().filter(|p| !p.is_toolbar_visible()).map(|p| p.geometry()) {
             Some(g) => {
                 w.set_default_size(g.width().max(200), g.height().max(200));
                 w.show_all();

@@ -36,7 +36,7 @@
     <img src="/wolf-mark.svg" alt="WolfLite">
     <div>
       <h1 class="title">WolfLite</h1>
-      <div class="small faint version">Version 0.1.0</div>
+      <div class="small faint version" id="version">&nbsp;</div>
     </div>
   </header>
   <p class="lead tagline">A small, private web browser.</p>
@@ -93,6 +93,7 @@
 <script>
 (async () => {
   const s = await fetch('http://127.0.0.1:' + window.WL_PORT + '/api/stats').then(r => r.json());
+  document.getElementById('version').textContent = 'Version ' + s.version;
   document.getElementById('stats').innerHTML = [
     ['Ad and tracking networks blocked', s.networks],
     ['Videos with known sponsor segments', s.sb_cache_prefixes],

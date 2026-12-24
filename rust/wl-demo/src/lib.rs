@@ -667,7 +667,7 @@ impl Components {
             visits: Default::default(),
             visits_saved: Default::default(),
             sb,
-            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember) }),
+            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start")) }),
             watched: Mutex::new(watched),
             settings: Mutex::new(settings),
             next_tab_id: Mutex::new(open.len() as u64),
@@ -905,7 +905,8 @@ impl Components {
 
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
-        if is_private() {
+        // WolfLite's own pages are not something you visited.
+        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) {
             return;
         }
         let now = std::time::SystemTime::now()
@@ -1389,10 +1390,11 @@ impl HistoryFiles {
         data_dir().join("history.json")
     }
     /// Newest first. (A page can be in both.)
-    fn load(visits: bool) -> Vec<HistoryEntry> {
+    fn load(visits: bool, own: &str) -> Vec<HistoryEntry> {
         let mut all: Vec<HistoryEntry> = if visits { load_json(&Self::visits()) } else { Vec::new() };
         let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
         all.extend(load_json::<Vec<HistoryEntry>>(&Self::imported()).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
+        all.retain(|h| !h.url.starts_with(own)); // (they used to be in it)
         all.sort_by_key(|h| std::cmp::Reverse(h.ts));
         all
     }
@@ -2404,6 +2406,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 &mut stream,
                 serde_json::json!({
                     "networks": blocking::networks().count(),
+                    "version": APP_VERSION,
                     "sb_cache_prefixes": sb_cache,
                     "history_entries": history,
                     "exceptions": exceptions,
@@ -3111,12 +3114,13 @@ pub(crate) mod tests {
         let start = || spawn(free_port()).unwrap();
         let first = start();
         first.comps.record_visit("https://a.test/", "A");
+        first.comps.record_visit(&format!("http://127.0.0.1:{}/settings", first.port), "Settings");
         first.comps.record_visit("https://b.test/", "https://b.test/");
         assert_eq!(urls(first.port), ["https://b.test/", "A", "Imported"]);
         first.comps.save_visits(false);
         first.comps.record_visit("https://c.test/", "C");
         first.comps.save_visits(false);
-        assert_eq!(HistoryFiles::load(true).len(), 3, "not more than once a minute");
+        assert_eq!(HistoryFiles::load(true, "-").len(), 3, "not more than once a minute");
         first.closing();
         let second = start();
         assert_eq!(urls(second.port), ["C", "https://b.test/", "A", "Imported"], "each once");
@@ -3130,10 +3134,10 @@ pub(crate) mod tests {
         assert_eq!(urls(start().port), ["Imported"]);
         get(second.port, "/api/tabs/setting/set?remember=1");
         second.closing();
-        assert_eq!(HistoryFiles::load(true).len(), 5, "switched on again, it is all there");
+        assert_eq!(HistoryFiles::load(true, "-").len(), 5, "switched on again, it is all there");
         get(second.port, "/api/history/clear");
         second.closing();
-        assert!(HistoryFiles::load(true).is_empty(), "cleared is cleared");
+        assert!(HistoryFiles::load(true, "-").is_empty(), "cleared is cleared");
     }
 
     #[test]
