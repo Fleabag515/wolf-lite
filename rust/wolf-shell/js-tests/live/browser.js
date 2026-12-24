@@ -23,7 +23,9 @@ async function launch() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wolflite-live-"));
   // Without that switched off, Edge tells Windows about its tabs, and they stay in Alt+Tab and
   // the snap view as empty windows until Windows Explorer is restarted, even if it closes properly.
-  const child = spawn(exe, ["--headless=new", "--disable-features=msWindowTabManagerPublic", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
+  // (--do-not-de-elevate: started with administrator rights, Edge would start itself again without
+  // them, and `child` would be an empty shell that says nothing when it is ended.)
+  const child = spawn(exe, ["--headless=new", "--disable-features=msWindowTabManagerPublic", "--do-not-de-elevate", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
     "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--window-size=1440,900", "about:blank"], { stdio: "ignore" });
   let gone = false;
   child.once("exit", () => { gone = true; });
