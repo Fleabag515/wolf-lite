@@ -644,8 +644,8 @@ impl Components {
         }
         let bookmarks = BookmarksStore::load();
         let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
-        if !settings.remember_tabs {
-            memory.forget_file(); // an update leaves one either way
+        if after_update && !settings.remember_tabs {
+            memory.forget_file(); // it was only for the restart
         }
         // The tabs from last time, only the front one loaded; without them, or if one of
         // WolfLite's own pages was in front, the start page. After an update you go on where
@@ -699,7 +699,8 @@ impl Components {
             shell_tx,
         });
         comps.rebuild_index();
-        if comps.shell_tx.is_some() {
+        // (Not in tests, where these would save and fetch in the middle of another one.)
+        if comps.shell_tx.is_some() && !cfg!(test) {
             // What is open, written down shortly after it changes.
             let c = Arc::downgrade(&comps);
             std::thread::spawn(move || loop {
@@ -2615,15 +2616,17 @@ pub fn gen_session(n_tabs: usize) -> wl_session::Session {
 /// Server handle: the port everything is served on, and what the shell asks it directly.
 pub struct ServerHandle {
     pub port: u16,
+    /// Id and address of the tab in front at the start.
+    first: (u64, String),
     comps: Arc<Components>,
 }
 
 impl ServerHandle {
-    /// The tab to show first: its id, address and secret.
+    /// The tab to show first: its id, address and secret. A tab that was opened since the
+    /// server started (requests are answered before the window is there) is not it: the
+    /// window is told about that one separately, and would load it twice.
     pub fn first_tab(&self) -> (u64, String, String) {
-        let tabs = self.comps.tabs.lock().unwrap();
-        let t = tabs.iter().find(|t| t.active).unwrap_or(&tabs[0]);
-        (t.id, t.url.clone(), self.comps.token_for(t.id))
+        (self.first.0, self.first.1.clone(), self.comps.token_for(self.first.0))
     }
 
     /// The add-ons the engine should have: its id for each, its folder, and whether it is on.
@@ -2659,7 +2662,12 @@ pub fn spawn_with_commands(
 ) -> std::io::Result<ServerHandle> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"), after_update);
-    let handle = ServerHandle { port, comps: Arc::clone(&comps) };
+    let first = {
+        let tabs = comps.tabs.lock().unwrap();
+        let t = tabs.iter().find(|t| t.active).unwrap_or(&tabs[0]);
+        (t.id, t.url.clone())
+    };
+    let handle = ServerHandle { port, first, comps: Arc::clone(&comps) };
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
@@ -2696,6 +2704,7 @@ pub(crate) mod tests {
 
     #[test]
     fn data_dir_is_per_user_and_writes_are_atomic() {
+        let _turn = tabs::tests::turn();
         isolate();
         let d = data_dir();
         assert!(d.is_dir());
@@ -2749,6 +2758,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_blocks_cross_site_api_but_serves_pages_and_page_endpoints() {
+        let _turn = tabs::tests::turn();
         isolate();
         let port = {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2873,6 +2883,7 @@ pub(crate) mod tests {
 
     #[test]
     fn youtube_settings_readable_by_youtube_only_and_changed_by_the_app_only() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
         // YouTube's own pages (where youtube.js runs) can read them...
@@ -2912,6 +2923,7 @@ pub(crate) mod tests {
 
     #[test]
     fn new_tabs_only_open_web_addresses() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let get = |p: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
         for bad in ["", "https%20%2F%2Fexample.com", "https%3A%2F%2F", "javascript%3Aalert(1)", "file%3A%2F%2F%2FC%3A%2F"] {
@@ -2924,6 +2936,7 @@ pub(crate) mod tests {
 
     #[test]
     fn activating_an_unknown_tab_keeps_the_current_one() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let get = |p: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
         assert!(body_of(&get("/api/tabs/new?url=https%3A%2F%2Fexample.com%2F")).contains("\"ok\":true"));
@@ -2974,19 +2987,9 @@ pub(crate) mod tests {
                 .map(|t| format!("{}{}", t["url"].as_str().unwrap().rsplit("//").next().unwrap().split(':').next().unwrap(), if t["active"] == true { " (front)" } else { "" }))
                 .collect()
         };
-        // (Other tests save their own settings to the same file meanwhile: try until this one's held.)
-        let start = |after_update: bool| {
-            (0..50)
-                .find_map(|_| {
-                    Settings { remember_tabs: false, restore_tabs: false, ..Settings::load() }.save().unwrap();
-                    let s = start_window(after_update);
-                    let off = !s.2.comps.settings.lock().unwrap().remember_tabs;
-                    off.then_some(s)
-                })
-                .unwrap()
-        };
+        Settings { remember_tabs: false, restore_tabs: false, ..Settings::default() }.save().unwrap();
         let file = data_dir().join("tabs.json");
-        let (port, _sent, server) = start(false);
+        let (port, _sent, server) = start_window(false);
         for u in ["a", "b"] {
             get(port, &format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F"));
         }
@@ -3004,7 +3007,7 @@ pub(crate) mod tests {
         assert_eq!(open(port), ["a.test/ (front)", "b.test/"]);
         assert_eq!(server.first_tab().1, "https://a.test/", "the front one is loaded");
         assert_eq!(get(port, "/api/update")["updated"], true, "and the toolbar can say so");
-        assert!(!file.exists() || server.comps.settings.lock().unwrap().remember_tabs, "the file was only for the restart");
+        assert!(!file.exists(), "the file was only for the restart");
         let _ = std::fs::remove_file(data_dir().join("update-pending"));
 
         // Tabs from longer ago that were only being offered are not opened by an update.
@@ -3014,8 +3017,17 @@ pub(crate) mod tests {
         assert_eq!(open(port), ["127.0.0.1 (front)"], "just the start page");
         assert_eq!(server.comps.memory.lock().unwrap().last.len(), 1, "still offered");
         assert_eq!(get(port, "/api/update")["updated"], false, "started that way, but no new version came of it");
-        let _ = std::fs::remove_file(&file);
-        Settings::default().save().unwrap();
+    }
+
+    #[test]
+    fn a_tab_opened_while_wolflite_is_starting_is_loaded_once() {
+        let _turn = tabs::tests::turn();
+        // Requests are answered before the window is there and asks for its first tab.
+        let (port, sent, server) = start_with_window();
+        request(port, &format!("GET /api/tabs/new?url=https%3A%2F%2Fearly.test%2F HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        let (id, url, _) = server.first_tab();
+        assert_eq!((id, url), (1, format!("http://127.0.0.1:{port}/start")));
+        assert_eq!(sent(), ["load 2 https://early.test/"]);
     }
 
     #[test]
@@ -3073,15 +3085,7 @@ pub(crate) mod tests {
         // The setting: start with them right away.
         assert_eq!(get(port, "/api/tabs/setting/set?restore=1")["restore"], true);
         server.closing();
-        // (Other tests save their own settings to the same file meanwhile: try until this one's held.)
-        let (port, _sent, server) = (0..50)
-            .find_map(|_| {
-                Settings { restore_tabs: true, ..Settings::load() }.save().unwrap();
-                let s = start_with_window();
-                let on = s.2.comps.settings.lock().unwrap().restore_tabs;
-                on.then_some(s)
-            })
-            .unwrap();
+        let (port, _sent, server) = start_with_window();
         assert_eq!(server.first_tab().1, "https://b.test/");
         assert_eq!(strip(port), ["a.test/ (asleep)", "b.test/ (front)", "c.test/ (asleep)"]);
         // Saving the main settings form keeps it, and it can keep nothing at all.
@@ -3111,6 +3115,7 @@ pub(crate) mod tests {
 
     #[test]
     fn address_bar_suggestions_are_app_only_and_predictions_follow_the_setting() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1
 Host: 127.0.0.1:{port}
@@ -3138,6 +3143,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn start_menu_switch_is_app_only_and_saved() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
         let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
@@ -3154,6 +3160,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn dimming_options_are_app_only_and_saved() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
         let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
@@ -3172,6 +3179,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn every_response_forbids_framing_and_sniffing() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         for path in ["/settings", "/start", "/api/tabs", "/chrome"] {
             let r = request(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).to_lowercase();
@@ -3183,6 +3191,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn web_pages_cannot_use_the_old_navigation_queue_or_rename_tabs_without_the_secret() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
@@ -3218,6 +3227,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn sponsorblock_answers_only_a_youtube_page_with_its_own_secret() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let tok = {
             let r = request(port, &format!("GET /api/tab-token?id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
@@ -3245,6 +3255,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn sponsorblock_looks_up_a_new_video_once_instead_of_waiting_for_a_cache_nobody_fills() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let tok = tab1_token(port);
         let ask = |video: &str| {
@@ -3258,6 +3269,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn videos_you_play_are_remembered_for_the_start_page_and_only_it_can_read_them() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let tok = tab1_token(port);
         let play = |q: &str| {
@@ -3290,6 +3302,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn recent_pages_have_real_titles_appear_once_and_leave_out_wolflites_own_pages() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let tok = tab1_token(port);
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
@@ -3318,6 +3331,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn rejected_and_oversized_requests_never_have_their_body_read() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         // cross-site with a huge declared body: refused straight away (no waiting for 50 MB)
         let t = std::time::Instant::now();
@@ -3336,6 +3350,7 @@ Sec-Fetch-Site: cross-site
 
     #[test]
     fn tab_actions_accept_only_known_actions() {
+        let _turn = tabs::tests::turn();
         let port = start_server();
         let get = |p: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
         assert!(body_of(&get("/api/tabs/action?action=back")).contains("\"ok\":true"));

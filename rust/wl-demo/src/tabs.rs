@@ -208,12 +208,14 @@ pub(crate) mod tests {
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()
     }
-    /// The tests that use the file share it, so they take turns.
+    /// The tests that use this file or change the settings share a data folder, so they take
+    /// turns. Each starts with no tabs remembered and the settings as they come.
     pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
         static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
         crate::tests::isolate();
         let g = L.lock().unwrap_or_else(|e| e.into_inner());
         let _ = std::fs::remove_file(path());
+        let _ = std::fs::remove_file(data_dir().join("settings.json"));
         g
     }
 
