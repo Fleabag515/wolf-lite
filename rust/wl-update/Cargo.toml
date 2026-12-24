@@ -8,7 +8,11 @@ license.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = "2"
+wl-net = { path = "../wl-net" }
 sha2 = "0.10"
 getrandom = "0.2"
+ring = "0.17"
+
+# The tools that make a key and sign with it (examples/), and the tests.
+[dev-dependencies]
 ed25519-compact = { version = "2", default-features = false, features = ["random", "std"] }

@@ -98,14 +98,14 @@ pub fn parse_prefix_response(body: &str) -> Result<Vec<VideoSegments>, serde_jso
 /// Opaque client error — the browser layer decides retry/ UX policy.
 #[derive(Debug)]
 pub enum SbError {
-    /// Boxed: `ureq::Error` is large and the cold path.
-    Http(Box<ureq::Error>),
+    /// Boxed: `wl_net::ureq::Error` is large and the cold path.
+    Http(Box<wl_net::ureq::Error>),
     Read(std::io::Error),
     Parse(serde_json::Error),
 }
 
-impl From<ureq::Error> for SbError {
-    fn from(e: ureq::Error) -> Self {
+impl From<wl_net::ureq::Error> for SbError {
+    fn from(e: wl_net::ureq::Error) -> Self {
         SbError::Http(Box::new(e))
     }
 }
@@ -125,7 +125,6 @@ impl From<serde_json::Error> for SbError {
 /// Blocking HTTP fetch for a video's segments via hash prefix.
 pub struct SbClient {
     endpoint: String,
-    agent: ureq::Agent,
 }
 
 impl SbClient {
@@ -134,13 +133,8 @@ impl SbClient {
     }
 
     pub fn with_endpoint(endpoint: impl Into<String>) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(10))
-            .user_agent(CLIENT_UA)
-            .build();
         SbClient {
             endpoint: endpoint.into(),
-            agent,
         }
     }
 
@@ -149,7 +143,7 @@ impl SbClient {
     pub fn fetch_segments(&self, video_id: &str) -> Result<(String, Vec<VideoSegments>), SbError> {
         let prefix = hash_prefix(video_id, DEFAULT_PREFIX_CHARS);
         let url = segments_url(&self.endpoint, &prefix);
-        let body = self.agent.get(&url).call()?.into_string()?;
+        let body = wl_net::get(&url).timeout(std::time::Duration::from_secs(10)).set("User-Agent", CLIENT_UA).call()?.into_string()?;
         let videos = parse_prefix_response(&body)?;
         Ok((prefix, videos))
     }

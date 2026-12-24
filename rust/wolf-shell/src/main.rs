@@ -43,6 +43,7 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
+use wl_demo::packed;
 use wry::WebViewBuilder;
 
 /// WolfLite's own pages and settings are served on this port of this computer only.
@@ -131,7 +132,7 @@ fn with_bridge<'a>(
         std::thread::spawn(move || {
             let route = path.split('?').next().unwrap_or("");
             let body = if wl_demo::is_page_api(route) {
-                ureq::get(&format!("http://127.0.0.1:{PORT}{path}"))
+                wl_net::get(&format!("http://127.0.0.1:{PORT}{path}"))
                     .set("Origin", &origin)
                     .timeout(std::time::Duration::from_secs(5))
                     .call()
@@ -254,16 +255,6 @@ fn js_str(s: &str) -> String {
     json!(s).to_string()
 }
 
-/// Percent-encodes everything but unreserved characters, for one query value.
-fn encode_component(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
 /// The page-dim setting now: the level, plus 256 when images and videos dim too.
 static DIM_NOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn dim_key(level: u8, media: bool) -> u32 {
@@ -280,6 +271,7 @@ fn on_page_load(
     tab_id: u64,
     created_with: u32,
     proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+    server: wl_demo::ServerHandle,
 ) -> impl Fn(wry::PageLoadEvent, String) + 'static {
     move |ev: wry::PageLoadEvent, url: String| {
         let now = DIM_NOW.load(std::sync::atomic::Ordering::Relaxed);
@@ -290,63 +282,10 @@ fn on_page_load(
             let js = if finished { format!("if(window.WL_DIM!=={level}||window.WL_DIM_MEDIA!=={media}){{{set}}}") } else { set };
             let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
         }
-        report_load(tab_id, ev, &url);
+        // This runs before the title event for the new page is handled, so the server already
+        // knows the new address when that page's title arrives.
+        server.page_loads(tab_id, &url, !finished);
     }
-}
-
-/// Tells the server a tab started or finished loading `url`. This runs on the UI
-/// thread before the title event for the new page is handled, so the server
-/// already knows the new address when that page's title arrives.
-fn report_load(tab_id: u64, ev: wry::PageLoadEvent, url: &str) {
-    let path = report_load_path(tab_id, matches!(ev, wry::PageLoadEvent::Finished), url);
-    let _ = ureq::get(&format!("http://127.0.0.1:{PORT}{path}"))
-        .timeout(std::time::Duration::from_secs(3))
-        .call();
-}
-
-/// The whole address is encoded, so its own '&', '#' and '+' arrive as part of it.
-/// They used to be sent as they were, which cut addresses short at the first '&'
-/// (YouTube's &t= and &list=) and dropped any #section.
-fn report_load_path(tab_id: u64, finished: bool, url: &str) -> String {
-    let phase = if finished { "" } else { "&phase=start" };
-    format!("/api/report-load?tab_id={tab_id}&url={}{phase}", encode_component(url))
-}
-
-/// Reports a tab's new address when the page changed it itself (YouTube going to the
-/// next video): as a visit, or with `visit` false (a jump within the page) only as
-/// the tab's address.
-#[cfg(windows)]
-fn address_reporter(tab_id: u64) -> impl Fn(&str, bool) + 'static {
-    move |url: &str, visit: bool| {
-        let ev = if visit { wry::PageLoadEvent::Finished } else { wry::PageLoadEvent::Started };
-        report_load(tab_id, ev, url);
-    }
-}
-
-/// Reports a tab's page title to the server from the shell itself. The page script
-/// reports it too, but a site's own security policy (CSP connect-src, e.g. Wikipedia)
-/// can block that request, which left the tab showing the previous title.
-fn title_reporter(tab_id: u64, token: String) -> impl Fn(String) + 'static {
-    move |title: String| {
-        let url = format!(
-            "http://127.0.0.1:{PORT}/api/report-title?tab_id={tab_id}&tok={}&title={}",
-            encode_component(&token),
-            encode_component(&title)
-        );
-        std::thread::spawn(move || {
-            let _ = ureq::get(&url).timeout(std::time::Duration::from_secs(3)).call();
-        });
-    }
-}
-
-/// Opens `url` in a new tab, as the toolbar does (used for links that open a new window).
-#[cfg(windows)]
-fn open_in_new_tab(url: String) {
-    std::thread::spawn(move || {
-        let _ = ureq::get(&format!("http://127.0.0.1:{PORT}/api/tabs/new?url={}", encode_component(&url)))
-            .timeout(std::time::Duration::from_secs(3))
-            .call();
-    });
 }
 
 fn main() {
@@ -434,15 +373,7 @@ fn main() {
 
     // Page-dim level (0 = off) and media flag from saved settings, so new pages dim
     // from first paint.
-    let dim_state = ureq::get(&format!("http://127.0.0.1:{PORT}/api/dim"))
-        .timeout(std::time::Duration::from_secs(2))
-        .call()
-        .ok()
-        .and_then(|r| r.into_string().ok())
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .unwrap_or_default();
-    let dim0 = dim_state["level"].as_u64().unwrap_or(0) as u8;
-    let dim_media0 = dim_state["media"].as_bool().unwrap_or(false);
+    let (dim0, dim_media0) = server.dimming();
     DIM_NOW.store(dim_key(dim0, dim_media0), std::sync::atomic::Ordering::Relaxed);
 
     let container = make_container(&window);
@@ -547,11 +478,12 @@ fn main() {
 /// The script for every page, knowing the sites on which nothing is blocked.
 fn page_script(unblocked: &[String]) -> String {
     let sites: Vec<String> = unblocked.iter().map(|s| js_str(s.trim().trim_start_matches("www.")).replace("*/", "")).collect();
-    include_str!("../assets/defense.js").replace("/*OFF*/", &sites.join(","))
+    packed!("defense.js").text().replace("/*OFF*/", &sites.join(","))
 }
 
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
 fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
+    let server = state.server.clone();
     let init = format!(
         "window.WL_PORT={PORT};window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         js_str(token), state.dim, state.dim_media, ipc_flag()
@@ -561,17 +493,20 @@ fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state
             .with_url(url)
             .with_initialization_script(&init)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
-            .with_initialization_script(include_str!("../assets/dim.js"))
-            .with_initialization_script(include_str!("../assets/youtube.js"))
-            .with_initialization_script(if cfg!(windows) { include_str!("../assets/stores.js") } else { "" })
-            .with_document_title_changed_handler(title_reporter(id, token.to_string()))
-            .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone())),
+            .with_initialization_script(&packed!("dim.js").text())
+            .with_initialization_script(&packed!("youtube.js").text())
+            .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
+            .with_document_title_changed_handler(move |title| server.page_title(id, &title))
+            .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone())),
         window,
         &state.container,
     )?;
     #[cfg(windows)]
     {
-        tab_events::install(&webview, id, state.proxy.clone(), open_in_new_tab, address_reporter(id));
+        // A page that changed its own address (YouTube going to the next video) counts as a
+        // visit; a jump within the page only changes the tab's address.
+        let (opens, moves) = (state.server.clone(), state.server.clone());
+        tab_events::install(&webview, id, state.proxy.clone(), move |url| opens.open_in_new_tab(url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
@@ -745,11 +680,7 @@ fn handle_command(
                 Err(e) => {
                     // The engine refused this tab: drop it and keep the browser running.
                     eprintln!("WolfLite: could not open tab {tab_id}: {e}");
-                    std::thread::spawn(move || {
-                        let _ = ureq::get(&format!("http://127.0.0.1:{PORT}/api/tabs/close?id={tab_id}"))
-                            .timeout(std::time::Duration::from_secs(3))
-                            .call();
-                    });
+                    state.server.close_tab(tab_id);
                     return;
                 }
             };
@@ -917,7 +848,7 @@ fn handle_command(
             let proxy = state.proxy.clone();
             let builder = engine(WebViewBuilder::with_web_context(&mut state.web_context))
                 .with_url(&url)
-                .with_initialization_script(addons::WINDOW)
+                .with_initialization_script(&addons::window_script())
                 .with_focused(false) // not before it is shown
                 .with_ipc_handler(move |m: wry::http::Request<String>| {
                     if let Some((width, height)) = addons::size(m.body()) {
@@ -927,7 +858,8 @@ fn handle_command(
             match attach(builder, window, &state.container) {
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
-                    tab_events::install(&webview, 0, state.proxy.clone(), open_in_new_tab, |_, _| {});
+                    let server = state.server.clone();
+                    tab_events::install(&webview, 0, state.proxy.clone(), move |url| server.open_in_new_tab(url), |_, _| {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
                 }
@@ -1123,15 +1055,4 @@ fn leave_fullscreen(window: &tao::window::Window, chrome: &wry::WebView, tabs: &
         window.set_maximized(true);
     }
     let _ = chrome.set_visible(true);
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_reported_address_keeps_its_own_query_and_section() {
-        let path = super::report_load_path(1, true, "https://www.youtube.com/watch?v=a&list=WL&t=1+2#c");
-        let (_, url) = path.split_once("&url=").unwrap();
-        assert!(!url.contains(['&', '#', '+', '?', '=']), "{url}");
-        assert_eq!(super::report_load_path(1, false, "https://x.org/").rsplit('&').next(), Some("phase=start"));
-    }
 }

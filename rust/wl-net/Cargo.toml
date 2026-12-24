@@ -1,0 +1,14 @@
+[package]
+name = "wl-net"
+description = "One way out for WolfLite's own requests"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+# Windows brings its own encryption; elsewhere it is part of the program.
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "2", default-features = false, features = ["native-tls", "gzip"] }
+native-tls = "0.2"
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }

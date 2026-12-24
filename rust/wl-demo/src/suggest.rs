@@ -298,7 +298,7 @@ pub mod web {
             return hit.clone();
         }
         // No cookies or anything about you: one plain request with just the text.
-        let body = ureq::get("https://duckduckgo.com/ac/")
+        let body = wl_net::get("https://duckduckgo.com/ac/")
             .query("q", q)
             .query("type", "list")
             .set("User-Agent", "WolfLite")

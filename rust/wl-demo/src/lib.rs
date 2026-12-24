@@ -28,16 +28,45 @@ use wl_sponsorblock::{
     SegmentCache, SkipConfig, DEFAULT_PREFIX_CHARS,
 };
 
-pub mod pages {
-    pub const CHROME: &str = include_str!("../assets/chrome.html");
-    pub const START: &str = include_str!("../assets/start.html");
-    pub const HISTORY: &str = include_str!("../assets/history.html");
-    pub const SETTINGS: &str = include_str!("../assets/settings.html");
-    pub const ABOUT: &str = include_str!("../assets/about.html");
-    pub const PRIVATE: &str = include_str!("../assets/private.html");
-    pub const BOOKMARKS: &str = include_str!("../assets/bookmarks.html");
-    pub const IMPORT: &str = include_str!("../assets/import.html");
-    pub const ADDONS: &str = include_str!("../assets/addons.html");
+/// A page or script in the program, packed by build.rs.
+#[derive(Clone, Copy)]
+pub struct Packed(pub &'static [u8]);
+
+impl Packed {
+    pub fn text(self) -> String {
+        let mut out = String::new();
+        let _ = flate2::read::GzDecoder::new(self.0).read_to_string(&mut out);
+        out
+    }
+}
+
+/// `packed!("name.js")`: a file that the build script of this crate packs.
+#[macro_export]
+macro_rules! packed {
+    ($name:literal) => {
+        $crate::Packed(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".gz")))
+    };
+}
+
+/// WolfLite's own pages, and what they are made with.
+fn page(route: &str) -> Option<(&'static str, Packed)> {
+    const HTML: &str = "text/html; charset=utf-8";
+    Some(match route {
+        "/chrome" => (HTML, packed!("chrome.html")),
+        "/" | "/start" if is_private() => (HTML, packed!("private.html")),
+        "/" | "/start" => (HTML, packed!("start.html")),
+        "/history" => (HTML, packed!("history.html")),
+        "/settings" => (HTML, packed!("settings.html")),
+        "/about" => (HTML, packed!("about.html")),
+        "/import" => (HTML, packed!("import.html")),
+        "/bookmarks" => (HTML, packed!("bookmarks.html")),
+        "/addons" => (HTML, packed!("addons.html")),
+        "/ui.css" => ("text/css; charset=utf-8", packed!("ui.css")),
+        "/suggest.js" => ("text/javascript; charset=utf-8", packed!("suggest.js")),
+        "/icons.svg" => ("image/svg+xml", packed!("icons.svg")),
+        "/wolf-mark.svg" | "/favicon.ico" => ("image/svg+xml", packed!("wolf-mark.svg")),
+        _ => return None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -790,6 +819,51 @@ impl Components {
         }
     }
 
+    /// A tab began loading `url` (`started`), or has loaded it.
+    fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
+        // Noting the address at the start lets the page's title, which often arrives before
+        // loading finishes, be matched to it.
+        let mut title = None;
+        if let Some(tab) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            if tab.title_url == url && !tab.title.is_empty() {
+                title = Some(tab.title.clone());
+            }
+            tab.url = url.to_string();
+        }
+        if !url.is_empty() && !started && !url.starts_with("chrome-extension:") {
+            self.record_visit(url, title.as_deref().unwrap_or(url));
+        }
+    }
+
+    /// The title of the page in a tab and, on YouTube, which video is in its small player
+    /// (none: empty). Only the video's id is taken from the page, never an address.
+    fn page_says(&self, tab_id: u64, title: &str, playing: Option<&str>) {
+        let title: String = title.chars().filter(|c| !c.is_control()).take(200).collect();
+        let (mut started, mut address) = (None, None);
+        if let Some(tab) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            if let Some(playing) = playing.map(|v| is_video_id(v).then(|| v.to_string())) {
+                if tab.playing != playing {
+                    tab.playing = playing;
+                    started = Some(tab.address()).filter(|a| *a != tab.url);
+                }
+            }
+            if !title.is_empty() {
+                tab.title = title.clone();
+                tab.title_url = tab.address();
+                address = Some(tab.address()).filter(|a| !a.is_empty());
+            }
+        }
+        if let Some(video) = started {
+            self.record_visit(&video, if title.is_empty() { &video } else { &title });
+        }
+        // History records a visit by its address; give its latest entry the page's title.
+        if let Some(address) = address {
+            if let Some(h) = self.history.lock().unwrap().iter_mut().take(50).find(|h| h.url == address) {
+                h.title = title;
+            }
+        }
+    }
+
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
         if is_private() {
@@ -955,11 +1029,19 @@ fn send(stream: &mut TcpStream, head: String, body: &[u8]) {
     }
 }
 
+/// No framing (clickjacking), no MIME sniffing, no referrer leakage.
+const HARDENING: &str = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
+
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
     let cors = if CORS.with(|c| c.get()) { "Access-Control-Allow-Origin: *\r\n" } else { "" };
-    // No framing (clickjacking), no MIME sniffing, no referrer leakage.
-    let hardening = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
-    send(stream, format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{hardening}{cors}"), body.as_bytes());
+    send(stream, format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{HARDENING}{cors}"), body.as_bytes());
+}
+
+fn respond_packed(stream: &mut TcpStream, content_type: &str, page: Packed, as_it_is: bool) {
+    if !as_it_is {
+        return respond(stream, "200 OK", content_type, &page.text());
+    }
+    send(stream, format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Encoding: gzip\r\n{HARDENING}"), page.0);
 }
 
 /// A picture that came with an add-on. An .svg can hold scripts: they never run, not even
@@ -1173,7 +1255,7 @@ pub fn is_private() -> bool {
 /// Asks the window it was opened from, if that is still open.
 fn ask_opener(path: &str) -> Option<serde_json::Value> {
     let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
-    let answer = ureq::get(&format!("http://127.0.0.1:{port}{path}")).timeout(Duration::from_secs(3)).call().ok()?;
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(Duration::from_secs(3)).call().ok()?;
     serde_json::from_str(&answer.into_string().ok()?).ok()
 }
 
@@ -1319,6 +1401,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
     // Capture Content-Length (POST bodies) and the headers the gate needs.
     let mut content_length = 0usize;
     let (mut host, mut origin, mut site) = (None::<String>, None::<String>, None::<String>);
+    let mut packed = false; // may the answer be?
     let mut keep = request_line.trim_end().ends_with("HTTP/1.1") && !request_line.starts_with("HEAD ");
     let mut line = String::new();
     let mut header_bytes = 0usize;
@@ -1341,6 +1424,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             match k.trim().to_ascii_lowercase().as_str() {
                 "content-length" => content_length = v.parse().unwrap_or(0),
                 "connection" => keep &= !v.eq_ignore_ascii_case("close"),
+                "accept-encoding" => packed = v.contains("gzip"),
                 "host" => host = Some(v),
                 "origin" => origin = Some(v),
                 "sec-fetch-site" => site = Some(v),
@@ -1378,90 +1462,14 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
     KEEP.with(|k| k.set(keep && body.len() == content_length));
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
+    if let Some((kind, page)) = page(route) {
+        return respond_packed(&mut stream, kind, page, packed);
+    }
     if is_private() && route.starts_with("/api/addons/") {
         return json_err(&mut stream, "add-ons don't run in a private window");
     }
 
     match route {
-        "/" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            if is_private() { pages::PRIVATE } else { pages::START },
-        ),
-        "/chrome" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::CHROME,
-        ),
-        "/start" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            if is_private() { pages::PRIVATE } else { pages::START },
-        ),
-        "/history" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::HISTORY,
-        ),
-        "/settings" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::SETTINGS,
-        ),
-        "/about" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::ABOUT,
-        ),
-        "/import" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::IMPORT,
-        ),
-        "/bookmarks" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::BOOKMARKS,
-        ),
-        "/addons" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            pages::ADDONS,
-        ),
-        "/wolf-mark.svg" => respond(
-            &mut stream,
-            "200 OK",
-            "image/svg+xml",
-            include_str!("../../../docs/brand/wolf-mark.svg"),
-        ),
-        "/icons.svg" => respond(
-            &mut stream,
-            "200 OK",
-            "image/svg+xml",
-            include_str!("../assets/icons.svg"),
-        ),
-        "/ui.css" => respond(
-            &mut stream,
-            "200 OK",
-            "text/css; charset=utf-8",
-            include_str!("../assets/ui.css"),
-        ),
-        "/suggest.js" => respond(
-            &mut stream,
-            "200 OK",
-            "text/javascript; charset=utf-8",
-            include_str!("../assets/suggest.js"),
-        ),
-
         // Back / forward / reload for the ACTIVE tab, sent natively by the shell.
         "/api/tabs/action" => {
             let action = query_get(&params, "action").unwrap_or("");
@@ -1486,23 +1494,8 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         }
 
         "/api/report-load" => {
-            let url = query_get(&params, "url").unwrap_or("").to_string();
-            let tab_id: Option<u64> = query_get(&params, "tab_id").and_then(|v| v.parse().ok());
-            // phase=start: the tab began loading `url`. Noting the address now lets the
-            // page's title, which often arrives before loading finishes, be matched to it.
-            let started = query_get(&params, "phase") == Some("start");
-            let mut title = None;
-            if let Some(id) = tab_id {
-                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id) {
-                    if tab.title_url == url && !tab.title.is_empty() {
-                        title = Some(tab.title.clone());
-                    }
-                    tab.url = url.clone();
-                }
-            }
-            if !url.is_empty() && !started && !url.starts_with("chrome-extension:") {
-                comps.record_visit(&url, title.as_deref().unwrap_or(&url));
-            }
+            let tab_id = query_get(&params, "tab_id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            comps.page_loads(tab_id, query_get(&params, "url").unwrap_or(""), query_get(&params, "phase") == Some("start"));
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
@@ -1511,34 +1504,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             if !comps.token_ok(tab_id, query_get(&params, "tok").unwrap_or("")) {
                 return respond(&mut stream, "403 Forbidden", "application/json", r#"{"error":"bad tab token"}"#);
             }
-            let title: String = query_get(&params, "title").unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect();
-            // A YouTube page also says which video is in its small player (none: empty). Only
-            // the video's id is taken from the page, never an address.
-            let playing = query_get(&params, "playing").map(|v| is_video_id(v).then(|| v.to_string()));
-            let mut started = None;
-            if let (Some(playing), Some(tab)) = (playing, comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id)) {
-                if tab.playing != playing {
-                    tab.playing = playing;
-                    started = Some(tab.address()).filter(|a| *a != tab.url);
-                }
-            }
-            if let Some(video) = started {
-                comps.record_visit(&video, if title.is_empty() { &video } else { &title });
-            }
-            if !title.is_empty() {
-                let mut url = None;
-                if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
-                    tab.title = title.clone();
-                    tab.title_url = tab.address();
-                    url = Some(tab.address());
-                }
-                // History records a visit by its address; give its latest entry the page's title.
-                if let Some(url) = url.filter(|u| !u.is_empty()) {
-                    if let Some(h) = comps.history.lock().unwrap().iter_mut().take(50).find(|h| h.url == url) {
-                        h.title = title;
-                    }
-                }
-            }
+            comps.page_says(tab_id, query_get(&params, "title").unwrap_or(""), query_get(&params, "playing"));
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
@@ -2437,6 +2403,32 @@ impl ServerHandle {
         }
     }
 
+    /// What the shell sees happen in a tab, told directly rather than by a request.
+    pub fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
+        self.comps.page_loads(tab_id, url, started);
+        self.comps.touch();
+    }
+    pub fn page_title(&self, tab_id: u64, title: &str) {
+        self.comps.page_says(tab_id, title, None);
+        self.comps.touch();
+    }
+    /// A link that opens a new window.
+    pub fn open_in_new_tab(&self, url: String) {
+        if is_openable_url(&url) || self.comps.is_addon_page(&url) {
+            self.comps.open_tab(url);
+            self.comps.touch();
+        }
+    }
+    pub fn close_tab(&self, tab_id: u64) {
+        let port = self.port;
+        std::thread::spawn(move || wl_net::get(&format!("http://127.0.0.1:{port}/api/tabs/close?id={tab_id}")).call().map(drop));
+    }
+    /// How much pages are dimmed, in percent, and whether pictures are too.
+    pub fn dimming(&self) -> (u8, bool) {
+        let st = self.comps.settings.lock().unwrap();
+        (if st.dim_on { st.dim_strength } else { 0 }, st.dim_media)
+    }
+
     /// Should this request be stopped? `page` is the one in the tab that makes it;
     /// `behind_the_scenes`: a script of the page makes it (see blocking.rs).
     pub fn blocker(&self) -> impl Fn(&str, &str, bool) -> bool + Clone + 'static {
@@ -2578,7 +2570,7 @@ pub(crate) mod tests {
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(!r.to_lowercase().contains("access-control-allow-origin"), "{r}");
         // injected page scripts still work cross-origin on the page-facing endpoint
-        let r = get(port, "/api/youtube", "Origin: https://example.com\r\nSec-Fetch-Site: cross-site\r\n");
+        let r = get(port, "/api/youtube", "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n");
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(r.to_lowercase().contains("access-control-allow-origin: *"), "{r}");
         // DNS rebinding

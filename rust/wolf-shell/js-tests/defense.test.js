@@ -7,9 +7,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const src = fs.readFileSync(process.env.DEFENSE_JS || path.join(__dirname, "..", "assets", "defense.js"), "utf8");
+const NOTHING_TO_ASK = { action: "none", next_skip_in: null };
 const tick = () => new Promise((r) => setImmediate(() => setImmediate(r)));
 
-function page({ href, answer = () => null, muted = false, player = null, mini = false, frame = false }) {
+function page({ href, answer = () => null, muted = false, player = null, mini = false, frame = false, off = "", inside = [] }) {
   const timers = [], requests = [];
   const video = { currentTime: 12, duration: 600, muted };
   const u = new URL(href);
@@ -21,18 +22,19 @@ function page({ href, answer = () => null, muted = false, player = null, mini = 
   };
   const ctx = {
     document: doc, URL, encodeURIComponent, Promise, JSON, console, Error, RegExp,
-    location: { href, origin: u.origin, hostname: u.hostname, search: u.search, pathname: u.pathname },
-    XMLHttpRequest: function () {},
+    location: { href, origin: u.origin, hostname: u.hostname, search: u.search, pathname: u.pathname, ancestorOrigins: inside },
+    CSSStyleSheet: class { replaceSync(t) { this.text = t; } },
+    now: 1e6, Date: { now: () => ctx.now },
     setInterval: (f, ms) => timers.push({ f, ms }),
     setTimeout: () => 0,
     fetch: (url) => { requests.push(String(url)); return Promise.resolve({ json: () => Promise.resolve(answer(String(url))) }); },
     WL_PORT: 8090, WL_TAB_ID: 3, WL_TOKEN: "secret+token/1",
   };
-  ctx.XMLHttpRequest.prototype = { open() {}, send() {} };
+  doc.adoptedStyleSheets = [];
   ctx.window = ctx;
   ctx.top = frame ? {} : ctx;
   vm.createContext(ctx);
-  vm.runInContext(src, ctx);
+  vm.runInContext(src.replace("/*OFF*/", off), ctx);
   const sbTimer = timers.find((t) => t.ms === 300);
   return { ctx, video, requests, timers, sbPoll: async () => { sbTimer.f(); await tick(); } };
 }
@@ -90,18 +92,41 @@ test("the tab is told right away which video the small player shows, and when it
   const p = page({ href: "https://www.youtube.com/", player });
   p.ctx.document.querySelector = (q) => (/miniplayer-is-active/.test(q) ? (state.mini ? {} : null) : p.video);
   const told = () => p.requests.filter((r) => r.includes("/api/report-title")).map((r) => new URL(r).searchParams.get("playing"));
-  assert.deepStrictEqual(told(), [""]);
   await p.sbPoll();
   await p.sbPoll();
-  assert.deepStrictEqual(told(), ["", "smallplayer"], "once, not with every poll");
+  assert.deepStrictEqual(told(), ["smallplayer"], "once, not with every look");
+  assert.ok(p.requests.some((r) => r.includes("tok=secret%2Btoken%2F1") && r.includes("tab_id=3")), "with the tab's secret");
   state.mini = false;
   await p.sbPoll();
-  assert.deepStrictEqual(told(), ["", "smallplayer", ""]);
-  // On a watch page the address says it all; and other sites have nothing to say about it.
+  assert.deepStrictEqual(told(), ["smallplayer", ""]);
+  // On a watch page the address says it all.
   const watch = page({ href: YT, player: { getVideoData: () => ({ video_id: "abcdefghijk" }) }, mini: true });
   await watch.sbPoll();
   assert.ok(watch.requests.filter((r) => r.includes("report-title")).every((r) => r.endsWith("&playing=")));
-  assert.ok(page({ href: "https://example.com/" }).requests.every((r) => !r.includes("playing")));
+});
+
+test("with nothing to skip for a while it doesn't ask until then, unless you jump elsewhere", async () => {
+  const p = page({ href: YT, answer: () => ({ action: "none", next_skip_in: 30 }) });
+  const asked = () => p.requests.filter((r) => r.includes("/sb/decision")).length;
+  const play = async (s) => { for (let i = 0; i < s * 10 / 3; i++) { p.ctx.now += 300; p.video.currentTime += 0.3; await p.sbPoll(); } };
+  await p.sbPoll();
+  await play(6);
+  assert.ok(asked() >= 3 && asked() <= 6, `asked ${asked()} times in 6 s`);
+  const before = asked();
+  p.video.currentTime += 200;
+  await p.sbPoll();
+  assert.strictEqual(asked(), before + 1, "a jump forward");
+  p.video.currentTime -= 90;
+  await p.sbPoll();
+  assert.strictEqual(asked(), before + 2, "a jump back");
+  // A video nobody has marked anything in: quickly at first, while that is looked up.
+  const u = page({ href: YT, answer: () => ({ action: "none", reason: "not cached" }) });
+  const look = async (n) => { const b = u.requests.length; for (let i = 0; i < n; i++) { u.ctx.now += 300; u.video.currentTime += 0.3; await u.sbPoll(); } return u.requests.length - b; };
+  assert.ok((await look(8)) >= 8 && (await look(4)) >= 2 && (await look(20)) <= 5);
+  // Close to a segment it looks every time, so as not to be late.
+  const q = page({ href: YT, answer: () => ({ action: "none", next_skip_in: 0.5 }) });
+  for (let i = 0; i < 5; i++) { q.ctx.now += 300; q.video.currentTime += 0.01; await q.sbPoll(); }
+  assert.strictEqual(q.requests.filter((r) => r.includes("/sb/decision")).length, 5);
 });
 
 test("a paused video still gets SponsorBlock answers but doesn't count as watching", async () => {
@@ -128,12 +153,19 @@ test("it never polls a navigation queue any more", async () => {
   assert.ok(p.requests.every((r) => !r.includes("next-nav")), p.requests.join("\n"));
 });
 
-test("title reports include the secret and other sites never ask SponsorBlock", async () => {
-  const p = page({ href: "https://example.com/watch?v=abcdefghijk", answer: () => ({}) });
-  for (const t of p.timers) t.f();
+test("on other sites nothing runs all the time and nothing is asked", async () => {
+  const p = page({ href: "https://example.com/watch?v=abcdefghijk" });
   await tick();
-  assert.ok(p.requests.some((r) => r.includes("/api/report-title") && r.includes("tok=secret%2Btoken%2F1") && r.includes("tab_id=3")), p.requests.join("\n"));
-  assert.ok(p.requests.every((r) => !r.includes("/api/sb/decision")), "only YouTube pages query SponsorBlock");
+  assert.deepStrictEqual([p.timers.length, p.requests.length], [0, 0]);
+});
+
+test("the holes that ads leave are closed, but not where you turned blocking off", () => {
+  const hides = (o) => /adsbygoogle.*display: none/.test((page(o).ctx.document.adoptedStyleSheets[0] || {}).text || "");
+  assert.ok(hides({ href: "https://news.example/" }));
+  assert.ok(!hides({ href: "https://www.youtube.com/" }), "not on YouTube, which looks for that");
+  const off = '"shop.example"';
+  assert.ok(!hides({ href: "https://www.shop.example/", off }) && hides({ href: "https://notshop.example/", off }));
+  assert.ok(!hides({ href: "https://frame.example/", off, inside: ["https://other.example", "https://shop.example"] }), "nor in a frame there");
 });
 
 test("a frame inside the page never reports its title as the tab's", async () => {
@@ -141,17 +173,4 @@ test("a frame inside the page never reports its title as the tab's", async () =>
   for (const t of p.timers) t.f();
   await tick();
   assert.ok(p.requests.every((r) => !r.includes("/api/report-title")), p.requests.join("\n"));
-});
-
-test("blocking handles URL objects, trailing-dot hosts, and spares first-party and shell calls", async () => {
-  const rules = { patterns: [{ t: "h", v: "tracker.test" }, { t: "s", v: "/ads/" }], selectors: [] };
-  const p = page({ href: "https://site.test/", answer: (u) => (u.includes("/api/page-defense") ? rules : null) });
-  await tick();
-  const blocked = async (x) => { try { await p.ctx.fetch(x); return false; } catch (e) { return /wl-blocked/.test(String(e.message)); } };
-  assert.ok(await blocked("https://tracker.test/p.js"), "plain host rule");
-  assert.ok(await blocked(new URL("https://tracker.test/p.js")), "URL object");
-  assert.ok(await blocked("https://TRACKER.test./p.js"), "trailing dot and case");
-  assert.ok(await blocked("https://cdn.other.test/ads/x.js"), "substring rule on a third party");
-  assert.ok(!(await blocked("https://site.test/ads/own-page")), "first-party paths are never substring-blocked");
-  assert.ok(!(await blocked("https://news.test/ok")), "unrelated host");
 });

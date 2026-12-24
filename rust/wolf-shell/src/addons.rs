@@ -147,9 +147,11 @@ pub fn sync(webview: &wry::WebView, want: Vec<(String, PathBuf, bool, bool)>, re
 
 /// For the pages in an add-on's window: they learn that it isn't a tab, and report how big
 /// their content is, when it changes.
-pub const WINDOW: &str = include_str!("../assets/addon-window.js");
+pub fn window_script() -> String {
+    wl_demo::packed!("addon-window.js").text()
+}
 
-/// "size 320x410" from [`WINDOW`], within what other browsers allow a window like this.
+/// "size 320x410" from [`window_script`], within what other browsers allow a window like this.
 pub fn size(message: &str) -> Option<(u32, u32)> {
     let (w, h) = message.strip_prefix("size ")?.split_once('x')?;
     Some((w.parse::<u32>().ok()?.clamp(120, 800), h.parse::<u32>().ok()?.clamp(40, 600)))

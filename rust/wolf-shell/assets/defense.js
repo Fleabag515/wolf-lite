@@ -46,7 +46,7 @@
   // The same report tells the start page what you watched and how far you got.
   var top = false;
   try { top = window.top === window; } catch (e) {}
-  var last = null, muted = false, at = 0, asked = 0, quiet = 0;
+  var last = null, muted = false, at = 0, asked = 0, quiet = 0, unknown = 0;
   // The video in YouTube's small player. The page's address says nothing about it, so the
   // tab is told, for the address bar and to come back to it.
   var small = null;
@@ -77,6 +77,7 @@
     // Nothing to skip for a while: no need to ask before that, unless you jump elsewhere.
     var now = Date.now(), moved = v.currentTime - at;
     if (vid === last && now < quiet && moved > -0.5 && moved < (now - asked) / 1000 * (v.playbackRate || 1) + 1) return;
+    if (vid !== last) unknown = 0;
     last = vid;
     at = v.currentTime;
     asked = now;
@@ -90,7 +91,8 @@
       else if (d.action === "none") {
         // only undo a mute WE applied: never override the viewer's own mute
         if (muted) { v.muted = false; muted = false; }
-        if (!d.reason) quiet = asked + Math.min(2000, (d.next_skip_in == null ? 60 : d.next_skip_in) * 1000 / (v.playbackRate || 1) - 600);
+        // (A reason: it isn't known yet. If that stays so for 3 s, nobody has marked anything.)
+        if (!d.reason || ++unknown > 10) quiet = asked + Math.min(2000, (d.next_skip_in == null ? 60 : d.next_skip_in) * 1000 / (v.playbackRate || 1) - 600);
       }
     });
   }, 300);
