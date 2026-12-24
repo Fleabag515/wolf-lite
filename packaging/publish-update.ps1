@@ -84,7 +84,7 @@ $question = if ($release.draft) { "Make WolfLite $Version public and offer it to
 if ((Read-Host "$question Type yes") -ne "yes") { Write-Host "Nothing was published."; exit 1 }
 $release.assets | Where-Object { $_.name -eq "latest.json" } | ForEach-Object { Invoke-RestMethod $_.url -Method Delete -Headers $asJson | Out-Null }
 Invoke-RestMethod "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=latest.json" -Method Post -Headers $asJson -ContentType "application/json" -InFile $manifest | Out-Null
-Invoke-RestMethod "$api/releases/$($release.id)" -Method Patch -Headers $asJson -ContentType "application/json" -Body '{"draft":false,"prerelease":false,"make_latest":"true"}' | Out-Null
+Invoke-RestMethod "$api/releases/$($release.id)" -Method Patch -Headers $asJson -ContentType "application/json" -Body "{`"tag_name`":`"$tag`",`"draft`":false,`"prerelease`":false,`"make_latest`":`"true`"}" | Out-Null
 
 # Look at it the way WolfLite does.
 $seen = (Invoke-WebRequest "https://github.com/$repo/releases/latest/download/latest.json" -UseBasicParsing).Content
