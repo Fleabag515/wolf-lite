@@ -113,15 +113,16 @@ pub fn run(webview: &wry::WebView, op: EngineOp, reply: Sender<Result<String, St
     });
 }
 
-/// At start: the engine remembers what it had. Load what is missing (`want`: its id, its
-/// folder and whether it is on), which happens when the data folder was moved. It gets a
-/// new id then, which `renamed(old, new)` is told.
-pub fn sync(webview: &wry::WebView, want: Vec<(String, PathBuf, bool)>, renamed: impl Fn(&str, &str) + Clone + 'static) {
+/// At start: the engine remembers what it had. Load what is missing, which happens when the
+/// data folder was moved, and what has other files than it had. `want`: its id, its folder,
+/// whether it is on, and whether its files are other ones. `renamed(old, new)` is told the id
+/// it has now: another one if the folder is another one. Its data goes with the id.
+pub fn sync(webview: &wry::WebView, want: Vec<(String, PathBuf, bool, bool)>, renamed: impl Fn(&str, &str) + Clone + 'static) {
     let Some(p) = profile(webview).filter(|_| !want.is_empty()) else { return };
     let q = p.clone();
     all(&p, move |list| {
-        for (id, dir, on) in want {
-            let Some(e) = list.iter().find(|e| id_of(e).is_ok_and(|x| x == id)) else {
+        for (id, dir, on, stale) in want {
+            let Some(e) = list.iter().find(|e| !stale && id_of(e).is_ok_and(|x| x == id)) else {
                 let renamed = renamed.clone();
                 load(&q, &dir, Box::new(move |r| match r {
                     Ok(new) => renamed(&id, &new),
