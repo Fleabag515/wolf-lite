@@ -350,6 +350,10 @@ pub enum ShellCommand {
     /// Split view: show `left` and `right` side-by-side; `right: None`
     /// returns to a single visible tab (SearchBrowser-parity feature).
     SplitLayout { left: u64, right: Option<u64> },
+    /// The tab goes from one of WolfLite's pages to a website, or back. Sent by the shell itself.
+    Backdrop { tab_id: u64, url: String },
+    /// The mouse is on the button for a new tab.
+    NewTabSoon,
     /// The sites on which nothing is blocked are others now.
     Unblocked,
     /// Open a private window, at `url` if there is one.
@@ -564,6 +568,10 @@ pub struct Components {
     pub addons: addons::Addons,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
     pub bookmarks: Mutex<bookmarks::Bookmarks>,
+    /// The address of the start page.
+    start_url: String,
+    /// The tab the window has made already for the next new one.
+    ready_tab: Mutex<Option<u64>>,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -662,6 +670,8 @@ impl Components {
             addons: if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             news: Default::default(),
+            start_url: start_url.to_string(),
+            ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
@@ -709,11 +719,13 @@ impl Components {
 
     /// Opens a new tab in front.
     fn open_tab(&self, url: String) -> u64 {
-        let id = self.new_tab_id();
+        // A new tab the window has ready is only shown.
+        let ready = Some(&url).filter(|u| **u == self.start_url).and_then(|_| self.ready_tab.lock().unwrap().take());
+        let id = ready.unwrap_or_else(|| self.new_tab_id());
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: true, title_url: String::new(), playing: None });
+            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
         }
         self.show_tab(id);
         id
@@ -1547,6 +1559,12 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             }
             let tab_id = comps.open_tab(url);
             json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": tab_id }));
+        }
+
+        // The mouse is on the button for a new tab: one is made already.
+        "/api/tabs/soon" => {
+            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::NewTabSoon).is_ok());
+            json_ok(&mut stream, serde_json::json!({ "ok": sent }));
         }
 
         "/api/tabs/activate" => {
@@ -2401,6 +2419,24 @@ impl ServerHandle {
             self.first.1 = url.to_string();
             self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == self.first.0).for_each(|t| t.url = url.to_string());
         }
+    }
+
+    /// The id and secret of a tab that is to be made before it is asked for ...
+    pub fn name_a_tab(&self) -> (u64, String) {
+        let id = self.comps.new_tab_id();
+        (id, self.comps.token_for(id))
+    }
+    /// ... and is there now: it will be the next new tab.
+    pub fn tab_is_ready(&self, id: u64) {
+        *self.comps.ready_tab.lock().unwrap() = Some(id);
+    }
+    /// May it go again? Not if it was opened in the meantime.
+    pub fn tab_not_needed(&self, id: u64) -> bool {
+        let free = self.comps.ready_tab.lock().unwrap().take_if(|r| *r == id).is_some();
+        if free {
+            self.comps.tab_tokens.lock().unwrap().remove(&id);
+        }
+        free
     }
 
     /// What the shell sees happen in a tab, told directly rather than by a request.

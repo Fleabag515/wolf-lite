@@ -43,6 +43,7 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
+use std::time::{Duration, Instant};
 use wl_demo::packed;
 use wry::WebViewBuilder;
 
@@ -248,7 +249,41 @@ fn attach<'a>(
 struct TabEntry {
     id: u64,
     webview: wry::WebView,
+    /// Since when it is out of sight.
+    hidden: Option<Instant>,
+    /// The engine was told to keep less of it in memory.
+    resting: bool,
 }
+
+impl TabEntry {
+    fn new(id: u64, webview: wry::WebView) -> Self {
+        TabEntry { id, webview, hidden: None, resting: false }
+    }
+
+    fn show(&mut self, visible: bool) {
+        let _ = self.webview.set_visible(visible);
+        if visible {
+            self.hidden = None;
+            self.rest(false);
+        } else {
+            self.hidden.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// A tab you haven't looked at for a while goes on working, but takes up less memory.
+    fn rest(&mut self, on: bool) {
+        if std::mem::replace(&mut self.resting, on) != on {
+            #[cfg(windows)]
+            {
+                use wry::{MemoryUsageLevel::*, WebViewExtWindows};
+                let _ = self.webview.set_memory_usage_level(if on { Low } else { Normal });
+            }
+        }
+    }
+}
+
+/// How long a tab is out of sight before it rests.
+const REST_AFTER: Duration = Duration::from_secs(60);
 
 fn js_str(s: &str) -> String {
     // JSON string literals are valid JS string literals.
@@ -273,7 +308,13 @@ fn on_page_load(
     proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
     server: wl_demo::ServerHandle,
 ) -> impl Fn(wry::PageLoadEvent, String) + 'static {
+    let own = std::cell::Cell::new(None);
     move |ev: wry::PageLoadEvent, url: String| {
+        // From one of WolfLite's pages to a website, or back.
+        let is_own = own_page(&url).is_some();
+        if own.replace(Some(is_own)).is_some_and(|was| was || is_own) {
+            let _ = proxy.send_event(wl_demo::ShellCommand::Backdrop { tab_id, url: url.clone() });
+        }
         let now = DIM_NOW.load(std::sync::atomic::Ordering::Relaxed);
         let finished = matches!(ev, wry::PageLoadEvent::Finished);
         if finished || now != created_with {
@@ -370,6 +411,8 @@ fn main() {
         builder.with_taskbar_icon(app_icon(true))
     };
     let window = builder.build(&event_loop).expect("window");
+    let backdrop = Backdrop::of(wl_demo::Settings::load().theme, &window);
+    window.set_background_color(Some(backdrop.toolbar()));
 
     // Page-dim level (0 = off) and media flag from saved settings, so new pages dim
     // from first paint.
@@ -383,6 +426,7 @@ fn main() {
     let chrome = attach(
         engine(WebViewBuilder::with_web_context(&mut web_context))
             .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
+            .with_background_color(backdrop.toolbar())
             .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_BAR={};window.WL_PRIVATE={};", server.marks_bar(), private.is_some())),
         &window,
         &container,
@@ -406,6 +450,10 @@ fn main() {
     blocking_linux::set(&engine_dir(private.is_some()), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
     let mut state = ShellState {
         server: server.clone(),
+        backdrop,
+        spare: None,
+        spare_due: Instant::now() + Duration::from_secs(2),
+        spare_until: Instant::now() + READY_FOR,
         split_right: None,
         active: first,
         chrome_h: CHROME_HEIGHT + if server.marks_bar() { MARKS_HEIGHT } else { 0 },
@@ -423,8 +471,8 @@ fn main() {
         #[cfg(windows)]
         addon_closed: None,
     };
-    let webview = open_tab(first, &first_url, &first_token, &window, &mut state).expect("content webview");
-    tabs.insert(first, TabEntry { id: first, webview });
+    let webview = open_tab(first, &first_url, &first_token, true, &window, &mut state).expect("content webview");
+    tabs.insert(first, TabEntry::new(first, webview));
 
     #[cfg(windows)]
     {
@@ -450,7 +498,12 @@ fn main() {
                 if there && std::mem::take(&mut addons_due) {
                     addons::sync(&chrome, server.addons(), server.addon_renamer());
                 }
-                let _ = there;
+                if there {
+                    keep_ready(&window, &mut state);
+                }
+                for e in tabs.values_mut().filter(|e| !e.resting && e.hidden.is_some_and(|h| h.elapsed() > REST_AFTER)) {
+                    e.rest(true);
+                }
             }
             Event::UserEvent(cmd) => {
                 handle_command(cmd, &window, &chrome, &mut tabs, &mut state, control_flow);
@@ -482,7 +535,7 @@ fn page_script(unblocked: &[String]) -> String {
 }
 
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
-fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
+fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
     let server = state.server.clone();
     let init = format!(
         "window.WL_PORT={PORT};window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
@@ -491,6 +544,8 @@ fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state
     let webview = attach(
         with_bridge(engine(WebViewBuilder::with_web_context(&mut state.web_context)), id, state.proxy.clone())
             .with_url(url)
+            .with_visible(visible)
+            .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
             .with_initialization_script(&packed!("dim.js").text())
@@ -512,6 +567,97 @@ fn open_tab(id: u64, url: &str, token: &str, window: &tao::window::Window, state
     #[cfg(target_os = "linux")]
     blocking_linux::install(&webview);
     Ok(webview)
+}
+
+/// What is seen until a page or the toolbar is drawn. Without it, that is white.
+#[derive(Clone, Copy)]
+struct Backdrop {
+    dark: bool,
+}
+
+impl Backdrop {
+    fn of(theme: wl_demo::Theme, window: &tao::window::Window) -> Self {
+        Backdrop {
+            dark: match theme {
+                wl_demo::Theme::Light => false,
+                wl_demo::Theme::Dark => true,
+                wl_demo::Theme::System => window.theme() == tao::window::Theme::Dark,
+            },
+        }
+    }
+    /// --chrome-bar in ui.css, and in chrome.html for a private window.
+    fn toolbar(self) -> wry::RGBA {
+        match (self.dark, wl_demo::is_private()) {
+            (true, false) => (0x1c, 0x1d, 0x20, 255),
+            (true, true) => (0x28, 0x1c, 0x40, 255),
+            (false, false) => (0xf9, 0xf9, 0xfb, 255),
+            (false, true) => (0xf3, 0xee, 0xfd, 255),
+        }
+    }
+    /// The start page is a night sky; WolfLite's other pages follow the theme (--bg). Behind
+    /// a website it has to be white: many leave out to say so.
+    fn page(self, url: &str) -> wry::RGBA {
+        match own_page(url) {
+            Some("/start") if wl_demo::is_private() => (0x1d, 0x14, 0x30, 255),
+            Some("/start") => (0x07, 0x0a, 0x18, 255),
+            Some(_) if self.dark => (0x13, 0x14, 0x16, 255),
+            _ => (255, 255, 255, 255),
+        }
+    }
+}
+
+/// The path of one of WolfLite's own pages.
+fn own_page(url: &str) -> Option<&str> {
+    let path = url.strip_prefix("http://127.0.0.1:")?.strip_prefix(&PORT.to_string())?;
+    path.starts_with('/').then(|| path.split(['?', '#']).next().unwrap_or(path))
+}
+
+/// Is a quarter of the computer's memory free?
+fn room_to_spare() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() && m.dwMemoryLoad < 75
+    }
+    #[cfg(not(windows))]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let kb = |name: &str| info.lines().find_map(|l| l.strip_prefix(name)?.trim().split(' ').next()?.parse::<u64>().ok()).unwrap_or(0);
+        kb("MemAvailable:") > kb("MemTotal:") / 4
+    }
+}
+
+/// For how long the next new tab is kept ready: after the start, after a new tab, and once
+/// the mouse is on the button for one.
+const READY_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// Once a second: makes the next new tab, or drops it again if none was wanted for a while
+/// (it takes up some 20 MB).
+fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
+    let now = Instant::now();
+    if now > state.spare_until {
+        if state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(s.id)) {
+            state.spare = None;
+        }
+    } else if state.spare.is_none() && now > state.spare_due && room_to_spare() {
+        make_ready(window, state);
+    }
+}
+
+fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
+    if state.spare.is_some() {
+        return;
+    }
+    state.spare_due = Instant::now() + Duration::from_secs(30); // (not again and again if it fails)
+    let (id, token) = state.server.name_a_tab();
+    if let Ok(webview) = open_tab(id, &format!("http://127.0.0.1:{PORT}/start"), &token, false, window, state) {
+        let mut ready = TabEntry::new(id, webview);
+        ready.show(false);
+        ready.rest(true);
+        state.spare = Some(ready);
+        state.server.tab_is_ready(id);
+    }
 }
 
 /// Makes WolfLite light, dark or like the system: the toolbar, its own pages, the engine's
@@ -604,6 +750,12 @@ fn app_icon(_big: bool) -> Option<tao::window::Icon> {
 
 /// Native-shell view state the web server doesn't own.
 struct ShellState {
+    backdrop: Backdrop,
+    /// The next new tab, made already and out of sight, so that it is there at once.
+    spare: Option<TabEntry>,
+    /// Not before, and not after.
+    spare_due: Instant,
+    spare_until: Instant,
     server: wl_demo::ServerHandle,
     /// Tab id shown in the right split pane, if split view is on.
     split_right: Option<u64>,
@@ -675,7 +827,7 @@ fn handle_command(
     }
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url, token } => {
-            let webview = match open_tab(tab_id, &url, &token, window, state) {
+            let webview = match open_tab(tab_id, &url, &token, true, window, state) {
                 Ok(w) => w,
                 Err(e) => {
                     // The engine refused this tab: drop it and keep the browser running.
@@ -687,13 +839,13 @@ fn handle_command(
             leave_fullscreen(window, chrome, tabs, state);
             // hide every other tab, show the new one — then, if split view is
             // active, the server's follow-up SplitLayout re-asserts the panes
-            for e in tabs.values() {
-                let _ = e.webview.set_visible(false);
+            for e in tabs.values_mut() {
+                e.show(false);
             }
             let _ = webview.set_visible(true);
             // Typing goes to the new tab: the start page's search box, or the page a link opened.
             let _ = webview.focus();
-            tabs.insert(tab_id, TabEntry { id: tab_id, webview });
+            tabs.insert(tab_id, TabEntry::new(tab_id, webview));
             state.active = tab_id;
             apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
         }
@@ -703,9 +855,15 @@ fn handle_command(
                 leave_fullscreen(window, chrome, tabs, state);
             }
             state.active = tab_id;
-            for e in tabs.values() {
-                let visible = e.id == tab_id || state.split_right == Some(e.id);
-                let _ = e.webview.set_visible(visible);
+            // A new tab: the one that was kept ready for it.
+            if let Some(ready) = state.spare.take_if(|s| s.id == tab_id) {
+                tabs.insert(tab_id, ready);
+                state.spare_due = Instant::now() + Duration::from_secs(1);
+                state.spare_until = Instant::now() + READY_FOR;
+                apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            }
+            for e in tabs.values_mut() {
+                e.show(e.id == tab_id || state.split_right == Some(e.id));
             }
             // Keys go to the tab you switched to. After Ctrl+W in a page, focus would
             // otherwise stay on the closed page and the next Ctrl+W would do nothing.
@@ -833,7 +991,12 @@ fn handle_command(
         }
 
         wl_demo::ShellCommand::StartMenu { on } => sync_start_menu(on),
-        wl_demo::ShellCommand::Theme { theme } => set_theme(theme, window, chrome),
+        wl_demo::ShellCommand::Theme { theme } => {
+            set_theme(theme, window, chrome);
+            state.backdrop = Backdrop::of(theme, window);
+            window.set_background_color(Some(state.backdrop.toolbar()));
+            let _ = chrome.set_background_color(state.backdrop.toolbar());
+        }
 
         #[cfg(windows)]
         C::Engine { op, reply } => addons::run(chrome, op, reply),
@@ -885,6 +1048,17 @@ fn handle_command(
             if let Some(entry) = tabs.get(&tab_id) {
                 let _ = entry.webview.evaluate_script(&js);
             }
+        }
+
+        C::Backdrop { tab_id, url } => {
+            if let Some(e) = tabs.get(&tab_id) {
+                let _ = e.webview.set_background_color(state.backdrop.page(&url));
+            }
+        }
+
+        C::NewTabSoon => {
+            state.spare_until = state.spare_until.max(Instant::now() + Duration::from_secs(60));
+            make_ready(window, state);
         }
 
         C::Unblocked => {

@@ -679,6 +679,7 @@ $('fwd').onclick = () => api('/api/tabs/action?action=fwd');
 $('reload').onclick = () => api('/api/tabs/action?action=reload');
 $('home').onclick = () => openInActiveTab('/start');
 $('newtab').onclick = newTab;
+$('newtab').onmouseenter = () => api('/api/tabs/soon');
 function openInActiveTab(path) {
   const a = activeTab();
   if (a) api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(ORIGIN + path));
