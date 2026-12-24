@@ -37,14 +37,14 @@ pub fn install(webview: &wry::WebView, open_tab: impl Fn(String) + Clone + 'stat
 /// signing in, which talk to the page they came from. Without, it is a tab as well.
 fn script_window(from: &WebView, url: String, open_tab: impl Fn(String) + 'static) -> WebView {
     let page = WebView::with_related_view(from);
-    let same = (from.allocated_width(), from.allocated_height());
+    let same = from.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()).map(|w| w.size());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.add(&page);
     let w = window.clone();
     page.connect_ready_to_show(move |page| {
-        // (without a size of its own, WebKit says that of the page it comes from; whether it
+        // (without a size of its own, WebKit says that of the window it comes from; whether it
         // is to have a toolbar and so on is not to be relied on)
-        match page.window_properties().map(|p| p.geometry()).filter(|g| (g.width(), g.height()) != same) {
+        match page.window_properties().map(|p| p.geometry()).filter(|g| Some((g.width(), g.height())) != same) {
             Some(g) => {
                 w.set_default_size(g.width().max(200), g.height().max(200));
                 w.show_all();

@@ -102,6 +102,8 @@ Only addresses, titles and how far each video got are kept, on your computer. Cl
 
 ### Bookmarks
 
+<img src="docs/media/bookmarks.jpg" width="900" alt="The bookmarks bar under WolfLite's toolbar, with a folder open as a menu over the Rust website: three bookmarks, a folder inside it, and a line that opens all of them in tabs">
+
 The **star** in the address bar (<kbd>Ctrl</kbd>+<kbd>D</kbd>) saves the page, in the folder you choose. The **bookmarks bar** under the toolbar holds the ones you want at hand:
 
 - **Folders** open as menus, with folders in them if you like. One click opens everything in a folder as tabs.
@@ -111,6 +113,8 @@ The **star** in the address bar (<kbd>Ctrl</kbd>+<kbd>D</kbd>) saves the page, i
 The **Bookmarks page** has all of them, to search and tidy up. Bookmarks imported from another browser keep their folders.
 
 ### Private windows
+
+<img src="docs/media/private.jpg" width="900" alt="A private window, in violet, with the switch Hide my address turned on and the label Private, through Tor in its title bar">
 
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> (or <kbd>P</kbd>) opens a second window, in violet so that you can't mix the two up. It keeps nothing: no history, cookies, logins, searches or closed tabs, and it's all gone when you close it. Only the bookmarks you add and the files you download stay. Add-ons don't run there.
 
