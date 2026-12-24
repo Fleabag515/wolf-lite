@@ -23,6 +23,7 @@ pub mod blocking;
 pub mod bookmarks;
 pub mod suggest;
 pub mod tabs;
+pub mod tor;
 use wl_sponsorblock::{
     active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
     SegmentCache, SkipConfig, DEFAULT_PREFIX_CHARS,
@@ -352,12 +353,20 @@ pub enum ShellCommand {
     SplitLayout { left: u64, right: Option<u64> },
     /// The tab goes from one of WolfLite's pages to a website, or back. Sent by the shell itself.
     Backdrop { tab_id: u64, url: String },
+    /// Again, after it has stopped.
+    StartTor,
     /// The mouse is on the button for a new tab.
     NewTabSoon,
     /// The sites on which nothing is blocked are others now.
     Unblocked,
     /// Open a private window, at `url` if there is one.
-    PrivateWindow { url: String },
+    PrivateWindow {
+        url: String,
+        /// It goes through Tor.
+        tor: bool,
+        /// It takes the place of the one it is opened from.
+        instead: bool,
+    },
     WindowMinimize,
     WindowMaximizeToggle,
     WindowClose,
@@ -1262,7 +1271,10 @@ pub fn go_private(opened_from: u16) {
     PRIVATE_OF.store(opened_from.max(1).into(), std::sync::atomic::Ordering::Relaxed);
 }
 pub fn is_private() -> bool {
-    PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed) != 0
+    opened_from().is_some()
+}
+pub fn opened_from() -> Option<u16> {
+    u16::try_from(PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed)).ok().filter(|p| *p != 0)
 }
 /// Asks the window it was opened from, if that is still open.
 fn ask_opener(path: &str) -> Option<serde_json::Value> {
@@ -1385,7 +1397,7 @@ fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
 }
 
 /// Requests that change nothing the toolbar shows. After any other, it looks again.
-const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon"];
+const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon", "/api/tor"];
 
 struct News<'a>(&'a Components);
 impl Drop for News<'_> {
@@ -1889,8 +1901,25 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         // Another window that keeps nothing (?url= opens there).
         "/api/window/private" => {
             let url = query_get(&params, "url").filter(|u| is_openable_url(u)).unwrap_or("").to_string();
-            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::PrivateWindow { url }).is_ok());
-            json_ok(&mut stream, serde_json::json!({ "ok": sent }));
+            // From a window that goes through Tor, the next one does so too.
+            let tor = query_get(&params, "tor").map_or(tor::port().is_some(), |t| t == "1");
+            // A window in which something else is open stays.
+            let instead = is_private() && query_get(&params, "instead").is_some() && comps.tabs.lock().unwrap().len() == 1;
+            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::PrivateWindow { url, tor, instead }).is_ok());
+            json_ok(&mut stream, serde_json::json!({ "ok": sent, "instead": instead }));
+        }
+
+        // Hiding your address: how it stands, and getting what it needs (see tor.rs).
+        "/api/tor" => json_ok(&mut stream, tor::state()),
+        "/api/tor/get" => {
+            tor::fetch();
+            json_ok(&mut stream, tor::state());
+        }
+        "/api/tor/start" => {
+            if let Some(tx) = &comps.shell_tx {
+                let _ = tx.send(ShellCommand::StartTor);
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/window/chrome" => {

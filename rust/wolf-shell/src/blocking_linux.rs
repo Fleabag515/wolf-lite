@@ -8,7 +8,7 @@ use std::ptr::null_mut;
 
 use gtk::glib::{self, ffi::gpointer, translate::*};
 use gtk::{gio, prelude::*};
-use webkit2gtk::{UserContentManager, WebViewExt};
+use webkit2gtk::{NetworkProxyMode, NetworkProxySettings, SettingsExt, UserContentManager, WebViewExt, WebsiteDataManagerExt};
 use webkit2gtk_sys as webkit;
 use wry::WebViewExtUnix;
 
@@ -17,6 +17,14 @@ thread_local! {
     static FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
     /// Of the tabs that are open.
     static TABS: RefCell<Vec<glib::WeakRef<UserContentManager>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Everything but WolfLite's own pages goes to Tor, which also looks up the names of sites.
+/// To be called before the first tab is made.
+pub fn go_through(toolbar: &wry::WebView, tor: u16) {
+    let data = toolbar.webview().website_data_manager().expect("no way to set a proxy");
+    let mut proxy = NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{tor}")), &["127.0.0.1"]);
+    data.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
 }
 
 fn add(manager: &UserContentManager) {

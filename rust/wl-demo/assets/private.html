@@ -25,6 +25,20 @@
   li { display: grid; grid-template-columns: 20px 1fr; gap: 12px; padding: 14px 16px; border-radius: 14px; background: rgba(255, 255, 255, .05); }
   li .icon { width: 18px; height: 18px; margin-top: 2px; color: #c3a9ff; }
   li b { display: block; margin-bottom: 2px; color: #ece6fb; font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+  #tor { grid-template-columns: 20px 1fr auto; margin-bottom: var(--space-3); background: rgba(195, 169, 255, .12); }
+  #tor[hidden] { display: none; }
+  #tor.on { box-shadow: inset 0 0 0 1px rgba(195, 169, 255, .5); }
+  #tor > div { min-height: 68px; } /* the same height whatever it says */
+  #tor .switch { align-self: center; }
+  #tor .slider { background: rgba(255, 255, 255, .2); }
+  #tor input:checked + .slider { background: #8a63f5; }
+  #tor .slider::before { background: #fff; }
+  #tor progress { display: block; appearance: none; width: 100%; height: 4px; margin-top: 10px; border: 0; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, .14); }
+  #tor progress::-webkit-progress-bar { background: rgba(255, 255, 255, .14); }
+  #tor progress::-webkit-progress-value { background: #a98bff; transition: width .3s; }
+  #tor button { margin-top: 10px; height: 30px; padding: 0 14px; border: 0; border-radius: 15px; background: rgba(195, 169, 255, .22); color: #fff; font: inherit; cursor: pointer; }
+  #tor button:hover { background: rgba(195, 169, 255, .34); }
+  #tor :is(progress, button)[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -36,6 +50,13 @@
     <input id="box" aria-label="Search or enter an address" autofocus spellcheck="false" autocomplete="off" placeholder="Search the web or type an address">
     <div id="results" role="listbox" aria-label="Suggestions" hidden></div>
   </div>
+  <ul>
+    <li id="tor" hidden>
+      <svg class="icon" aria-hidden="true"><use href="/icons.svg#globe"/></svg>
+      <div><b id="torname">Hide my address</b><p id="torsays" role="status"></p><progress id="torbar" max="100" hidden aria-label="Progress"></progress><button id="toragain" hidden>Try again</button></div>
+      <label class="switch"><input type="checkbox" id="toron" aria-labelledby="torname" aria-describedby="torsays"><span class="slider"></span></label>
+    </li>
+  </ul>
   <ul id="how"></ul>
 </main>
 <script src="/suggest.js"></script>
@@ -62,11 +83,52 @@ const li = (icon, title, text) => {
   e.append(d);
   return e;
 };
+const $ = (id) => document.getElementById(id);
 const windows = /Windows/.test(navigator.userAgent);
-document.getElementById('how').append(
-  ...(windows ? [li('lock', 'Site names are looked up in secret', 'They go to Cloudflare and Quad9 over an encrypted connection, so your internet provider and Wi-Fi can\'t read them on the way.')] : []),
+const explain = (tor) => $('how').replaceChildren(
+  ...(windows && !tor ? [li('lock', 'Site names are looked up in secret', 'They go to Cloudflare and Quad9 over an encrypted connection, so your internet provider and Wi-Fi can\'t read them on the way.')] : []),
   li('shield', 'Fewer ways to follow you', windows ? 'Trackers are blocked more strictly than usual, sites can\'t ask for your address inside your network, and add-ons don\'t run here.' : 'Sites start without anything they stored before, and the usual ad and tracking networks are blocked.'),
-  li('info', 'What it can\'t hide', 'The sites you visit still see your IP address, and your provider, school or work can still see which servers you connect to.'));
+  li('info', 'What it can\'t hide', tor ? 'Sites can still recognise this computer by how its browser looks, and you by what you sign in to. If your safety depends on not being found, use Tor Browser.' : 'The sites you visit still see your IP address, and your provider, school or work can still see which servers you connect to.'));
+
+// "Hide my address". A window goes through Tor from its start or not at all, so the switch
+// opens another one, which takes the place of this one if nothing else is open here.
+let since = Date.now(), moving = false;
+const another = (tor) => {
+  moving = true;
+  api('/api/window/private?instead=1&tor=' + tor).then((r) => setTimeout(() => { moving = false; look(); }, r.instead ? 15000 : 1500));
+};
+const show = (t) => {
+  $('tor').hidden = !t.can;
+  $('tor').classList.toggle('on', t.on);
+  $('toron').checked = moving ? !t.on : t.on || t.busy;
+  $('toron').disabled = moving || (t.busy && !t.on);
+  const what = 'Sites see an address of the Tor network instead of yours, and your internet provider can\'t see which sites you open.';
+  $('torsays').textContent = moving ? (t.on ? 'Opening a window without it\u2026' : 'Opening a window that hides your address\u2026')
+    : t.error ? t.error[0].toUpperCase() + t.error.slice(1) + (t.on ? '. Without it, no site is opened.' : '.')
+    : t.on && t.ready ? 'On. ' + what
+    : t.on ? `Connecting to the Tor network\u2026 ${t.percent} %` + (Date.now() - since > 30000 ? '. Some networks don\'t let it through, and this computer\'s clock has to be right.' : '')
+    : t.busy ? `Fetching Tor from the Tor Project\u2026 ${t.percent} %`
+    : what + ' Pages take longer to load.' + (t.here ? '' : ` Needs ${t.mb} MB from the Tor Project, once.`);
+  $('torbar').hidden = moving || !t.busy;
+  $('torbar').value = t.percent;
+  $('toragain').hidden = moving || !t.error;
+};
+let timer = 0, wanted = false;
+const look = async () => {
+  clearTimeout(timer);
+  const t = await api('/api/tor').catch(() => null);
+  if (!t) return;
+  if (wanted && !t.busy) { wanted = false; if (t.here) another(1); }
+  show(t);
+  if (t.can && !document.hidden) timer = setTimeout(look, t.busy || moving ? 300 : 5000);
+  return t;
+};
+const fetchIt = () => { wanted = true; api('/api/tor/get').then(look); };
+$('toron').onchange = async () => { if ((await look())?.on) another(0); else fetchIt(); };
+$('toragain').onclick = async () => { since = Date.now(); if ((await look())?.on) api('/api/tor/start').then(() => setTimeout(look, 200)); else fetchIt(); };
+document.addEventListener('visibilitychange', () => document.hidden || look());
+explain(false);
+look().then((t) => t?.on && explain(true));
 </script>
 </body>
 </html>

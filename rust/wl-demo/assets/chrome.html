@@ -233,7 +233,7 @@
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
     <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
     <div id="dragzone"></div>
-    <span id="privately"><svg class="icon"><use href="/icons.svg#private"/></svg>Private</span>
+    <span id="privately"><svg class="icon"><use href="/icons.svg#private"/></svg><span>Private</span></span>
     <div class="winbtns">
       <button id="wmin" title="Minimize" aria-label="Minimize"><svg class="icon"><use href="/icons.svg#win-min"/></svg></button>
       <button id="wmax" title="Maximize" aria-label="Maximize"><svg class="icon"><use href="/icons.svg#win-max"/></svg></button>
@@ -314,6 +314,7 @@ const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
+if (window.WL_TOR) $('privately').lastChild.textContent = 'Private, through Tor';
 let tabs = [], lastJson = '';
 const tabEls = new Map();
 const activeTab = () => tabs.find(t => t.active);
@@ -392,7 +393,7 @@ function removeTabEl(el) {
 }
 function fitTabs() {
   // space left for tabs once the mark, new-tab button, drag gap and window controls are placed
-  const avail = $('strip').clientWidth - (window.WL_PRIVATE ? 320 : 220);
+  const avail = $('strip').clientWidth - (window.WL_TOR ? 400 : window.WL_PRIVATE ? 320 : 220);
   const w = Math.min(232, avail / Math.max(1, tabs.length));
   for (const el of tabEls.values()) el.classList.toggle('narrow', w < 88);
 }
