@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2BrowserExtension, ICoreWebView2Profile7, ICoreWebView2_13, COREWEBVIEW2_KEY_EVENT_KIND,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
@@ -31,6 +31,13 @@ const TOO_OLD: &str = "add-ons need a newer Microsoft Edge WebView2. Windows Upd
 
 fn profile(webview: &wry::WebView) -> Option<ICoreWebView2Profile7> {
     unsafe { webview.controller().CoreWebView2().ok()?.cast::<ICoreWebView2_13>().ok()?.Profile().ok()?.cast().ok() }
+}
+
+/// The engine's own protection against tracking, at its strictest: for private windows.
+pub fn protect(webview: &wry::WebView) {
+    if let Some(p) = profile(webview) {
+        let _ = unsafe { p.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT) };
+    }
 }
 
 fn id_of(e: &ICoreWebView2BrowserExtension) -> windows::core::Result<String> {

@@ -5,12 +5,12 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{clean_text, data_dir, is_openable_url, load_json, now_secs, write_atomic};
+use crate::{clean_text, data_dir, is_openable_url, load_json, now_secs, write_file};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bookmark {
-    /// Names it in requests. Given out anew on every start.
+    /// Names it in requests. 0 in files from before there were folders.
     pub id: u64,
     pub title: String,
     /// Empty for a folder.
@@ -36,12 +36,18 @@ fn path() -> std::path::PathBuf {
     data_dir().join("bookmarks.json")
 }
 
-fn number(list: &mut [Bookmark], last: &mut u64) {
+/// Gives an id to each that has none, or one that came before.
+fn number(list: &mut [Bookmark], seen: &mut HashSet<u64>, last: &mut u64) {
     for b in list {
-        *last += 1;
-        b.id = *last;
-        number(b.items.as_deref_mut().unwrap_or_default(), last);
+        if b.id == 0 || !seen.insert(b.id) {
+            *last += 1;
+            b.id = *last;
+        }
+        number(b.items.as_deref_mut().unwrap_or_default(), seen, last);
     }
+}
+fn highest(list: &[Bookmark]) -> u64 {
+    list.iter().map(|b| b.id.max(highest(b.items.as_deref().unwrap_or_default()))).max().unwrap_or(0)
 }
 
 fn find(list: &mut List, id: u64) -> Option<&mut Bookmark> {
@@ -76,8 +82,14 @@ fn walk<'a>(list: &'a [Bookmark], folder: u64, f: &mut impl FnMut(&'a Bookmark, 
 impl Bookmarks {
     pub fn load() -> Self {
         let mut b = Bookmarks { list: load_json(&path()), ..Default::default() };
-        number(&mut b.list, &mut b.last_id);
+        b.last_id = highest(&b.list);
+        number(&mut b.list, &mut HashSet::new(), &mut b.last_id);
         b
+    }
+
+    /// Reads them again: another WolfLite changed them.
+    pub fn reload(&mut self) {
+        *self = Bookmarks { rev: self.rev + 1, ..Self::load() };
     }
 
     /// The tree.
@@ -120,7 +132,7 @@ impl Bookmarks {
         let before = self.list.clone();
         let done = f(self).and_then(|r| {
             let file = serde_json::to_vec_pretty(&self.list).map_err(|e| e.to_string())?;
-            write_atomic(&path(), &file).map_err(|e| format!("could not save bookmarks: {e}"))?;
+            write_file(&path(), &file).map_err(|e| format!("could not save bookmarks: {e}"))?;
             Ok(r)
         });
         match done {

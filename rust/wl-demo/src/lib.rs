@@ -37,6 +37,7 @@ pub mod pages {
     pub const HISTORY: &str = include_str!("../assets/history.html");
     pub const SETTINGS: &str = include_str!("../assets/settings.html");
     pub const ABOUT: &str = include_str!("../assets/about.html");
+    pub const PRIVATE: &str = include_str!("../assets/private.html");
     pub const BOOKMARKS: &str = include_str!("../assets/bookmarks.html");
     pub const IMPORT: &str = include_str!("../assets/import.html");
     pub const ADDONS: &str = include_str!("../assets/addons.html");
@@ -299,6 +300,9 @@ fn clean_text(s: &str, max: usize) -> String {
 impl Components {
     /// Note that `id` is playing at `t` seconds. A video already in the list moves to the front.
     pub fn record_watch(&self, id: &str, title: &str, channel: &str, t: f64, dur: f64) {
+        if is_private() {
+            return;
+        }
         let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
         let dur = if dur.is_finite() { dur.max(0.0) } else { 0.0 };
         let mut list = self.watched.lock().unwrap();
@@ -361,6 +365,8 @@ pub enum ShellCommand {
     /// Split view: show `left` and `right` side-by-side; `right: None`
     /// returns to a single visible tab (SearchBrowser-parity feature).
     SplitLayout { left: u64, right: Option<u64> },
+    /// Open a private window, at `url` if there is one.
+    PrivateWindow { url: String },
     WindowMinimize,
     WindowMaximizeToggle,
     WindowClose,
@@ -567,7 +573,9 @@ impl SbState {
             .lock()
             .unwrap()
             .put(&hash_prefix(video_id, DEFAULT_PREFIX_CHARS), videos, now);
-        let _ = self.cache.lock().unwrap().save(&cache_path());
+        if !is_private() {
+            let _ = self.cache.lock().unwrap().save(&cache_path());
+        }
         Ok(hit)
     }
 }
@@ -704,7 +712,11 @@ impl Components {
     }
 
     pub fn with_shell(shell_tx: Option<Sender<ShellCommand>>, start_url: &str, after_update: bool) -> Arc<Self> {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        if is_private() {
+            // Nothing is kept, and what you type stays here until you press Enter.
+            settings = Settings { remember_tabs: false, restore_tabs: false, update_check: false, search_suggestions: false, ..settings };
+        }
         let sb = Arc::new(SbState::new());
         // Apply persisted SB categories to the live config.
         {
@@ -757,7 +769,7 @@ impl Components {
             sb,
             index: Mutex::new(seeded_index()),
             next_doc_id: Mutex::new(10_000),
-            history: Mutex::new(ImportedHistoryStore::load()),
+            history: Mutex::new(if is_private() { Vec::new() } else { ImportedHistoryStore::load() }),
             watched: Mutex::new(watched),
             current: Mutex::new((0, String::new())),
             settings: Mutex::new(settings),
@@ -769,7 +781,7 @@ impl Components {
             memory: Mutex::new(memory),
             restarting: Default::default(),
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
-            addons: addons::Addons::load(),
+            addons: if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             news: Default::default(),
             update: Mutex::new(UpdateState::default()),
@@ -889,7 +901,7 @@ impl Components {
 
     fn toolbar_state(&self) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
-        serde_json::json!({ "tabs": self.shown_tabs(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar })
+        serde_json::json!({ "tabs": self.shown_tabs(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private() })
     }
 
     fn dim_state(&self) -> serde_json::Value {
@@ -961,6 +973,9 @@ impl Components {
 
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
+        if is_private() {
+            return;
+        }
         let mut id = self.next_doc_id.lock().unwrap();
         *id += 1;
         let doc_id = *id;
@@ -1300,6 +1315,14 @@ fn blocked_files() -> &'static std::sync::Mutex<std::collections::HashSet<std::p
 /// write a uniquely named sibling temp file, flush it to disk, then rename it
 /// over the target. All writes in the process are serialized.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if is_private() {
+        return Ok(()); // it lasts as long as the window
+    }
+    write_file(path, bytes)
+}
+
+/// The same from a private window too: for what you ask to be kept, a bookmark.
+fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if blocked_files().lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
@@ -1374,6 +1397,9 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
 }
 
 fn quarantine(path: &std::path::Path, why: &str) {
+    if is_private() {
+        return;
+    }
     let ts = now_secs();
     let mut dest = path.as_os_str().to_os_string();
     dest.push(format!(".corrupt-{ts}"));
@@ -1401,6 +1427,24 @@ fn quarantine(path: &std::path::Path, why: &str) {
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// The port of the WolfLite that a private window was opened from; 0 in any other window.
+/// A private window is a process of its own. It has your settings and bookmarks, starts
+/// without your history, tabs and add-ons, and writes nothing down.
+static PRIVATE_OF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn go_private(opened_from: u16) {
+    PRIVATE_OF.store(opened_from.max(1).into(), std::sync::atomic::Ordering::Relaxed);
+}
+pub fn is_private() -> bool {
+    PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+/// Asks the window it was opened from, if that is still open.
+fn ask_opener(path: &str) -> Option<serde_json::Value> {
+    let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
+    let answer = ureq::get(&format!("http://127.0.0.1:{port}{path}")).timeout(Duration::from_secs(3)).call().ok()?;
+    serde_json::from_str(&answer.into_string().ok()?).ok()
 }
 
 /// This build's version (workspace version).
@@ -1604,6 +1648,10 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
     KEEP.with(|k| k.set(keep && body.len() == content_length));
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
+    if is_private() && route.starts_with("/api/addons/") {
+        return json_err(&mut stream, "add-ons don't run in a private window");
+    }
+
     match route {
         "/" => respond(
             &mut stream,
@@ -1621,7 +1669,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             &mut stream,
             "200 OK",
             "text/html; charset=utf-8",
-            pages::START,
+            if is_private() { pages::PRIVATE } else { pages::START },
         ),
         "/history" => respond(
             &mut stream,
@@ -1949,7 +1997,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         // Add-ons you have.
         "/api/addons" => {
             let list = comps.addons.list.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "supported": cfg!(windows), "addons": list }));
+            json_ok(&mut stream, serde_json::json!({ "supported": cfg!(windows) && !is_private(), "addons": list }));
         }
 
         // Mozilla's catalogue: ?q=words, or without them some well-known ones.
@@ -2178,6 +2226,13 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             json_ok(&mut stream, serde_json::json!({ "ok": true, "height": WINDOW_HEIGHT.load(std::sync::atomic::Ordering::Relaxed) }));
         }
 
+        // Another window that keeps nothing (?url= opens there).
+        "/api/window/private" => {
+            let url = query_get(&params, "url").filter(|u| is_openable_url(u)).unwrap_or("").to_string();
+            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::PrivateWindow { url }).is_ok());
+            json_ok(&mut stream, serde_json::json!({ "ok": sent }));
+        }
+
         "/api/window/chrome" => {
             let h: u32 = query_get(&params, "h").and_then(|v| v.parse().ok()).unwrap_or(84).clamp(40, 400);
             if let Some(tx) = &comps.shell_tx {
@@ -2195,6 +2250,14 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         // add ?url=&title=&in=FOLDER, folder ?title=&in=, edit ?id=&title=&url=,
         // move ?id=&in=&before=ID (0: last), remove ?id=
         "/api/bookmarks/add" | "/api/bookmarks/folder" | "/api/bookmarks/edit" | "/api/bookmarks/move" | "/api/bookmarks/remove" => {
+            // A bookmark is something to keep, from a private window too: the window it was
+            // opened from makes the change. If that one is closed, it is made here.
+            if is_private() {
+                if let Some(answer) = ask_opener(path) {
+                    comps.bookmarks.lock().unwrap().reload();
+                    return json_ok(&mut stream, answer);
+                }
+            }
             let text = |k| query_get(&params, k);
             let num = |k| text(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
             let done = {
@@ -2817,6 +2880,14 @@ impl ServerHandle {
     pub fn addon_renamer(&self) -> impl Fn(&str, &str) + Clone + 'static {
         let c = Arc::clone(&self.comps);
         move |old, new| c.addons.renamed(old, new)
+    }
+
+    /// The first tab shows this page instead (before there is a window).
+    pub fn open_first(&mut self, url: &str) {
+        if is_openable_url(url) {
+            self.first.1 = url.to_string();
+            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == self.first.0).for_each(|t| t.url = url.to_string());
+        }
     }
 
     /// Does the toolbar start with the bookmarks bar under it?

@@ -36,22 +36,7 @@ use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
 use wry::WebViewExtWindows;
 
-/// The toolbar shortcut a key press stands for, if any (`vk` is a Windows virtual-key code).
-pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
-    // Ctrl+Alt is AltGr on many keyboards: that types a character, it isn't a shortcut.
-    if !ctrl || alt {
-        return None;
-    }
-    match (vk, shift) {
-        (0x54, false) => Some("t"),     // T: new tab
-        (0x54, true) => Some("reopen"), // Shift+T: the tab closed last
-        (0x57, false) => Some("w"),     // W: close tab
-        (0x4C, false) => Some("l"),     // L: address bar
-        (0x44, false) => Some("d"),     // D: bookmark this page
-        (0x42, true) => Some("bar"),    // Shift+B: the bookmarks bar
-        _ => None,
-    }
-}
+use crate::shortcuts::shortcut;
 
 /// What to do with a page's request for a new window.
 #[derive(Debug, PartialEq, Eq)]
@@ -199,21 +184,6 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_toolbars_shortcuts_work_in_pages_and_nothing_else_is_taken() {
-        assert_eq!(shortcut(0x54, true, false, false), Some("t"));
-        assert_eq!(shortcut(0x57, true, false, false), Some("w"));
-        assert_eq!(shortcut(0x4C, true, false, false), Some("l"));
-        assert_eq!(shortcut(0x54, false, false, false), None, "a plain T is typing");
-        assert_eq!(shortcut(0x54, true, true, false), Some("reopen"));
-        assert_eq!((shortcut(0x44, true, false, false), shortcut(0x42, true, true, false)), (Some("d"), Some("bar")), "bookmarks");
-        assert_eq!((shortcut(0x44, true, true, false), shortcut(0x42, true, false, false)), (None, None));
-        assert_eq!(shortcut(0x57, true, true, false), None, "Ctrl+Shift+W is something else");
-        assert_eq!(shortcut(0x4C, true, false, true), None, "Ctrl+Alt (AltGr) types a character");
-        assert_eq!(shortcut(0x52, true, false, false), None, "Ctrl+R stays with WebView2");
-        assert_eq!(shortcut(0x43, true, false, false), None, "Ctrl+C copies");
-    }
 
     #[test]
     fn links_open_as_tabs_sign_in_windows_stay_popups_and_unasked_windows_are_blocked() {

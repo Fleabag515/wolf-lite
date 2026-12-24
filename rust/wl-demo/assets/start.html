@@ -175,6 +175,7 @@
       <a href="/bookmarks">Bookmarks</a>
       <a href="/history">History</a>
       <a href="/addons">Add-ons</a>
+      <a href="#" id="private" role="button" title="Ctrl+Shift+N">Private window</a>
       <a href="/import">Import</a>
       <a href="/settings">Settings</a>
       <a href="/about">About</a>
@@ -390,6 +391,7 @@ document.querySelector('.dash').addEventListener('click', async (e) => {
   await api('/api/tabs/reopen?here=1&id=' + a.dataset.closed).catch(() => {});   // off the list
   navTo(a.href);
 });
+$('private').addEventListener('click', (e) => { e.preventDefault(); api('/api/window/private'); });
 // All of them, in place of this start page.
 $('reopen-all').addEventListener('click', (e) => {
   e.preventDefault();

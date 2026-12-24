@@ -108,6 +108,17 @@
   #bar #dimmore { width: 18px; margin-left: -2px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
   #dimmore .icon { width: 12px; height: 12px; }
 
+  /* ---------------------------------- a private window */
+  body.private { --chrome-strip: #d8cdf0; --chrome-bar: #f3eefd; --chrome-tab-hover: #cbbdea; --chrome-line: #cfc3ea; --chrome-field: #e6ddf7; --chrome-field-hover: #ddd2f3;
+                 --accent: #6b46d6; --accent-solid: #6b46d6; --accent-soft: rgba(107, 70, 214, .12); }
+  @media (prefers-color-scheme: dark) { body.private { --chrome-strip: #150e24; --chrome-bar: #281c40; --chrome-tab-hover: #21173a; --chrome-line: #110b1d; --chrome-field: #3a2b59; --chrome-field-hover: #423263;
+                 --accent: #c3a9ff; --accent-solid: #7d5be0; --accent-soft: rgba(195, 169, 255, .14); } }
+  #privately { display: none; align-items: center; gap: 7px; align-self: center; height: 26px; margin-right: 10px; padding: 0 12px 0 10px; border-radius: var(--radius-full);
+               background: var(--accent-soft); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
+  #privately .icon { width: 16px; height: 16px; }
+  body.private #privately { display: flex; }
+  body.private :is(#historybtn, #extbtn, #setbtn) { display: none; }
+
   /* ---------------------------------- bookmarks bar */
   #marks { height: var(--marks-h); display: none; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--chrome-line); }
   body.marks-open #marks { display: flex; }
@@ -222,6 +233,7 @@
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
     <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
     <div id="dragzone"></div>
+    <span id="privately"><svg class="icon"><use href="/icons.svg#private"/></svg>Private</span>
     <div class="winbtns">
       <button id="wmin" title="Minimize" aria-label="Minimize"><svg class="icon"><use href="/icons.svg#win-min"/></svg></button>
       <button id="wmax" title="Maximize" aria-label="Maximize"><svg class="icon"><use href="/icons.svg#win-max"/></svg></button>
@@ -301,6 +313,7 @@ const isInternal = (u) => { if (!u) return true; try { return new URL(u).origin 
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import', '/': 'Components' };
 
+document.body.classList.toggle('private', !!window.WL_PRIVATE);
 let tabs = [], lastJson = '';
 const tabEls = new Map();
 const activeTab = () => tabs.find(t => t.active);
@@ -379,7 +392,7 @@ function removeTabEl(el) {
 }
 function fitTabs() {
   // space left for tabs once the mark, new-tab button, drag gap and window controls are placed
-  const avail = $('strip').clientWidth - 220;
+  const avail = $('strip').clientWidth - (window.WL_PRIVATE ? 320 : 220);
   const w = Math.min(232, avail / Math.max(1, tabs.length));
   for (const el of tabEls.values()) el.classList.toggle('narrow', w < 88);
 }
@@ -809,7 +822,7 @@ function choices(id, at) {
   openMenu(anchor, b.items
     ? [row(`Open all ${inside(b).length} in tabs`, 'external', then(() => openAll(inside(b)))), row('New folder in it', 'plus', () => newFolder(anchor, id, at)), row('Rename', 'edit', () => editMark(anchor, id, { at })), line(),
        row(inside(b).length ? 'Remove with all that is in it' : 'Remove', 'trash', then(() => mark('remove', { id })), 'danger')]
-    : [row('Open in new tab', 'external', then(() => openMark(b, true))), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
+    : [row('Open in new tab', 'external', then(() => openMark(b, true))), row('Open in private window', 'private', then(() => goPrivate(b.url))), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
 }
 const field = (label, input) => el('label', {}, label, input);
 const text = (value, more) => el('input', { type: 'text', value, spellcheck: false, autocomplete: 'off', ...more });
@@ -1026,7 +1039,9 @@ document.addEventListener('mousedown', (e) => {
 
 /* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+Shift+T, Ctrl+W and
    Ctrl+L before the page does and calls __wlShortcut with the letter (or "reopen"), and so
-   for Ctrl+D (bookmark) and Ctrl+Shift+B (the bookmarks bar). */
+   for Ctrl+D (bookmark), Ctrl+Shift+B (the bookmarks bar) and Ctrl+Shift+N or P (a private
+   window). */
+const goPrivate = (url = '') => api('/api/window/private?url=' + encodeURIComponent(url));
 function shortcut(k) {
   if (k === 't') newTab();
   else if (k === 'reopen') api('/api/tabs/reopen');
@@ -1034,13 +1049,14 @@ function shortcut(k) {
   else if (k === 'w') { const a = activeTab(); if (a) closeTab(a.id); }
   else if (k === 'd') $('star').onclick();
   else if (k === 'bar') toggleBar();
+  else if (k === 'private') goPrivate();
   else return false;
   return true;
 }
 window.__wlShortcut = shortcut;
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar' }[k] : k)) e.preventDefault();
+  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private' }[k] : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape') menuOf ? closeMenu(false) : setShelf(null);
 });
