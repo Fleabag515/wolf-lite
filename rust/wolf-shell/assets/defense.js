@@ -88,6 +88,9 @@
     // --- SponsorBlock: poll playback time, ask the server for decisions ---
     // The same report tells the start page what you watched and how far you got.
     var sbVideo = null, sbMuted = false;
+    // The video in YouTube's small player. The page's address says nothing about it, so the
+    // tab is told, for the address bar and to come back to it.
+    var small = "", reportTitle = function () {};
     setInterval(function () {
       if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(location.hostname)) return;
       var m = location.search.match(/[?&]v=([\w-]{6,})/) || location.pathname.match(/\/(?:shorts|embed)\/([\w-]{6,})/);
@@ -96,7 +99,9 @@
       // address has no ?v=, so the player says what is playing.
       var p = document.getElementById("movie_player");
       var vd = p && p.getVideoData ? p.getVideoData() : null;
-      if (!vid && vd && vd.video_id && document.querySelector("ytd-app[miniplayer-is-active]")) vid = vd.video_id;
+      var now = !vid && vd && vd.video_id && document.querySelector("ytd-app[miniplayer-is-active]") ? vd.video_id : "";
+      if (now !== small) { small = now; reportTitle(); }
+      vid = vid || small;
       if (!vid) return;
       var mine = vd && vd.video_id === vid;
       var v = (mine && p.querySelector && p.querySelector("video")) || document.querySelector("video.html5-main-video") || document.querySelector("video");
@@ -126,10 +131,10 @@
       // flip back and forth.
       var topFrame = false;
       try { topFrame = window.top === window; } catch (e) {}
-      var reportTitle = function () {
+      reportTitle = function () {
         if (topFrame && window.WL_TAB_ID && document.title) {
           api("/api/report-title?tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN || "") +
-              "&title=" + encodeURIComponent(document.title));
+              "&title=" + encodeURIComponent(document.title) + (location.hostname === "www.youtube.com" ? "&playing=" + small : ""));
         }
       };
       reportTitle();

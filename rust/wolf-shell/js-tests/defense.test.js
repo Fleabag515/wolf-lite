@@ -85,6 +85,25 @@ test("the pop-out player is covered too, and reports what is playing for the sta
   assert.strictEqual(popVideo.currentTime, 130.05, "the skip applies to the pop-out player's video");
 });
 
+test("the tab is told right away which video the small player shows, and when it is closed", async () => {
+  const state = { mini: true }, player = { getVideoData: () => ({ video_id: "smallplayer", title: "T", author: "A" }) };
+  const p = page({ href: "https://www.youtube.com/", player });
+  p.ctx.document.querySelector = (q) => (/miniplayer-is-active/.test(q) ? (state.mini ? {} : null) : p.video);
+  const told = () => p.requests.filter((r) => r.includes("/api/report-title")).map((r) => new URL(r).searchParams.get("playing"));
+  assert.deepStrictEqual(told(), [""]);
+  await p.sbPoll();
+  await p.sbPoll();
+  assert.deepStrictEqual(told(), ["", "smallplayer"], "once, not with every poll");
+  state.mini = false;
+  await p.sbPoll();
+  assert.deepStrictEqual(told(), ["", "smallplayer", ""]);
+  // On a watch page the address says it all; and other sites have nothing to say about it.
+  const watch = page({ href: YT, player: { getVideoData: () => ({ video_id: "abcdefghijk" }) }, mini: true });
+  await watch.sbPoll();
+  assert.ok(watch.requests.filter((r) => r.includes("report-title")).every((r) => r.endsWith("&playing=")));
+  assert.ok(page({ href: "https://example.com/" }).requests.every((r) => !r.includes("playing")));
+});
+
 test("a paused video still gets SponsorBlock answers but doesn't count as watching", async () => {
   const popVideo = { currentTime: 95, duration: 1200, muted: false, paused: true };
   const player = { getVideoData: () => ({ video_id: "popoutVid01", title: "Paused", author: "X" }), querySelector: () => popVideo };

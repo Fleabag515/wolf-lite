@@ -262,8 +262,9 @@ pub struct HistoryEntry {
 }
 
 /// A YouTube video played in a tab (watch page or pop-out player), for the start
-/// page's "Continue watching". Kept in memory, like browsing history.
-#[derive(Debug, Clone, serde::Serialize)]
+/// page's "Continue watching". Kept with the tabs from last time, if those are kept.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Watched {
     pub id: String,
     pub title: String,
@@ -279,6 +280,10 @@ const WATCHED_MAX: usize = 24;
 
 fn is_video_id(s: &str) -> bool {
     (6..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn watch_address(video: &str) -> String {
+    format!("https://www.youtube.com/watch?v={video}")
 }
 
 /// Text from a page: control characters removed, at most `max` characters.
@@ -406,6 +411,26 @@ pub struct TabInfo {
     /// The address `title` was reported for (a new page's title can arrive before it finishes loading).
     #[serde(skip)]
     pub title_url: String,
+    /// The video in YouTube's small player. The page around it is the home page or a search,
+    /// so its address says nothing about what you are watching.
+    #[serde(skip)]
+    pub playing: Option<String>,
+}
+
+impl TabInfo {
+    /// The address to show, copy, bookmark and come back to: the video in YouTube's small
+    /// player, or else the page.
+    pub fn address(&self) -> String {
+        let around = self.url.strip_prefix("https://www.youtube.com/").is_some_and(|path| !path.starts_with("watch"));
+        match &self.playing {
+            Some(video) if around => watch_address(video),
+            _ => self.url.clone(),
+        }
+    }
+    /// This tab, with that address.
+    fn shown(&self) -> TabInfo {
+        TabInfo { url: self.address(), ..self.clone() }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -708,6 +733,7 @@ impl Components {
                 active: again.active == Some(i),
                 split: false,
                 asleep: again.active != Some(i),
+                playing: None,
             })
             .collect();
         if !open.iter().any(|t| t.active) {
@@ -719,15 +745,17 @@ impl Components {
                 split: false,
                 asleep: false,
                 title_url: String::new(),
+                playing: None,
             });
         }
+        let watched = std::mem::take(&mut memory.watched);
         let comps = Arc::new(Components {
             engine_tx: spawn_engine(),
             sb,
             index: Mutex::new(seeded_index()),
             next_doc_id: Mutex::new(10_000),
             history: Mutex::new(ImportedHistoryStore::load()),
-            watched: Mutex::new(Vec::new()),
+            watched: Mutex::new(watched),
             current: Mutex::new((0, String::new())),
             settings: Mutex::new(settings),
             defense_patterns: rule_patterns(DEMO_RULES),
@@ -792,7 +820,7 @@ impl Components {
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: true, title_url: String::new() });
+            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: true, title_url: String::new(), playing: None });
         }
         self.show_tab(id);
         id
@@ -840,7 +868,7 @@ impl Components {
                 }
                 // A single tab goes back to its old place, a whole set to the end.
                 let at = if n == 1 { t.at.min(tabs.len()) } else { tabs.len() };
-                tabs.insert(at, TabInfo { id, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true });
+                tabs.insert(at, TabInfo { id, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
             }
         }
         if let Some(id) = show {
@@ -849,13 +877,18 @@ impl Components {
         n
     }
 
+    /// The open tabs, each with the address to show for it.
+    fn shown_tabs(&self) -> Vec<TabInfo> {
+        self.tabs.lock().unwrap().iter().map(TabInfo::shown).collect()
+    }
+
     /// Writes down what is open, if the setting says so (`now`: WolfLite is closing).
     fn save_tabs(&self, now: bool) {
         if !self.settings.lock().unwrap().remember_tabs && !self.restarting.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let open = self.tabs.lock().unwrap().clone();
-        if let Err(e) = self.memory.lock().unwrap().save(&open, now) {
+        let (open, watched) = (self.shown_tabs(), self.watched.lock().unwrap().clone());
+        if let Err(e) = self.memory.lock().unwrap().save(&open, &watched, now) {
             eprintln!("WolfLite: could not save the open tabs: {e}");
         }
     }
@@ -1706,12 +1739,25 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 return respond(&mut stream, "403 Forbidden", "application/json", r#"{"error":"bad tab token"}"#);
             }
             let title: String = query_get(&params, "title").unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect();
+            // A YouTube page also says which video is in its small player (none: empty). Only
+            // the video's id is taken from the page, never an address.
+            let playing = query_get(&params, "playing").map(|v| is_video_id(v).then(|| v.to_string()));
+            let mut started = None;
+            if let (Some(playing), Some(tab)) = (playing, comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id)) {
+                if tab.playing != playing {
+                    tab.playing = playing;
+                    started = Some(tab.address()).filter(|a| *a != tab.url);
+                }
+            }
+            if let Some(video) = started {
+                comps.record_visit(&video, if title.is_empty() { &video } else { &title });
+            }
             if !title.is_empty() {
                 let mut url = None;
                 if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
                     tab.title = title.clone();
-                    tab.title_url = tab.url.clone();
-                    url = Some(tab.url.clone());
+                    tab.title_url = tab.address();
+                    url = Some(tab.address());
                 }
                 // History records a visit by its address; give its latest entry the page's title.
                 if let Some(url) = url.filter(|u| !u.is_empty()) {
@@ -1724,8 +1770,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/tabs" => {
-            let tabs = comps.tabs.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "tabs": tabs }));
+            json_ok(&mut stream, serde_json::json!({ "tabs": comps.shown_tabs() }));
         }
 
         "/api/tabs/new" => {
@@ -1782,7 +1827,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 let mut tabs = comps.tabs.lock().unwrap();
                 if let Some(at) = tabs.iter().position(|t| t.id == id) {
                     let closed = tabs.remove(at);
-                    comps.memory.lock().unwrap().note_closed(&closed, at);
+                    comps.memory.lock().unwrap().note_closed(&closed.shown(), at);
                     // The tab that moves into its place is shown next, or the one before
                     // it if it was the last one.
                     if closed.active && !tabs.is_empty() {
@@ -2208,7 +2253,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let local = {
                 let history = comps.history.lock().unwrap();
                 let bookmarks = comps.bookmarks.lock().unwrap();
-                let tabs = comps.tabs.lock().unwrap();
+                let tabs = comps.shown_tabs();
                 suggest::local(q, &history, &bookmarks, &tabs, now_secs())
             };
             let web = comps.settings.lock().unwrap().search_suggestions && suggest::web::should_ask(q);
@@ -2617,7 +2662,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             json_ok(&mut stream, serde_json::json!({ "recents": items }));
         }
 
-        // Videos played this session, newest first (start page, app pages only).
+        // Videos you watched, newest first (start page, app pages only).
         "/api/watching" => {
             let list = comps.watched.lock().unwrap().clone();
             json_ok(&mut stream, serde_json::json!({ "videos": list }));
@@ -3431,6 +3476,43 @@ Sec-Fetch-Site: cross-site
         assert_eq!(v["recents"][0]["url"], "https://example.net/c");
         assert_eq!(v["recents"][0]["title"], "Example C");
         assert_eq!(v["recents"][1]["title"], "Example B", "the previous page's title is untouched");
+    }
+
+    #[test]
+    fn a_video_in_the_small_player_is_its_tabs_address_everywhere() {
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let tok = tab1_token(port);
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(p, ""))).unwrap();
+        let load = |u: &str| get(&format!("/api/report-load?tab_id=1&url={}", u.replace(':', "%3A").replace('/', "%2F")), "");
+        let page = "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n";
+        let say = |tok: &str, title: &str, playing: &str| get(&format!("/api/report-title?tab_id=1&tok={tok}&title={title}&playing={playing}"), page);
+        let address = || json("/api/tabs")["tabs"][0]["url"].as_str().unwrap().to_string();
+        let video = "https://www.youtube.com/watch?v=abc_DEF-123";
+        load("https://www.youtube.com/");
+        say(&tok, "YouTube", "");
+        assert_eq!(address(), "https://www.youtube.com/");
+        say(&tok, "YouTube", "abc_DEF-123");
+        assert_eq!(address(), video);
+        say(&tok, "The%20video", "abc_DEF-123");
+        let recent = json("/api/recents");
+        assert_eq!((&recent["recents"][0]["url"], &recent["recents"][0]["title"]), (&video.into(), &"The video".into()), "a visit of its own");
+        assert_eq!(recent["recents"][1]["title"], "YouTube", "and the page around it keeps its name");
+        // Only a video's id counts, only on YouTube, and only from the tab itself.
+        for bad in ["https%3A%2F%2Fevil.example", "a%22b%3Cc%3Edef", ""] {
+            say(&tok, "T", bad);
+            assert_eq!(address(), "https://www.youtube.com/", "{bad}");
+        }
+        assert!(say("deadbeefdeadbeefdeadbeefdeadbeef", "T", "abc_DEF-123").starts_with("HTTP/1.1 403"));
+        assert_eq!(address(), "https://www.youtube.com/");
+        say(&tok, "T", "abc_DEF-123");
+        load("https://example.com/");
+        assert_eq!(address(), "https://example.com/");
+        // Closed while it plays, the tab comes back with the video.
+        load("https://www.youtube.com/");
+        get("/api/tabs/close?id=1", "");
+        assert_eq!(json("/api/tabs/closed")["closed"][0]["url"], video);
     }
 
     #[test]
