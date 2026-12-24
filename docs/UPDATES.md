@@ -30,23 +30,24 @@ Plain `http://` URLs are refused except loopback (used for local testing).
 
 ## Publish an update
 
-1. Bump `version` in `rust/Cargo.toml` (`[workspace.package]`) and build:
-   `cd rust && cargo build -p wolf-shell --release`
-2. Create the GitHub release `vX.Y.Z` and upload
-   `rust/target/release/wolf-shell.exe` as an asset (name it
-   `wolf-shell-windows-x86_64.exe`).
-3. Sign it and write the manifest:
+1. Bump `version` in `rust/Cargo.toml` (`[workspace.package]`) and merge to `main`.
+2. Push the tag `vX.Y.Z`. CI (`release-shell.yml`) builds the app, tests the
+   installers, and makes a **draft** release with `WolfLite.exe`, `install.ps1`,
+   the Linux packages and `SHA256SUMS`.
+3. Download `WolfLite.exe` from the draft, sign it and write the manifest:
 
    ```powershell
    cargo run -p wl-update --example sign -- `
      --key $env:USERPROFILE\.wolflite\update-signing.key `
      --product wolf-shell --version X.Y.Z --os windows --arch x86_64 `
-     --url https://github.com/Fleabag515/wolf-lite/releases/download/vX.Y.Z/wolf-shell-windows-x86_64.exe `
-     --file rust\target\release\wolf-shell.exe --notes "What changed" > latest.json
+     --url https://github.com/Fleabag515/wolf-lite/releases/download/vX.Y.Z/WolfLite.exe `
+     --file $env:USERPROFILE\Downloads\WolfLite.exe --notes "What changed" > latest.json
    ```
 
-4. Upload `latest.json` as an asset of the **same** release. It must be on the
+4. Upload `latest.json` to the **same** draft, then publish it. It must be the
    release GitHub marks "Latest", since the app reads `releases/latest/download`.
+   The README's download buttons and `install.ps1` read the same place, so they
+   always get the newest published release.
 
 Test without publishing: serve the exe and `latest.json` from a local web server
 and start the old build with `WOLF_UPDATE_URL=http://127.0.0.1:9000/latest.json`.
@@ -58,5 +59,6 @@ and start the old build with `WOLF_UPDATE_URL=http://127.0.0.1:9000/latest.json`
   has its own delta updater; deb/rpm need a hosted package repository.
 - The Firefox-based build: needs either our own manifest wired into Mozilla's
   update machinery or the same download-and-run-installer flow.
-- First-install experience (installer, download page); see the installer work.
+- A Windows installer you double-click. Today there's the bare `WolfLite.exe`, or
+  `install.ps1` pasted into PowerShell (see the README's Download section).
 - Code signing of the exe (Windows SmartScreen will warn on unsigned downloads).

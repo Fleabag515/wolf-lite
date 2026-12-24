@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60" viewBox="0 0 300 60" role="img" aria-label="Download WolfLite for Linux (.deb)">
+  <title>Download WolfLite for Linux (.deb)</title>
+  <!-- The README's download button (an image, since GitHub pages can't style real buttons). -->
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5a7cff"/>
+      <stop offset="1" stop-color="#3a56d4"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="299" height="59" rx="14" fill="url(#fill)" stroke="#2b43b0"/>
+  <rect x="1.5" y="1.5" width="297" height="57" rx="13" fill="none" stroke="#ffffff" stroke-opacity="0.2"/>
+  <g fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M34 15v19M26 27l8 8 8-8M24 44h20"/>
+  </g>
+  <g font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" fill="#ffffff">
+    <text x="62" y="28" font-size="20" font-weight="600">Download for Linux</text>
+    <text x="62" y="47" font-size="13" fill-opacity="0.85">Ubuntu, Linux Mint, Debian (.deb)</text>
+  </g>
+</svg>
