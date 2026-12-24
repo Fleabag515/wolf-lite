@@ -21,7 +21,9 @@ async function launch() {
   if (!exe) throw new Error("No Edge or Chrome found. Set WL_BROWSER to the browser's path.");
   if (typeof WebSocket !== "function") throw new Error("Node 22 or newer is needed (for its built-in WebSocket).");
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wolflite-live-"));
-  const child = spawn(exe, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
+  // Without that switched off, Edge tells Windows about its tabs, and they stay in Alt+Tab and
+  // the snap view as empty windows until Windows Explorer is restarted, even if it closes properly.
+  const child = spawn(exe, ["--headless=new", "--disable-features=msWindowTabManagerPublic", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
     "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--window-size=1440,900", "about:blank"], { stdio: "ignore" });
   let gone = false;
   child.once("exit", () => { gone = true; });
