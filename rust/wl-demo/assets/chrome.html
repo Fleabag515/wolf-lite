@@ -620,8 +620,15 @@ function openInActiveTab(path) {
   const a = activeTab();
   if (a) api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(ORIGIN + path));
 }
-$('historybtn').onclick = () => openInActiveTab('/history');
-$('setbtn').onclick = () => openInActiveTab('/settings');
+// Settings, History and the like get a tab of their own, so the page you are on stays. One
+// that is open already is shown instead of opening another.
+function openPage(path) {
+  const open = tabs.find(t => isInternal(t.url) && t.url && new URL(t.url).pathname === path);
+  if (open) api('/api/tabs/activate?id=' + open.id);
+  else api('/api/tabs/new?url=' + encodeURIComponent(ORIGIN + path));
+}
+$('historybtn').onclick = () => openPage('/history');
+$('setbtn').onclick = () => openPage('/settings');
 
 /* split view (SearchBrowser parity) */
 $('splitbtn').onclick = () => {
@@ -716,7 +723,7 @@ $('dimmore').onclick = () => setShelf(shelf === 'dim' ? null : 'dim');
 $('dimclose').onclick = $('shelfclose').onclick = () => setShelf(null);
 $('shelf').addEventListener('click', (e) => {
   const c = e.target.closest('[data-open]');
-  if (c) { openInActiveTab(c.dataset.open); setShelf(null); }
+  if (c) { openPage(c.dataset.open); setShelf(null); }
 });
 $('shelf').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.click(); });
 
