@@ -13,6 +13,8 @@ use serde_json::{json, Map, Value};
 /// The file name addon-shim.js gets inside an add-on.
 const SHIM: &str = "wolflite-shim.js";
 const SHIM_JS: &str = include_str!("../../assets/addon-shim.js");
+const BACKGROUND: &str = "wolflite-background.js";
+const PARTS_JS: &str = include_str!("../../assets/addon-parts.js");
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -163,12 +165,70 @@ fn service_worker(dir: &Path, bg: &Value) -> Result<Value, String> {
     }
     let own: Vec<String> = std::iter::once(SHIM.to_string()).chain(scripts).map(|s| json!(format!("/{}", s.trim_start_matches("./").trim_start_matches('/'))).to_string()).collect();
     let js = if module { own.iter().map(|s| format!("import {s};\n")).collect() } else { format!("importScripts({});\n", own.join(", ")) };
-    std::fs::write(dir.join("wolflite-background.js"), js).map_err(|e| e.to_string())?;
-    let mut out = json!({ "service_worker": "wolflite-background.js" });
+    let js = if module || bg["service_worker"].is_string() { js } else { with_parts(dir, js) };
+    std::fs::write(dir.join(BACKGROUND), js).map_err(|e| e.to_string())?;
+    let mut out = json!({ "service_worker": BACKGROUND });
     if module {
         out["type"] = json!("module");
     }
     Ok(out)
+}
+
+/// The files a bundler split off, to be loaded when needed: each starts by adding itself to
+/// a list named webpackChunk...
+fn parts(dir: &Path) -> Vec<String> {
+    fn look(dir: &Path, at: &str, deep: u8, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (name, path) = (e.file_name().to_string_lossy().into_owned(), e.path());
+            if path.is_dir() {
+                if deep > 0 {
+                    look(&path, &format!("{at}{name}/"), deep - 1, out);
+                }
+            } else if name.ends_with(".js") {
+                let mut start = Vec::new();
+                let _ = std::fs::File::open(&path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 300), &mut start));
+                let start = String::from_utf8_lossy(&start);
+                if ["webpackChunk", "rspackChunk"].iter().any(|w| start.find(w).is_some_and(|i| i < 120 && !start[..i].contains('{'))) {
+                    out.push(format!("{at}{name}"));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    look(dir, "/", 4, &mut out);
+    out.sort();
+    out
+}
+
+/// `js`, which starts a background made for a page, with what it takes to load its parts.
+fn with_parts(dir: &Path, js: String) -> String {
+    match parts(dir) {
+        p if p.is_empty() => js,
+        p => format!("{}{js}", PARTS_JS.replace("(PARTS);", &format!("({});", json!(p)))),
+    }
+}
+
+/// Tells one WolfLite's changes to add-ons from another's.
+pub fn changes() -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&(SHIM_JS, PARTS_JS), &mut h);
+    format!("{:x}", std::hash::Hasher::finish(&h))
+}
+
+/// Brings an add-on that an older WolfLite put in place up to date with this one's changes.
+/// Only WolfLite's own files are written, so the add-on keeps its id and its data.
+pub fn refresh(dir: &Path, firefox: bool) {
+    let put = |name: &str, new: &str| {
+        if std::fs::read(dir.join(name)).is_ok_and(|old| old != new.as_bytes()) {
+            let _ = std::fs::write(dir.join(name), new);
+        }
+    };
+    put(SHIM, SHIM_JS);
+    // Its last line is the one that loads the add-on's own scripts.
+    let old = std::fs::read_to_string(dir.join(BACKGROUND)).unwrap_or_default();
+    if let Some(last) = old.lines().last().filter(|l| firefox && l.starts_with("importScripts(")) {
+        put(BACKGROUND, &with_parts(dir, format!("{last}\n")));
+    }
 }
 
 /// The hosts an add-on may read and change: None for "all of them".
@@ -389,6 +449,26 @@ mod tests {
     }
     fn manifest(d: &Path) -> Value {
         read_json(&d.join("manifest.json")).unwrap()
+    }
+
+    #[test]
+    fn a_background_in_parts_can_load_them_and_an_installed_one_is_repaired() {
+        let part = "\"use strict\";(self.webpackChunkx=self.webpackChunkx||[]).push([[1],{}]);";
+        let files = [("manifest.json", r#"{ "manifest_version": 3, "name": "P", "version": "1", "background": { "scripts": ["bg.js"] } }"#), ("bg.js", "(()=>{ self.webpackChunkx })()"), ("chunk.a.js", part), ("locales/de.js", part), ("popup.js", "(()=>{let e})()")];
+        let d = unpacked("parts", &files);
+        adapt(&d).unwrap();
+        let bg = std::fs::read_to_string(d.join(BACKGROUND)).unwrap();
+        assert!(bg.contains(r#"(["/chunk.a.js","/locales/de.js"]);"#) && bg.ends_with("importScripts(\"/wolflite-shim.js\", \"/bg.js\");\n"), "{bg}");
+        // As WolfLite 0.2.3 left it.
+        std::fs::write(d.join(BACKGROUND), "importScripts(\"/wolflite-shim.js\", \"/bg.js\");\n").unwrap();
+        std::fs::write(d.join(SHIM), "old").unwrap();
+        refresh(&d, false);
+        assert!(std::fs::read_to_string(d.join(BACKGROUND)).unwrap().starts_with("importScripts"));
+        refresh(&d, true);
+        refresh(&d, true);
+        assert_eq!(std::fs::read_to_string(d.join(BACKGROUND)).unwrap(), bg);
+        assert_eq!(std::fs::read_to_string(d.join(SHIM)).unwrap(), SHIM_JS);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

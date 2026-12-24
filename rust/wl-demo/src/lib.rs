@@ -2701,9 +2701,9 @@ impl ServerHandle {
     }
 
     /// The add-ons the engine should have: its id for each, its folder, and whether it is on.
-    pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool)> {
+    pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool, bool)> {
         let a = &self.comps.addons;
-        a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on)).collect()
+        a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on, x.stale())).collect()
     }
 
     /// For when the engine gives an add-on another id than it had.

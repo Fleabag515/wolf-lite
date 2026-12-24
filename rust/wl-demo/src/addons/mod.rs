@@ -39,8 +39,21 @@ pub struct Addon {
     pub added: u64,
     /// A newer version that asks for more than you agreed to. It isn't used by itself.
     pub wants_more: String,
+    /// What the engine was last given: the version, with WolfLite's changes to it.
+    pub given: String,
     #[serde(flatten)]
     pub about: adapt::About,
+}
+
+impl Addon {
+    fn now(&self) -> String {
+        format!("{} {}", self.about.version, adapt::changes())
+    }
+    /// Its files are other ones than the engine was given. It goes on with the background it
+    /// has until it is given the add-on again.
+    pub fn stale(&self) -> bool {
+        self.on && self.given != self.now()
+    }
 }
 
 struct Waiting {
@@ -101,6 +114,9 @@ impl Addons {
                     let _ = std::fs::rename(&old, &dir);
                 }
             }
+        }
+        for a in &list {
+            adapt::refresh(&root.join(&a.key), a.from.starts_with("firefox:"));
         }
         // Leftovers: packages nobody said yes to, and versions that were replaced.
         for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -191,14 +207,18 @@ impl Addons {
             }
         }
         addon.added = now_secs();
+        addon.given = addon.now();
         self.list.lock().unwrap().push(addon.clone());
         self.save()?;
         Ok(addon)
     }
 
-    /// The engine gave the add-on it knew as `old` another id.
+    /// The engine was given the add-on it knew as `old` again, and knows it as `new`.
     pub fn renamed(&self, old: &str, new: &str) {
-        self.list.lock().unwrap().iter_mut().filter(|a| a.engine_id == old).for_each(|a| a.engine_id = new.to_string());
+        self.list.lock().unwrap().iter_mut().filter(|a| a.engine_id == old).for_each(|a| {
+            a.engine_id = new.to_string();
+            a.given = a.now();
+        });
         if let Err(e) = self.save() {
             eprintln!("WolfLite: {e}");
         }
