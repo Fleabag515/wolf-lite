@@ -3238,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "wl-adblock"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "adblock",
  "serde",
@@ -3247,7 +3247,7 @@ dependencies = [
 
 [[package]]
 name = "wl-demo"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "flate2",
  "getrandom 0.2.17",
@@ -3266,7 +3266,7 @@ dependencies = [
 
 [[package]]
 name = "wl-import"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "rusqlite",
  "serde",
@@ -3275,11 +3275,11 @@ dependencies = [
 
 [[package]]
 name = "wl-search"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "wl-session"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "lz4_flex",
  "serde",
@@ -3289,7 +3289,7 @@ dependencies = [
 
 [[package]]
 name = "wl-sponsorblock"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "csv",
  "serde",
@@ -3300,7 +3300,7 @@ dependencies = [
 
 [[package]]
 name = "wl-update"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "ed25519-compact",
  "getrandom 0.2.17",
@@ -3312,7 +3312,7 @@ dependencies = [
 
 [[package]]
 name = "wolf-shell"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gtk",
  "serde_json",
