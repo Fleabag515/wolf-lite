@@ -5,7 +5,7 @@
 //!
 //! Search predictions from the web come from [`web`], only when that setting is on.
 
-use crate::{Bookmark, HistoryEntry, TabInfo};
+use crate::{bookmarks::Bookmark, HistoryEntry, TabInfo};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -106,7 +106,7 @@ fn match_boost(words: &[String], title: &str, core: &str) -> Option<u64> {
 }
 
 /// Suggestions for `q` from history (newest first), bookmarks and open tabs.
-pub fn local(q: &str, history: &[HistoryEntry], bookmarks: &[Bookmark], tabs: &[TabInfo], now: u64) -> Local {
+pub fn local(q: &str, history: &[HistoryEntry], bookmarks: &[&Bookmark], tabs: &[TabInfo], now: u64) -> Local {
     let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Local::default();
@@ -363,7 +363,8 @@ mod tests {
     #[test]
     fn bookmarks_count_and_are_marked_and_local_pages_never_show() {
         let history = vec![h("http://127.0.0.1:8090/settings", "Settings", 0), h("https://docs.example/a", "Docs A", 50)];
-        let marks = vec![Bookmark { title: "Docs B".into(), url: "https://docs.example/b".into(), ts: 0 }];
+        let marks = Bookmark { title: "Docs B".into(), url: "https://docs.example/b".into(), ..Default::default() };
+        let marks = vec![&marks];
         let r = local("docs", &history, &marks, &[], NOW);
         assert_eq!(urls(&r.pages), ["https://docs.example/b", "https://docs.example/a"]);
         assert_eq!(r.pages[0].kind, "bookmark");

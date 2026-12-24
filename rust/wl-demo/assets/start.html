@@ -352,7 +352,8 @@ async function fill() {
   }).join('');
   $('recent').hidden = !recents.length;
 
-  const marks = (b.bookmarks || []).filter(m => safeUrl(m.url) !== '#').slice(0, 8);
+  const flat = (l) => l.flatMap(m => m.items ? flat(m.items) : m);
+  const marks = flat(b.bookmarks || []).filter(m => safeUrl(m.url) !== '#').slice(0, 8);
   $('chips').innerHTML = marks.map(m =>
     `<a class="chip" href="${esc(m.url)}" title="${esc(m.url)}">${mono(m.url, m.title)}<span>${esc(m.title || host(m.url))}</span></a>`).join('');
   $('marks').hidden = !marks.length;

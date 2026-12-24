@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use wl_adblock::BlockingEngine;
 
 pub mod addons;
+pub mod bookmarks;
 pub mod suggest;
 pub mod tabs;
 use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
@@ -107,6 +108,9 @@ pub struct Settings {
     /// Light, dark, or whatever the computer is set to.
     #[serde(default)]
     pub theme: Theme,
+    /// The bookmarks bar under the toolbar. Not set: it shows once there are bookmarks.
+    #[serde(default)]
+    pub bookmarks_bar: Option<bool>,
 }
 
 /// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
@@ -234,6 +238,7 @@ impl Default for Settings {
             remember_tabs: true,
             restore_tabs: false,
             theme: Theme::System,
+            bookmarks_bar: None,
         }
     }
 }
@@ -396,6 +401,9 @@ pub enum ShellCommand {
     ToolbarCheck,
 }
 
+/// The height of the window in logical px, kept up to date by the shell.
+pub static WINDOW_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TabInfo {
     pub id: u64,
@@ -431,13 +439,6 @@ impl TabInfo {
     fn shown(&self) -> TabInfo {
         TabInfo { url: self.address(), ..self.clone() }
     }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Bookmark {
-    pub title: String,
-    pub url: String,
-    pub ts: u64,
 }
 
 /// Commands the web-server sends to the native shell (tao/wry window owner).
@@ -671,7 +672,9 @@ pub struct Components {
     updated: bool,
     pub addons: addons::Addons,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
-    pub bookmarks: Mutex<Vec<Bookmark>>,
+    pub bookmarks: Mutex<bookmarks::Bookmarks>,
+    /// Counts what happened, for those who wait for it (/api/state).
+    news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
     /// Channel to the native shell — None in the standalone demo server.
     pub shell_tx: Option<Sender<ShellCommand>>,
@@ -712,7 +715,7 @@ impl Components {
                 .collect();
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
-        let bookmarks = BookmarksStore::load();
+        let bookmarks = bookmarks::Bookmarks::load();
         let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
         if after_update && !settings.remember_tabs {
             memory.forget_file(); // it was only for the restart
@@ -768,6 +771,7 @@ impl Components {
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
             addons: addons::Addons::load(),
             bookmarks: Mutex::new(bookmarks),
+            news: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
@@ -877,6 +881,39 @@ impl Components {
         n
     }
 
+    /// Something changed: whoever waits for news looks again.
+    fn touch(&self) {
+        *self.news.0.lock().unwrap() += 1;
+        self.news.1.notify_all();
+    }
+
+    fn toolbar_state(&self) -> serde_json::Value {
+        let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
+        serde_json::json!({ "tabs": self.shown_tabs(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar })
+    }
+
+    fn dim_state(&self) -> serde_json::Value {
+        let st = self.settings.lock().unwrap();
+        let level = if st.dim_on { st.dim_strength } else { 0 };
+        serde_json::json!({ "on": st.dim_on, "strength": st.dim_strength, "media": st.dim_media, "level": level })
+    }
+
+    fn update_state(&self) -> serde_json::Value {
+        let enabled = self.settings.lock().unwrap().update_check;
+        let st = self.update.lock().unwrap();
+        serde_json::json!({
+            "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
+            "available": st.available, "error": st.error, "busy": st.busy,
+            "progress": st.progress, "updated": self.updated, "password": update_kind() == wl_update::DEB,
+        })
+    }
+
+    /// Does the bookmarks bar show?
+    fn marks_bar(&self) -> bool {
+        let chosen = self.settings.lock().unwrap().bookmarks_bar;
+        chosen.unwrap_or_else(|| !self.bookmarks.lock().unwrap().tree().is_empty())
+    }
+
     /// The open tabs, each with the address to show for it.
     fn shown_tabs(&self) -> Vec<TabInfo> {
         self.tabs.lock().unwrap().iter().map(TabInfo::shown).collect()
@@ -897,7 +934,7 @@ impl Components {
     fn rebuild_index(&self) {
         let mut idx = seeded_index();
         let mut id = 5_000;
-        for b in self.bookmarks.lock().unwrap().iter() {
+        for b in self.bookmarks.lock().unwrap().all() {
             id += 1;
             idx.add(SearchDoc {
                 id,
@@ -1093,6 +1130,8 @@ thread_local! {
     /// Whether the response being written may be read cross-origin (only the few
     /// endpoints that scripts injected into web pages use). Set per request.
     static CORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the connection stays open for another request.
+    static KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Endpoints the scripts injected into *web pages* call. Everything else under
@@ -1161,16 +1200,21 @@ pub fn gate(route: &str, host: Option<&str>, origin: Option<&str>, site: Option<
     Ok(false)
 }
 
+/// The answer in one piece: in two, the second waits for the first to be acknowledged.
+fn send(stream: &mut TcpStream, head: String, body: &[u8]) {
+    let keep = KEEP.with(|k| k.get());
+    let mut out = format!("{head}Content-Length: {}\r\nConnection: {}\r\n\r\n", body.len(), if keep { "keep-alive" } else { "close" }).into_bytes();
+    out.extend_from_slice(body);
+    if stream.write_all(&out).is_err() {
+        KEEP.with(|k| k.set(false));
+    }
+}
+
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
     let cors = if CORS.with(|c| c.get()) { "Access-Control-Allow-Origin: *\r\n" } else { "" };
     // No framing (clickjacking), no MIME sniffing, no referrer leakage.
     let hardening = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{hardening}{cors}\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body.as_bytes());
+    send(stream, format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{hardening}{cors}"), body.as_bytes());
 }
 
 /// A picture that came with an add-on. An .svg can hold scripts: they never run, not even
@@ -1178,11 +1222,9 @@ fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str)
 fn respond_picture(stream: &mut TcpStream, picture: Option<(Vec<u8>, &'static str)>) {
     let Some((bytes, kind)) = picture else { return respond(stream, "404 Not Found", "text/plain", "no picture") };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n",
-        bytes.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&bytes);
+    send(stream, head, &bytes);
 }
 
 fn json_ok(stream: &mut TcpStream, value: serde_json::Value) {
@@ -1198,23 +1240,6 @@ fn is_openable_url(u: &str) -> bool {
     let l = u.to_ascii_lowercase();
     (l.starts_with("http://") && l.len() > 7 || l.starts_with("https://") && l.len() > 8 || l.starts_with("about:"))
         && !u.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-/// Persisted bookmarks (temp/wl-demo/bookmarks.json).
-pub struct BookmarksStore;
-
-impl BookmarksStore {
-    fn path() -> std::path::PathBuf {
-        data_dir().join("bookmarks.json")
-    }
-
-    pub fn load() -> Vec<Bookmark> {
-        load_json(&Self::path())
-    }
-
-    pub fn save(v: &[Bookmark]) -> std::io::Result<()> {
-        write_atomic(&Self::path(), &serde_json::to_vec_pretty(v)?)
-    }
 }
 
 /// The per-user folder that holds WolfLite's data: settings, bookmarks, imported
@@ -1475,13 +1500,33 @@ impl ImportedHistoryStore {
     }
 }
 
-fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
-    let mut stream = stream;
-    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
+/// One connection: requests one after another, until the other side is done or has been
+/// quiet for a minute. (A connection for each request cost more than most answers.)
+fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
+    stream.set_read_timeout(Some(Duration::from_secs(60))).ok();
+    stream.set_nodelay(true).ok();
+    let Ok(incoming) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(incoming);
+    loop {
+        KEEP.with(|k| k.set(false));
+        handle_request(&mut stream, &mut reader, comps);
+        if !KEEP.with(|k| k.get()) {
+            return;
+        }
+    }
+}
+
+/// Requests that change nothing the toolbar shows. After any other, it looks again.
+const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/page-defense", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon"];
+
+struct News<'a>(&'a Components);
+impl Drop for News<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+    }
+}
+
+fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStream>, comps: &Arc<Components>) {
     // Read at most this much of the request line / each header, and 64 KiB of
     // headers in total, so a client cannot make us buffer without limit.
     const LINE_CAP: u64 = 16 * 1024;
@@ -1500,6 +1545,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
     // Capture Content-Length (POST bodies) and the headers the gate needs.
     let mut content_length = 0usize;
     let (mut host, mut origin, mut site) = (None::<String>, None::<String>, None::<String>);
+    let mut keep = request_line.trim_end().ends_with("HTTP/1.1") && !request_line.starts_with("HEAD ");
     let mut line = String::new();
     let mut header_bytes = 0usize;
     loop {
@@ -1520,6 +1566,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             let v = v.trim().to_string();
             match k.trim().to_ascii_lowercase().as_str() {
                 "content-length" => content_length = v.parse().unwrap_or(0),
+                "connection" => keep &= !v.eq_ignore_ascii_case("close"),
                 "host" => host = Some(v),
                 "origin" => origin = Some(v),
                 "sec-fetch-site" => site = Some(v),
@@ -1554,6 +1601,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             .read_to_string(&mut body)
             .ok();
     }
+    KEEP.with(|k| k.set(keep && body.len() == content_length));
+    let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
     match route {
         "/" => respond(
@@ -1767,6 +1816,33 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
+        // What the toolbar shows. ?seen=MARK, the mark of what you have: the answer comes when
+        // there is something else, or after a while.
+        "/api/state" => {
+            let seen = query_get(&params, "seen").unwrap_or("");
+            let until = std::time::Instant::now() + Duration::from_secs(25);
+            let (mark, mut state) = loop {
+                let news = *comps.news.0.lock().unwrap();
+                let state = comps.toolbar_state();
+                let mark = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    state.to_string().hash(&mut h);
+                    format!("{:x}", h.finish())
+                };
+                if mark != seen || std::time::Instant::now() >= until {
+                    break (mark, state);
+                }
+                // (The time limit is for what changes without a request, such as a download.)
+                let n = comps.news.0.lock().unwrap();
+                if *n == news {
+                    let _ = comps.news.1.wait_timeout(n, Duration::from_millis(500));
+                }
+            };
+            state["mark"] = mark.into();
+            json_ok(&mut stream, state);
         }
 
         "/api/tabs" => {
@@ -2098,7 +2174,8 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             if let Some(tx) = &comps.shell_tx {
                 let _ = tx.send(ShellCommand::ChromeOverlay { rect });
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            // (how tall the window is, for a panel that may not be taller)
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "height": WINDOW_HEIGHT.load(std::sync::atomic::Ordering::Relaxed) }));
         }
 
         "/api/window/chrome" => {
@@ -2110,56 +2187,52 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
         }
 
         "/api/bookmarks" => {
-            let bookmarks = comps.bookmarks.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "bookmarks": bookmarks }));
+            let on = comps.marks_bar();
+            let bs = comps.bookmarks.lock().unwrap();
+            json_ok(&mut stream, serde_json::json!({ "bookmarks": bs.tree(), "bar": on }));
         }
 
-        "/api/bookmarks/toggle" => {
-            let url = query_get(&params, "url").unwrap_or("").to_string();
-            let title = query_get(&params, "title").unwrap_or("").to_string();
-            if url.is_empty() {
-                return json_err(&mut stream, "missing ?url=");
-            }
-            let now = std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let outcome = {
+        // add ?url=&title=&in=FOLDER, folder ?title=&in=, edit ?id=&title=&url=,
+        // move ?id=&in=&before=ID (0: last), remove ?id=
+        "/api/bookmarks/add" | "/api/bookmarks/folder" | "/api/bookmarks/edit" | "/api/bookmarks/move" | "/api/bookmarks/remove" => {
+            let text = |k| query_get(&params, k);
+            let num = |k| text(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let done = {
                 let mut bs = comps.bookmarks.lock().unwrap();
-                let before = bs.clone();
-                let added = match bs.iter().position(|b| b.url == url) {
-                    Some(i) => {
-                        bs.remove(i);
-                        false
-                    }
-                    None => {
-                        bs.insert(0, Bookmark { title: if title.is_empty() { url.clone() } else { title }, url: url.clone(), ts: now });
-                        true
-                    }
-                };
-                // Save while still holding the lock so two quick changes can't
-                // write an older snapshot last; undo the change if it didn't save.
-                match BookmarksStore::save(&bs) {
-                    Ok(()) => Ok(added),
-                    Err(e) => {
-                        *bs = before;
-                        Err(e)
-                    }
+                match route.rsplit('/').next() {
+                    Some("add") => bs.add(text("title").unwrap_or(""), text("url").unwrap_or(""), num("in")),
+                    Some("folder") => bs.add_folder(text("title").unwrap_or(""), num("in")),
+                    Some("edit") => bs.edit(num("id"), text("title"), text("url")),
+                    Some("move") => bs.put(num("id"), num("in"), num("before")),
+                    _ => bs.remove(num("id")),
                 }
             };
-            match outcome {
-                Ok(added) => {
+            match done {
+                Ok(id) => {
                     comps.rebuild_index();
-                    json_ok(&mut stream, serde_json::json!({ "ok": true, "bookmarked": added }));
+                    json_ok(&mut stream, serde_json::json!({ "ok": true, "id": id }));
                 }
-                Err(e) => json_err(&mut stream, &format!("could not save bookmarks: {e}")),
+                Err(e) => json_err(&mut stream, &e),
+            }
+        }
+
+        // The bookmarks bar under the toolbar: ?on=0|1
+        "/api/bookmarks/bar" => {
+            let saved = {
+                let mut st = comps.settings.lock().unwrap();
+                st.bookmarks_bar = Some(query_get(&params, "on") == Some("1"));
+                st.save()
+            };
+            match saved {
+                Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
+                Err(e) => json_err(&mut stream, &format!("could not save settings: {e}")),
             }
         }
 
         "/api/bookmarks/check" => {
-            let url = query_get(&params, "url").unwrap_or("");
-            let marked = comps.bookmarks.lock().unwrap().iter().any(|b| b.url == url);
-            json_ok(&mut stream, serde_json::json!({ "bookmarked": marked }));
+            let bs = comps.bookmarks.lock().unwrap();
+            let it = bs.of(query_get(&params, "url").unwrap_or(""));
+            json_ok(&mut stream, serde_json::json!({ "bookmarked": it.is_some(), "id": it.map(|b| b.0.id), "title": it.map(|b| &b.0.title), "in": it.map(|b| b.1) }));
         }
 
         "/api/current-url" => {
@@ -2254,7 +2327,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 let history = comps.history.lock().unwrap();
                 let bookmarks = comps.bookmarks.lock().unwrap();
                 let tabs = comps.shown_tabs();
-                suggest::local(q, &history, &bookmarks, &tabs, now_secs())
+                suggest::local(q, &history, &bookmarks.all(), &tabs, now_secs())
             };
             let web = comps.settings.lock().unwrap().search_suggestions && suggest::web::should_ask(q);
             json_ok(&mut stream, serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web }));
@@ -2475,16 +2548,15 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 }
                 st.clone()
             };
-            let level = if snapshot.dim_on { snapshot.dim_strength } else { 0 };
             if route == "/api/dim/set" {
+                let level = if snapshot.dim_on { snapshot.dim_strength } else { 0 };
                 if let Some(tx) = &comps.shell_tx {
                     let _ = tx.send(ShellCommand::Dim { level, media: snapshot.dim_media });
                 }
             }
-            json_ok(&mut stream, serde_json::json!({
-                "on": snapshot.dim_on, "strength": snapshot.dim_strength, "media": snapshot.dim_media,
-                "level": level, "error": save_error
-            }));
+            let mut state = comps.dim_state();
+            state["error"] = save_error.into();
+            json_ok(&mut stream, state);
         }
 
         // Updates: GET state (no network), /check runs a check now,
@@ -2531,13 +2603,11 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                     }
                 };
             }
-            let enabled = comps.settings.lock().unwrap().update_check;
-            let st = comps.update.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({
-                "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
-                "available": st.available, "error": st.error.clone().or(update_save_error), "busy": st.busy,
-                "progress": st.progress, "updated": comps.updated, "password": update_kind() == wl_update::DEB,
-            }));
+            let mut state = comps.update_state();
+            if let (true, Some(e)) = (state["error"].is_null(), update_save_error) {
+                state["error"] = e.into();
+            }
+            json_ok(&mut stream, state);
         }
 
         "/api/history" => {
@@ -2568,22 +2638,12 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
                 Ok(d) => d,
                 Err(e) => return json_err(&mut stream, &e),
             };
-            let (mut b_added, mut h_added) = (0usize, 0usize);
+            let (b_seen, mut b_added, mut h_added) = (data.bookmarks.len(), 0usize, 0usize);
             let mut save_errors: Vec<String> = Vec::new();
             if !data.bookmarks.is_empty() {
-                let mut bs = comps.bookmarks.lock().unwrap();
-                let before = bs.clone();
-                let mut seen: std::collections::HashSet<String> = bs.iter().map(|b| b.url.clone()).collect();
-                for it in &data.bookmarks {
-                    if seen.insert(it.url.clone()) {
-                        bs.push(Bookmark { title: it.title.clone(), url: it.url.clone(), ts: it.ts });
-                        b_added += 1;
-                    }
-                }
-                if let Err(e) = BookmarksStore::save(&bs) {
-                    *bs = before;
-                    b_added = 0;
-                    save_errors.push(format!("could not save bookmarks: {e}"));
+                match comps.bookmarks.lock().unwrap().import(data.bookmarks) {
+                    Ok(n) => b_added = n,
+                    Err(e) => save_errors.push(e),
                 }
             }
             if !data.history.is_empty() {
@@ -2610,7 +2670,7 @@ fn handle_client(stream: TcpStream, comps: &Arc<Components>) {
             }
             json_ok(&mut stream, serde_json::json!({
                 "ok": true,
-                "bookmarks_seen": data.bookmarks.len(), "bookmarks_added": b_added,
+                "bookmarks_seen": b_seen, "bookmarks_added": b_added,
                 "history_seen": data.history.len(), "history_added": h_added,
             }));
         }
@@ -2759,6 +2819,11 @@ impl ServerHandle {
         move |old, new| c.addons.renamed(old, new)
     }
 
+    /// Does the toolbar start with the bookmarks bar under it?
+    pub fn marks_bar(&self) -> bool {
+        self.comps.marks_bar()
+    }
+
     /// WolfLite is closing: write down what is open.
     pub fn closing(&self) {
         self.comps.save_tabs(true);
@@ -2833,9 +2898,8 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"two");
         assert!(!d.join("atomic.json.tmp").exists(), "no temp file left behind");
         // settings and bookmarks round-trip through the new location
-        let b = vec![Bookmark { title: "t".into(), url: "https://a.test".into(), ts: 1 }];
-        BookmarksStore::save(&b).unwrap();
-        assert_eq!(BookmarksStore::load().len(), 1);
+        bookmarks::Bookmarks::load().add("t", "https://a.test", 0).unwrap();
+        assert_eq!(bookmarks::Bookmarks::load().tree().len(), 1);
         assert!(d.join("bookmarks.json").is_file());
         let _ = std::fs::remove_file(&f);
     }
@@ -2918,7 +2982,7 @@ pub(crate) mod tests {
         let f = d.join("bookmarks.json");
         let original = br#"[{"title":"Important","url":"https://keep.me","ts":1},{"title":"Also"#; // truncated mid-entry
         std::fs::write(&f, original).unwrap();
-        let loaded: Vec<Bookmark> = load_json(&f);
+        let loaded: Vec<bookmarks::Bookmark> = load_json(&f);
         assert!(loaded.is_empty());
         // the user's bytes still exist, next to where the new file will go
         let kept: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".corrupt-")).collect();
@@ -2935,9 +2999,9 @@ pub(crate) mod tests {
         let d = scratch("bom");
         let f = d.join("b.json");
         std::fs::write(&f, b"\xEF\xBB\xBF[{\"title\":\"A\",\"url\":\"https://a.test\",\"ts\":1}]").unwrap();
-        assert_eq!(load_json::<Vec<Bookmark>>(&f).len(), 1, "BOM accepted");
+        assert_eq!(load_json::<Vec<bookmarks::Bookmark>>(&f).len(), 1, "BOM accepted");
         std::fs::write(&f, b"   \n").unwrap();
-        assert!(load_json::<Vec<Bookmark>>(&f).is_empty());
+        assert!(load_json::<Vec<bookmarks::Bookmark>>(&f).is_empty());
         assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("corrupt")), "an empty file is not 'corrupt'");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2963,14 +3027,14 @@ pub(crate) mod tests {
                 let f = f.clone();
                 std::thread::spawn(move || {
                     for j in 0..25 {
-                        let v = vec![Bookmark { title: format!("t{i}-{j}"), url: format!("https://{i}.test/{j}"), ts: 1 }];
+                        let v = vec![bookmarks::Bookmark { title: format!("t{i}-{j}"), url: format!("https://{i}.test/{j}"), ..Default::default() }];
                         write_atomic(&f, &serde_json::to_vec(&v).unwrap()).expect("save must not fail");
                     }
                 })
             })
             .collect();
         handles.into_iter().for_each(|h| h.join().unwrap());
-        let last: Vec<Bookmark> = serde_json::from_slice(&std::fs::read(&f).unwrap()).expect("file is always valid JSON");
+        let last: Vec<bookmarks::Bookmark> = serde_json::from_slice(&std::fs::read(&f).unwrap()).expect("file is always valid JSON");
         assert_eq!(last.len(), 1);
         assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temp files left");
         let _ = std::fs::remove_dir_all(&d);
@@ -2979,10 +3043,107 @@ pub(crate) mod tests {
     fn request(port: u16, raw: &str) -> String {
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        s.write_all(raw.as_bytes()).unwrap();
+        // (HTTP/1.0: one request, so that the end of the answer is the end of the connection)
+        s.write_all(raw.replacen(" HTTP/1.1", " HTTP/1.0", 1).as_bytes()).unwrap();
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
         out
+    }
+
+    /// The next answer on a connection that stays open.
+    fn next_answer(r: &mut BufReader<std::net::TcpStream>) -> (String, serde_json::Value) {
+        let (mut head, mut len) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            assert!(r.read_line(&mut line).unwrap() > 0, "closed after {head}");
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                len = n.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+            head += &line;
+        }
+        let mut body = vec![0; len];
+        r.read_exact(&mut body).unwrap();
+        (head, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    #[test]
+    fn a_connection_takes_one_request_after_another() {
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let body = r#"{"click":"popout"}"#;
+        write!(s, "GET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\nPOST /api/youtube/set HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let (head, v) = next_answer(&mut r);
+        assert!(head.contains("Connection: keep-alive") && v["tabs"].is_array(), "{head}");
+        assert_eq!(next_answer(&mut r).1["click"], "popout");
+        // What is refused before its body was read ends the connection: the rest isn't a request.
+        let two = format!("GET /api/history/clear HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Length: 60\r\n\r\nGET /api/tabs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        s.write_all(two.as_bytes()).unwrap();
+        let mut rest = String::new();
+        r.read_to_string(&mut rest).unwrap();
+        assert!(rest.starts_with("HTTP/1.1 403") && rest.contains("Connection: close") && rest.matches("HTTP/1.1").count() == 1, "{rest}");
+    }
+
+    #[test]
+    fn the_toolbar_hears_of_a_change_at_once_and_of_nothing_else() {
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let get = |p: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        let state = |seen: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(&format!("/api/state?seen={seen}")))).unwrap();
+        let first = state("");
+        assert!(first["tabs"].is_array() && first["dim"]["strength"].is_u64() && first["update"]["current"] == APP_VERSION);
+        let mark = first["mark"].as_str().unwrap().to_string();
+        let (tx, rx) = mpsc::channel();
+        let m = mark.clone();
+        std::thread::spawn(move || {
+            let r = request(port, &format!("GET /api/state?seen={m} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+            tx.send((std::time::Instant::now(), r)).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(700)).is_err(), "nothing new: no answer yet");
+        let changed = std::time::Instant::now();
+        get("/api/dim/set?on=1&strength=33");
+        let (at, r) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
+        assert_eq!(v["dim"]["strength"], 33);
+        assert_ne!(v["mark"], mark.as_str());
+        assert!(at - changed < Duration::from_millis(400), "{:?}", at - changed);
+        get("/api/dim/set?on=0");
+        // It is for WolfLite's own toolbar only.
+        assert!(request(port, &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n\r\n")).starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn bookmarks_are_kept_in_folders_by_requests_from_wolflite_only() {
+        let _turn = tabs::tests::turn();
+        let _ = std::fs::remove_file(data_dir().join("bookmarks.json"));
+        let port = start_server();
+        let raw = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let get = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&raw(p, ""))).unwrap();
+        assert_eq!(get("/api/bookmarks")["bar"], false, "no bar while there is nothing on it");
+        let folder = get("/api/bookmarks/folder?title=Work%20stuff")["id"].as_u64().unwrap();
+        let page = get(&format!("/api/bookmarks/add?url=https%3A%2F%2Fa.test%2F&title=A&in={folder}"))["id"].as_u64().unwrap();
+        let v = get("/api/bookmarks");
+        assert_eq!((&v["bar"], &v["bookmarks"][0]["title"], &v["bookmarks"][0]["items"][0]["title"]), (&true.into(), &"Work stuff".into(), &"A".into()));
+        let c = get("/api/bookmarks/check?url=https%3A%2F%2Fa.test%2F");
+        assert_eq!((&c["bookmarked"], &c["id"], &c["in"], &c["title"]), (&true.into(), &page.into(), &folder.into(), &"A".into()));
+        assert_eq!(get(&format!("/api/bookmarks/move?id={page}&in=0"))["ok"], true);
+        assert_eq!(get(&format!("/api/bookmarks/edit?id={page}&title=Better"))["ok"], true);
+        assert_eq!(get("/api/bookmarks/check?url=https%3A%2F%2Fa.test%2F")["title"], "Better");
+        assert_eq!(get("/api/suggest?q=better")["pages"][0]["url"], "https://a.test/", "found from the address bar");
+        assert!(get("/api/bookmarks/add?url=javascript%3Aalert(1)")["error"].is_string());
+        get("/api/bookmarks/bar?on=0");
+        assert_eq!(get("/api/state")["bar"], false);
+        for p in ["", "/add?url=https%3A%2F%2Fb.test%2F", "/remove?id=1", "/bar?on=1"] {
+            assert!(raw(&format!("/api/bookmarks{p}"), "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"), "{p}");
+        }
+        assert_eq!(get(&format!("/api/bookmarks/remove?id={folder}"))["ok"], true);
+        assert_eq!(get(&format!("/api/bookmarks/remove?id={page}"))["ok"], true);
+        assert_eq!(get("/api/bookmarks")["bookmarks"], serde_json::json!([]));
     }
 
     fn start_server() -> u16 {

@@ -47,6 +47,8 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
         (0x54, true) => Some("reopen"), // Shift+T: the tab closed last
         (0x57, false) => Some("w"),     // W: close tab
         (0x4C, false) => Some("l"),     // L: address bar
+        (0x44, false) => Some("d"),     // D: bookmark this page
+        (0x42, true) => Some("bar"),    // Shift+B: the bookmarks bar
         _ => None,
     }
 }
@@ -199,12 +201,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ctrl_t_w_l_and_ctrl_shift_t_are_shortcuts() {
+    fn the_toolbars_shortcuts_work_in_pages_and_nothing_else_is_taken() {
         assert_eq!(shortcut(0x54, true, false, false), Some("t"));
         assert_eq!(shortcut(0x57, true, false, false), Some("w"));
         assert_eq!(shortcut(0x4C, true, false, false), Some("l"));
         assert_eq!(shortcut(0x54, false, false, false), None, "a plain T is typing");
         assert_eq!(shortcut(0x54, true, true, false), Some("reopen"));
+        assert_eq!((shortcut(0x44, true, false, false), shortcut(0x42, true, true, false)), (Some("d"), Some("bar")), "bookmarks");
+        assert_eq!((shortcut(0x44, true, true, false), shortcut(0x42, true, false, false)), (None, None));
         assert_eq!(shortcut(0x57, true, true, false), None, "Ctrl+Shift+W is something else");
         assert_eq!(shortcut(0x4C, true, false, true), None, "Ctrl+Alt (AltGr) types a character");
         assert_eq!(shortcut(0x52, true, false, false), None, "Ctrl+R stays with WebView2");

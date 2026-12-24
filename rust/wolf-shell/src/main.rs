@@ -69,6 +69,8 @@ fn is_hidden() -> bool {
 /// window DPI factor in apply_layout; the extensions shelf can grow it at
 /// runtime via /api/window/chrome?h=N.
 const CHROME_HEIGHT: u32 = 84;
+/// The bookmarks bar under it: --marks-h in the same file.
+const MARKS_HEIGHT: u32 = 34;
 
 /// Where child webviews live.
 /// Windows/macOS: native children of the window (no container needed).
@@ -378,7 +380,7 @@ fn main() {
     let chrome = attach(
         engine(WebViewBuilder::with_web_context(&mut web_context))
             .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
-            .with_initialization_script(&format!("window.WL_PORT={PORT};")),
+            .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_BAR={};", server.marks_bar())),
         &window,
         &container,
     )
@@ -391,7 +393,7 @@ fn main() {
     let mut state = ShellState {
         split_right: None,
         active: first,
-        chrome_h: CHROME_HEIGHT,
+        chrome_h: CHROME_HEIGHT + if server.marks_bar() { MARKS_HEIGHT } else { 0 },
         dim: dim0,
         dim_media: dim_media0,
         container,
@@ -910,6 +912,7 @@ fn apply_layout(
     size: tao::dpi::PhysicalSize<u32>,
     scale: f64,
 ) {
+    wl_demo::WINDOW_HEIGHT.store((size.height as f64 / scale) as u32, std::sync::atomic::Ordering::Relaxed);
     // A fullscreen page covers the whole window, which then covers the screen.
     if let Some(e) = state.fullscreen.and_then(|f| tabs.get(&f)) {
         place(&state.container, &e.webview, 0, 0, size.width, size.height, scale);

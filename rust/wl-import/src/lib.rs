@@ -33,6 +33,8 @@ pub struct Item {
     pub title: String,
     pub url: String,
     pub ts: u64,
+    /// The folder a bookmark was in, outermost first. Empty for the bookmarks bar itself.
+    pub folder: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -235,9 +237,12 @@ pub fn parse_profiles_ini(ini: &str) -> Vec<(String, String, bool)> {
     out
 }
 
-/// Flatten a Chromium `Bookmarks` JSON file.
+const OTHER: &str = "Other bookmarks";
+const MOBILE: &str = "Mobile bookmarks";
+
+/// The bookmarks in a Chromium `Bookmarks` JSON file, each with the folder it is in.
 pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
-    fn walk(v: &serde_json::Value, out: &mut Vec<Item>) {
+    fn walk(v: &serde_json::Value, folder: &[String], out: &mut Vec<Item>) {
         match v["type"].as_str() {
             Some("url") => {
                 if let Some(url) = v["url"].as_str().filter(|u| is_web_url(u)) {
@@ -246,12 +251,16 @@ pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
                         title: v["name"].as_str().unwrap_or(url).to_string(),
                         url: url.to_string(),
                         ts: webkit_to_unix(added),
+                        folder: folder.to_vec(),
                     });
                 }
             }
             _ => {
-                if let Some(kids) = v["children"].as_array() {
-                    kids.iter().for_each(|k| walk(k, out));
+                for k in v["children"].as_array().into_iter().flatten() {
+                    match (k["type"].as_str(), k["name"].as_str()) {
+                        (Some("folder"), Some(name)) => walk(k, &[folder, &[name.to_string()]].concat(), out),
+                        _ => walk(k, folder, out),
+                    }
                 }
             }
         }
@@ -259,7 +268,14 @@ pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
     let mut out = Vec::new();
     if let Ok(root) = serde_json::from_str::<serde_json::Value>(json) {
         if let Some(roots) = root["roots"].as_object() {
-            roots.values().for_each(|r| walk(r, &mut out));
+            for (name, r) in roots {
+                let folder = match name.as_str() {
+                    "bookmark_bar" => vec![],
+                    "synced" => vec![MOBILE.to_string()],
+                    _ => vec![OTHER.to_string()],
+                };
+                walk(r, &folder, &mut out);
+            }
         }
     }
     out
@@ -304,16 +320,43 @@ fn firefox_bookmark_count(dir: &Path) -> Option<usize> {
 fn firefox_bookmarks(dir: &Path) -> Result<Vec<Item>, String> {
     let (conn, files) = open_copy(&dir.join("places.sqlite"))?;
     let r = (|| -> rusqlite::Result<Vec<Item>> {
+        // Each folder: its name, and the folder it is in. The outermost ones have fixed marks.
+        let mut folders = std::collections::HashMap::new();
+        let mut st = conn.prepare("SELECT id, parent, COALESCE(title, ''), COALESCE(guid, '') FROM moz_bookmarks WHERE type = 2")?;
+        for f in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, (r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))))?.flatten() {
+            folders.insert(f.0, f.1);
+        }
+        // None: under "tags", which lists bookmarks that are somewhere else too.
+        let path = |mut id: i64| {
+            let mut out = Vec::new();
+            for _ in 0..100 {
+                let Some((parent, name, guid)) = folders.get(&id) else { break };
+                match guid.as_str() {
+                    "root________" | "toolbar_____" => break,
+                    "tags________" => return None,
+                    "menu________" => out.push("Bookmarks menu".to_string()),
+                    "unfiled_____" => out.push(OTHER.to_string()),
+                    "mobile______" => out.push(MOBILE.to_string()),
+                    _ => out.push(name.clone()),
+                }
+                id = *parent;
+            }
+            out.reverse();
+            Some(out)
+        };
         let mut st = conn.prepare(
-            "SELECT COALESCE(b.title, p.title, p.url), p.url, COALESCE(b.dateAdded, 0)
+            "SELECT COALESCE(b.title, p.title, p.url), p.url, COALESCE(b.dateAdded, 0), b.parent
              FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk
-             WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')",
+             WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%') ORDER BY b.parent, b.position",
         )?;
         let rows = st.query_map([], |r| {
-            Ok(Item { title: r.get(0)?, url: r.get(1)?, ts: (r.get::<_, i64>(2)?.max(0) / 1_000_000) as u64 })
+            Ok(path(r.get(3)?).map(|folder| (folder, r.get(0), r.get(1), r.get::<_, i64>(2))))
         })?;
+        let rows = rows.flatten().flatten().map(|(folder, title, url, added)| {
+            Ok(Item { title: title?, url: url?, ts: (added?.max(0) / 1_000_000) as u64, folder })
+        });
         // one unreadable row must not abort the whole import
-        Ok(rows.filter_map(Result::ok).collect())
+        Ok(rows.filter_map(|r: rusqlite::Result<Item>| r.ok()).collect())
     })();
     drop(conn);
     cleanup(files);
@@ -338,7 +381,7 @@ fn query_history(dir: &Path, firefox: bool, limit: usize) -> Result<Vec<Item>, S
         let rows = st.query_map([limit as i64], |r| {
             let t: i64 = r.get(2)?;
             let ts = if div == 1 { (t / 1_000_000).max(0) as u64 } else { webkit_to_unix(t) };
-            Ok(Item { title: r.get(0)?, url: r.get(1)?, ts })
+            Ok(Item { title: r.get(0)?, url: r.get(1)?, ts, folder: vec![] })
         })?;
         // one unreadable row must not abort the whole import
         Ok(rows.filter_map(Result::ok).collect())
@@ -380,14 +423,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chromium_bookmarks_flatten_nested_folders() {
+    fn chromium_bookmarks_come_with_their_folders() {
         let j = r#"{"roots":{"bookmark_bar":{"type":"folder","children":[
             {"type":"url","name":"Rust","url":"https://rust-lang.org","date_added":"13300000000000000"},
-            {"type":"folder","children":[{"type":"url","name":"Local","url":"chrome://settings"},
+            {"type":"folder","name":"Dev","children":[{"type":"url","name":"Local","url":"chrome://settings"},
                                         {"type":"url","name":"GH","url":"https://github.com"}]}]},
-            "other":{"type":"folder","children":[]}}}"#;
+            "other":{"type":"folder","name":"x","children":[{"type":"folder","name":"In","children":[{"type":"url","name":"O","url":"https://o.test"}]}]}}}"#;
         let b = parse_chromium_bookmarks(j);
-        assert_eq!(b.len(), 2, "chrome:// urls are skipped");
+        assert_eq!(b.len(), 3, "chrome:// urls are skipped");
+        assert_eq!(b.iter().map(|b| b.folder.join("/")).collect::<Vec<_>>(), ["", "Dev", "Other bookmarks/In"]);
         assert_eq!(b[0].url, "https://rust-lang.org");
         assert!(b[0].ts > 1_600_000_000);
     }
@@ -429,9 +473,11 @@ mod tests {
 
         let f = Connection::open(dir.join("places.sqlite")).unwrap();
         f.execute_batch("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);
-            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER);
+            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER,parent INTEGER,position INTEGER,guid TEXT);
             INSERT INTO moz_places VALUES(1,'https://f.test','F',1700000000000000);
-            INSERT INTO moz_bookmarks VALUES(1,1,1,'Fav',1700000000000000);").unwrap();
+            INSERT INTO moz_bookmarks VALUES(1,2,NULL,'',0,0,0,'root________'),(2,2,NULL,'menu',0,1,0,'menu________'),(3,2,NULL,'toolbar',0,1,1,'toolbar_____'),
+              (4,2,NULL,'tags',0,1,2,'tags________'),(5,2,NULL,'News',0,3,0,'abc'),(6,2,NULL,'a tag',0,4,0,'def'),
+              (11,1,1,'Fav',1700000000000000,5,0,'g'),(12,1,1,NULL,1700000000000000,6,0,'h');").unwrap();
         drop(f);
         assert_eq!(query_history(&dir, true, 10).unwrap()[0].ts, 1_700_000_000);
         assert_eq!(firefox_bookmarks(&dir).unwrap()[0].title, "Fav");
@@ -464,7 +510,7 @@ Path=abc.default
 ").unwrap();
         let c = Connection::open(ff.join("abc.default/places.sqlite")).unwrap();
         c.execute_batch("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);
-            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER);").unwrap();
+            CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,title TEXT,dateAdded INTEGER,parent INTEGER,position INTEGER,guid TEXT);").unwrap();
         drop(c);
 
         let found = scan_candidates(&linux_candidates(&home, &home.join(".config")));
