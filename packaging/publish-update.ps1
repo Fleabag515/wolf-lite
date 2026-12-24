@@ -24,17 +24,15 @@ if (-not (Test-Path $Key)) { throw "The private key is not at $Key." }
 
 # The GitHub login that git already uses. It is only sent to GitHub, and never shown.
 function Get-GitHubLogin {
-    $start = New-Object Diagnostics.ProcessStartInfo("git", "credential fill")
-    $start.UseShellExecute = $false
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $git = [Diagnostics.Process]::Start($start)
-    $git.StandardInput.Write("protocol=https`nhost=github.com`n`n")
-    $git.StandardInput.Close()
-    $answer = $git.StandardOutput.ReadToEnd()
-    $git.WaitForExit()
-    if ($answer -notmatch '(?m)^password=(.+)$') { throw "git has no GitHub login on this computer." }
-    $Matches[1].Trim()
+    # Asked for from a file: text sent to a program directly can start with an invisible
+    # mark (depending on the terminal), and git refuses that.
+    $question = [IO.Path]::GetTempFileName()
+    [IO.File]::WriteAllText($question, "protocol=https`nhost=github.com`n`n")
+    $answer = cmd /c "git credential fill < `"$question`""
+    Remove-Item $question
+    $line = @($answer) -like "password=*" | Select-Object -First 1
+    if (-not $line) { throw "git has no GitHub login on this computer." }
+    $line.Substring("password=".Length)
 }
 $login = "Bearer $(Get-GitHubLogin)"
 $asJson = @{ Authorization = $login; Accept = "application/vnd.github+json" }
