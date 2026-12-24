@@ -796,7 +796,7 @@ fn handle_command(
             let proxy = state.proxy.clone();
             let builder = engine(WebViewBuilder::with_web_context(&mut state.web_context))
                 .with_url(&url)
-                .with_initialization_script(addons::MEASURE)
+                .with_initialization_script(addons::WINDOW)
                 .with_focused(false) // not before it is shown
                 .with_ipc_handler(move |m: wry::http::Request<String>| {
                     if let Some((width, height)) = addons::size(m.body()) {
