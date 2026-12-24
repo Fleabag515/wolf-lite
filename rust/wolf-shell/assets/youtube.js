@@ -400,6 +400,12 @@
     ".ytp-player-minimized:hover .ytp-chrome-bottom { opacity: 1 !important; }\n" +
     ".ytp-player-minimized :is(.ytp-fullscreen-button, .ytp-subtitles-button) { display: inline-block !important; }\n" +
     ".ytp-player-minimized .ytp-chrome-bottom .ytp-progress-bar-container { display: none !important; }\n" +
+    // The slider goes above those buttons: they reach down over it and left one row of
+    // pixels to grab. It gets a zone of 16 px for the mouse. YouTube's own zone comes and
+    // goes, and grows over the buttons once the mouse is in it.
+    ".ytp-player-minimized > .ytp-progress-bar-container { z-index: 101 !important; }\n" +
+    ".ytp-player-minimized .ytp-progress-bar::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 16px; }\n" +
+    ".ytp-player-minimized .ytp-progress-bar-padding { height: 16px !important; }\n" +
     ".ytp-player-minimized .ytx-mini-button { display: none !important; }\n";
 
   var style = document.createElement("style");
