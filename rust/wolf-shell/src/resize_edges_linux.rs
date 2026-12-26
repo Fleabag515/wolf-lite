@@ -17,14 +17,25 @@ use gtk::Align;
 /// and the window buttons). The same as on Windows.
 const SIDE: i32 = 6;
 const TOP: i32 = 4;
+/// Without the border outside, the sides have to do.
+const SIDE_ALONE: i32 = 10;
 /// How far along an edge from a corner a diagonal resize starts.
 const CORNER: f64 = 16.0;
 
 /// How far outside the window it can still be grabbed.
 const OUTSIDE: i32 = 12;
 
+/// Can a part of the window be invisible? Not on an X11 desktop without effects: the border
+/// would be a thick frame there.
+fn see_through(window: &gtk::ApplicationWindow) -> bool {
+    GtkWindowExt::screen(window).is_some_and(|s| s.is_composited())
+}
+
 /// Gives the window its border. To be called before it is shown for the first time.
 pub fn border(window: &gtk::ApplicationWindow) {
+    if !see_through(window) {
+        return;
+    }
     let bar = window.titlebar().unwrap_or_else(|| {
         let none = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         window.set_titlebar(Some(&none));
@@ -50,11 +61,12 @@ pub fn border(window: &gtk::ApplicationWindow) {
 pub fn around(pages: &impl IsA<gtk::Widget>, window: &gtk::ApplicationWindow) -> gtk::Overlay {
     let overlay = gtk::Overlay::new();
     overlay.add(pages);
+    let side = if see_through(window) { SIDE } else { SIDE_ALONE };
     let strips: Vec<gtk::EventBox> = [
         (Align::Fill, Align::Start, -1, TOP),
-        (Align::Fill, Align::End, -1, SIDE),
-        (Align::Start, Align::Fill, SIDE, -1),
-        (Align::End, Align::Fill, SIDE, -1),
+        (Align::Fill, Align::End, -1, side),
+        (Align::Start, Align::Fill, side, -1),
+        (Align::End, Align::Fill, side, -1),
     ]
     .into_iter()
     .map(|(across, down, w, h)| {

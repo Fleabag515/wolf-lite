@@ -1546,6 +1546,10 @@ fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
         KEEP.with(|k| k.set(false));
         handle_request(&mut stream, &mut reader, comps);
         if !KEEP.with(|k| k.get()) {
+            // Closing with something unread would take the answer back from the other side.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            stream.set_read_timeout(Some(Duration::from_millis(200))).ok();
+            let _ = std::io::copy(&mut reader.take(256 * 1024), &mut std::io::sink());
             return;
         }
     }
