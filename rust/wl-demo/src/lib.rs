@@ -691,7 +691,7 @@ impl Components {
             memory: Mutex::new(memory),
             restarting: Default::default(),
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
-            addons: if is_private() { Default::default() } else { addons::Addons::load() },
+            addons: if is_private() && cfg!(windows) && tor::port().is_none() { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             news: Default::default(),
             start_url: start_url.to_string(),
@@ -1642,8 +1642,8 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
     if let Some((kind, page)) = page(route) {
         return respond_packed(&mut stream, kind, page, packed);
     }
-    if is_private() && route.starts_with("/api/addons/") {
-        return json_err(&mut stream, "add-ons don't run in a private window");
+    if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
+        return json_err(&mut stream, "add-ons are chosen in a normal window");
     }
 
     let win = comps.window_of(&params);
@@ -1807,6 +1807,12 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             comps.addons.cancel(query_get(&params, "token").unwrap_or(""));
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
+
+        // May it run in private windows? (From the next one on.)
+        "/api/addons/private" => match comps.addons.set_private(query_get(&params, "key").unwrap_or(""), query_get(&params, "on") == Some("1")) {
+            Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
+            Err(e) => json_err(&mut stream, &e),
+        },
 
         "/api/addons/set" | "/api/addons/remove" => {
             let key = query_get(&params, "key").unwrap_or("");
@@ -2579,6 +2585,11 @@ impl ServerHandle {
     pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool, bool)> {
         let a = &self.comps.addons;
         a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on, x.stale())).collect()
+    }
+
+    /// This private window can't have any: another one is open that was started without.
+    pub fn no_addons(&self) {
+        self.comps.addons.list.lock().unwrap().clear();
     }
 
     /// For when the engine gives an add-on another id than it had.

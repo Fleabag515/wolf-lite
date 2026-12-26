@@ -193,6 +193,12 @@ fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
     memory.unwrap_or_else(wl_demo::data_dir).join(format!("wolflite-private-{window}"))
 }
 
+/// Lies in a private window's folder if add-ons run there.
+const WITH_ADDONS: &str = "with-addons";
+
+/// Do add-ons run in this private window?
+static PRIVATE_ADDONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const TOR_WINDOW: &str = "private-tor-";
 
 /// `wolf-shell --forget WINDOW [--tor]`: started when a private window closes, to delete that
@@ -203,6 +209,10 @@ fn forget(window: u32, tor: bool) {
     let in_use = || dir.join("EBWebView").join("lockfile").exists();
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(250));
+        if !in_use() && dir.join(WITH_ADDONS).exists() {
+            wl_demo::addons::keep_private_data(&dir.join("EBWebView").join("Default"));
+            let _ = std::fs::remove_file(dir.join(WITH_ADDONS));
+        }
         if !in_use() && std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
             return;
         }
@@ -238,7 +248,10 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     if let (true, Ok(more)) = (is_test_copy(), std::env::var("WOLFLITE_ENGINE_ARGS")) {
         args = format!("{args} {more}");
     }
-    builder.with_browser_extensions_enabled(!private).with_incognito(private).with_additional_browser_args(args)
+    // With add-ons a private window's pages aren't in memory only, because the engine runs none
+    // there: they are in its own folder, which is deleted when it closes.
+    let addons = PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed);
+    builder.with_browser_extensions_enabled(!private || addons).with_incognito(private && !addons).with_additional_browser_args(args)
 }
 #[cfg(not(windows))]
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
@@ -433,8 +446,13 @@ fn main() {
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);
+        // What a private window that crashed left behind.
+        #[cfg(windows)]
+        if private_dir(0, false).exists() {
+            std::thread::spawn(|| forget(0, false));
+        }
     } else {
-        prepare_private();
+        prepare_private(&server);
         if let Some(url) = after("--private", 2).filter(|_| asked.url.is_none()) {
             server.open_first(url);
         }
@@ -997,7 +1015,8 @@ fn set_theme(theme: wl_demo::Theme, window: &tao::window::Window, chrome: &wry::
 
 /// Before a private window's engine starts: what one that crashed left behind goes, and
 /// site names are to be looked up over an encrypted connection only.
-fn prepare_private() {
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn prepare_private(server: &wl_demo::ServerHandle) {
     let dir = engine_dir(true);
     #[cfg(windows)]
     {
@@ -1013,12 +1032,23 @@ fn prepare_private() {
             return; // Tor looks up the names
         }
         let engine = dir.join("EBWebView");
+        let addons = |on| PRIVATE_ADDONS.store(on, std::sync::atomic::Ordering::Relaxed);
         if engine.join("lockfile").exists() {
-            return; // another private window is open: this one shares its cookies
+            // Another private window is open: this one shares its cookies, and how it was started.
+            let on = dir.join(WITH_ADDONS).exists();
+            addons(on);
+            if !on {
+                server.no_addons();
+            }
+            return;
         }
         let _ = std::fs::remove_dir_all(&dir);
         let dns = json!({ "dns_over_https": { "mode": "secure", "templates": "https://cloudflare-dns.com/dns-query https://dns.quad9.net/dns-query" } });
         let _ = std::fs::create_dir_all(&engine).and_then(|()| std::fs::write(engine.join("Local State"), dns.to_string()));
+        if !server.addons().is_empty() && std::fs::write(dir.join(WITH_ADDONS), "").is_ok() {
+            addons(true);
+            wl_demo::addons::bring_private_data(&engine.join("Default"));
+        }
     }
     #[cfg(not(windows))]
     let _ = std::fs::remove_dir_all(&dir);
