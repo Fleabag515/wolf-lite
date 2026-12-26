@@ -679,6 +679,13 @@ impl Win {
             resize_edges_linux::border(window.gtk_window());
             window.set_visible(true);
         }
+        #[cfg(windows)]
+        if let (Some((w, h)), false) = (place.size, place.maximized) {
+            // (tao adds the frame of a window with a title bar, which this one doesn't have)
+            use tao::platform::windows::WindowExtWindows;
+            use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+            let _ = unsafe { SetWindowPos(HWND(window.hwnd() as _), None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        }
         let backdrop = Backdrop::of(wl_demo::Settings::load().theme, &window);
         window.set_background_color(Some(backdrop.toolbar()));
         let (dim, dim_media) = server.dimming();
@@ -754,7 +761,7 @@ impl Win {
 
     fn place(&self) -> Place {
         let (w, maximized) = (&self.window, self.window.is_maximized());
-        let size = if cfg!(target_os = "linux") { layout_size(w, &self.state.container) } else { w.inner_size() };
+        let size = place_size(w, &self.state.container);
         // (a maximized window's own size isn't told: the usual one is used after that)
         let normal = !maximized && self.state.fullscreen.is_none() && !w.is_minimized();
         Place {
@@ -1384,7 +1391,7 @@ fn handle_command(
                 args.push("--tor".into());
             }
             if instead {
-                let (at, size) = (window.outer_position().unwrap_or_default(), window.inner_size());
+                let (at, size) = (window.outer_position().unwrap_or_default(), place_size(window, &state.container));
                 let place = if window.is_maximized() { "max".into() } else { format!("{},{},{},{}", at.x, at.y, size.width, size.height) };
                 args.extend(["--instead".into(), PORT.to_string(), "--at".into(), place]);
             }
@@ -1450,6 +1457,11 @@ fn layout_size(window: &tao::window::Window, container: &Container) -> tao::dpi:
         }
     }
     window.inner_size()
+}
+
+/// The size that brings a window back as it is (see [`Place`]).
+fn place_size(window: &tao::window::Window, container: &Container) -> tao::dpi::PhysicalSize<u32> {
+    if cfg!(target_os = "linux") { layout_size(window, container) } else { window.outer_size() }
 }
 
 /// Position and size a webview (x/y/w/h in physical pixels).
