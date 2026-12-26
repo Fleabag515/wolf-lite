@@ -398,6 +398,8 @@ pub enum ShellCommand {
     AddonWindow { url: Option<String>, right: u32 },
     /// The page in the add-on's window wants to be this big (logical px). Sent by the shell itself.
     AddonWindowSize { width: u32, height: u32 },
+    /// The space for the pages has another size. Sent by the shell itself.
+    Resized,
     /// Time to see whether the toolbar is still there. Sent by the shell itself.
     ToolbarCheck,
     /// Its process has ended. Sent by the shell itself.

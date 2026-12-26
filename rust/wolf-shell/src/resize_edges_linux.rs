@@ -1,10 +1,14 @@
 //! Linux: resize edges for the frameless window that are easy to grab.
 //!
-//! As on Windows (resize_edges.rs), the web pages fill the whole window and take the mouse
-//! at its edges. So an invisible strip lies over the pages along each edge: pointing at it
-//! shows the resize cursor, and pressing it lets the desktop resize the window. They are
+//! Outside: the window gets the invisible border that every GTK app has around it, where its
+//! shadow is (a "client-side decoration", with the title bar left out). GTK and the desktop
+//! do the rest there, on Wayland and on X11.
+//!
+//! Inside, as on Windows (resize_edges.rs), the web pages fill the whole window and take the
+//! mouse at its edges. So an invisible strip lies over the pages along each edge: pointing at
+//! it shows the resize cursor, and pressing it lets the desktop resize the window. They are
 //! hidden while the window is maximized or fullscreen.
-use gtk::gdk::{Cursor, EventMask, WindowEdge, WindowState};
+use gtk::gdk::{self, Cursor, EventMask, WindowEdge, WindowState};
 use gtk::glib::Propagation;
 use gtk::prelude::*;
 use gtk::Align;
@@ -15,6 +19,32 @@ const SIDE: i32 = 6;
 const TOP: i32 = 4;
 /// How far along an edge from a corner a diagonal resize starts.
 const CORNER: f64 = 16.0;
+
+/// How far outside the window it can still be grabbed.
+const OUTSIDE: i32 = 12;
+
+/// Gives the window its border. To be called before it is shown for the first time.
+pub fn border(window: &gtk::ApplicationWindow) {
+    let bar = window.titlebar().unwrap_or_else(|| {
+        let none = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        window.set_titlebar(Some(&none));
+        none.upcast()
+    });
+    bar.set_no_show_all(true);
+    bar.hide();
+    window.set_decorated(true);
+    let css = gtk::CssProvider::new();
+    let look = format!(
+        "decoration, decoration:backdrop {{ margin: {OUTSIDE}px; padding: 0; border: none; border-radius: 0; \
+         box-shadow: 0 1px 8px 1px rgba(0,0,0,.35), 0 0 0 1px rgba(0,0,0,.2); }} \
+         .maximized decoration, .fullscreen decoration, .tiled decoration {{ box-shadow: none; }}"
+    );
+    if css.load_from_data(look.as_bytes()).is_ok() {
+        if let Some(screen) = GtkWindowExt::screen(window) {
+            gtk::StyleContext::add_provider_for_screen(&screen, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+    }
+}
 
 /// Puts the edges around `pages`. Returns what to put in the window instead of `pages`.
 pub fn around(pages: &impl IsA<gtk::Widget>, window: &gtk::ApplicationWindow) -> gtk::Overlay {
@@ -34,16 +64,16 @@ pub fn around(pages: &impl IsA<gtk::Widget>, window: &gtk::ApplicationWindow) ->
         strip.set_valign(down);
         strip.set_size_request(w, h);
         strip.add_events(EventMask::POINTER_MOTION_MASK | EventMask::BUTTON_PRESS_MASK);
-        let win = window.clone();
-        strip.connect_motion_notify_event(move |strip, e| {
-            if let (Some(edge), Some(surface)) = (at(strip, &win, e.position()), e.window()) {
+        let (win, pages) = (window.clone(), overlay.clone());
+        strip.connect_motion_notify_event(move |_, e| {
+            if let (Some(edge), Some(surface)) = (at(e.window(), &pages, &win, e.position()), e.window()) {
                 surface.set_cursor(Cursor::from_name(&surface.display(), cursor(edge)).as_ref());
             }
             Propagation::Stop
         });
-        let win = window.clone();
-        strip.connect_button_press_event(move |strip, e| {
-            if let (1, Some(edge)) = (e.button(), at(strip, &win, e.position())) {
+        let (win, pages) = (window.clone(), overlay.clone());
+        strip.connect_button_press_event(move |_, e| {
+            if let (1, Some(edge)) = (e.button(), at(e.window(), &pages, &win, e.position())) {
                 let (x, y) = e.root();
                 win.begin_resize_drag(edge, 1, x as i32, y as i32, e.time());
             }
@@ -61,10 +91,12 @@ pub fn around(pages: &impl IsA<gtk::Widget>, window: &gtk::ApplicationWindow) ->
     overlay
 }
 
-/// Which edge a point on a strip means.
-fn at(strip: &gtk::EventBox, window: &gtk::ApplicationWindow, (x, y): (f64, f64)) -> Option<WindowEdge> {
-    let (left, top) = strip.translate_coordinates(window, 0, 0)?;
-    Some(edge(left as f64 + x, top as f64 + y, window.allocated_width() as f64, window.allocated_height() as f64))
+/// Which edge the mouse is on. (`on`: the GDK window its position is told for.)
+fn at(on: Option<gdk::Window>, pages: &gtk::Overlay, window: &gtk::ApplicationWindow, (x, y): (f64, f64)) -> Option<WindowEdge> {
+    let ((_, ax, ay), (_, bx, by)) = (on?.origin(), window.window()?.origin());
+    let (left, top) = pages.translate_coordinates(window, 0, 0)?;
+    let (x, y) = (x + (ax - bx - left) as f64, y + (ay - by - top) as f64);
+    Some(edge(x, y, pages.allocated_width() as f64, pages.allocated_height() as f64))
 }
 
 /// The edge nearest to a point on the strips, or the corner if one is near.

@@ -431,7 +431,7 @@ fn main() {
         .with_title(if private { "WolfLite (private)" } else { "WolfLite" })
         .with_inner_size(LogicalSize::new(1280.0, 840.0))
         .with_decorations(false) // we draw the chrome: tabs + window controls
-        .with_visible(!is_hidden())
+        .with_visible(!is_hidden() && cfg!(not(target_os = "linux"))) // (Linux: once it has its border)
         .with_window_icon(app_icon(false));
     #[cfg(windows)]
     let builder = {
@@ -445,6 +445,12 @@ fn main() {
         _ => builder,
     };
     let window = builder.build(&event_loop).expect("window");
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        resize_edges_linux::border(window.gtk_window());
+        window.set_visible(true);
+    }
     let backdrop = Backdrop::of(wl_demo::Settings::load().theme, &window);
     window.set_background_color(Some(backdrop.toolbar()));
 
@@ -503,8 +509,9 @@ fn main() {
         use tao::platform::windows::WindowExtWindows;
         resize_edges::install(window.hwnd());
     }
-    let initial = layout_size(&window);
-    apply_layout(&chrome, &tabs, &state, initial, window.scale_factor());
+    #[cfg(target_os = "linux")]
+    watch_size(&state.container, event_loop.create_proxy());
+    apply_layout(&chrome, &tabs, &state, layout_size(&window, &state.container), window.scale_factor());
 
     let mut toolbar = toolbar::Watch::new(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
@@ -528,7 +535,7 @@ fn main() {
                         Err(e) => eprintln!("WolfLite: no toolbar: {e}"),
                     }
                     let _ = chrome.set_visible(state.fullscreen.is_none());
-                    apply_layout(&chrome, &tabs, &state, layout_size(&window), window.scale_factor());
+                    apply_layout(&chrome, &tabs, &state, layout_size(&window, &state.container), window.scale_factor());
                 }
                 // Not before the toolbar is up: giving the engine an add-on while the first
                 // pages load is asking for trouble.
@@ -553,7 +560,12 @@ fn main() {
             Event::WindowEvent {
                 event: WindowEvent::Resized(size),
                 ..
-            } => apply_layout(&chrome, &tabs, &state, size, window.scale_factor()),
+            } => {
+                // (Linux: that counts the window's shadow; see `watch_size`)
+                if cfg!(not(target_os = "linux")) {
+                    apply_layout(&chrome, &tabs, &state, size, window.scale_factor());
+                }
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -577,6 +589,7 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     let chrome = attach(
         engine(WebViewBuilder::with_web_context(&mut state.web_context))
             .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
+            .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
             .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", state.server.marks_bar())),
         window,
@@ -610,6 +623,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         with_bridge(engine(WebViewBuilder::with_web_context(&mut state.web_context)), id, state.proxy.clone())
             .with_url(url)
             .with_visible(visible)
+            .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
@@ -948,7 +962,7 @@ fn handle_command(
             let _ = webview.focus();
             tabs.insert(tab_id, TabEntry::new(tab_id, webview));
             state.active = tab_id;
-            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
         }
 
         wl_demo::ShellCommand::ActivateTab { tab_id } => {
@@ -961,7 +975,7 @@ fn handle_command(
                 tabs.insert(tab_id, ready);
                 state.spare_due = Instant::now() + Duration::from_secs(1);
                 state.spare_until = Instant::now() + READY_FOR;
-                apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+                apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             }
             for e in tabs.values_mut() {
                 e.show(e.id == tab_id || state.split_right == Some(e.id));
@@ -999,13 +1013,13 @@ fn handle_command(
                     window.set_undecorated_shadow(false);
                 }
                 window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(monitor)));
-                apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+                apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             } else if !on && state.fullscreen == Some(tab_id) {
                 leave_fullscreen(window, chrome, tabs, state);
                 for e in tabs.values_mut() {
                     e.show(e.id == state.active || state.split_right == Some(e.id));
                 }
-                apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+                apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             }
         }
 
@@ -1015,7 +1029,7 @@ fn handle_command(
                 Some([_, y, _, h]) => state.overlay_h.max(y + h + 2),
                 None => 0,
             };
-            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             #[cfg(windows)]
             if rect.is_none() {
                 // Closed: back to the toolbar's own height, no clip.
@@ -1042,7 +1056,7 @@ fn handle_command(
             }
             // If the split pane itself closed, the server follows up with a
             // SplitLayout{right: None}; geometry otherwise unchanged.
-            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
         }
 
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
@@ -1059,7 +1073,7 @@ fn handle_command(
             for e in tabs.values_mut() {
                 e.show(Some(e.id) == right || e.id == left);
             }
-            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
         }
 
         wl_demo::ShellCommand::Dim { level, media } => {
@@ -1124,7 +1138,7 @@ fn handle_command(
                     let server = state.server.clone();
                     tab_events::install(&webview, 0, state.proxy.clone(), move |url| server.open_in_new_tab(url), |_, _| {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
-                    apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+                    apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }
                 Err(e) => eprintln!("WolfLite: could not open an add-on's window: {e}"),
             }
@@ -1133,7 +1147,7 @@ fn handle_command(
         C::AddonWindowSize { width, height } => {
             let Some(a) = &mut state.addon else { return };
             let first = a.size.replace((width, height)).is_none();
-            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             if let (true, Some(a)) = (first, &state.addon) {
                 let _ = a.webview.focus();
             }
@@ -1142,6 +1156,7 @@ fn handle_command(
         C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
         #[cfg(not(windows))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
+        C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         C::ToolbarCheck | C::ToolbarGone => {} // (the event loop's own)
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
@@ -1208,7 +1223,7 @@ fn handle_command(
 
         wl_demo::ShellCommand::ChromeHeight { height } => {
             state.chrome_h = height;
-            apply_layout(chrome, tabs, state, layout_size(window), window.scale_factor());
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
         }
     }
 }
@@ -1218,7 +1233,17 @@ fn handle_command(
 /// for its drop shadow, and its inside area runs 1 px past the right and bottom edges.
 /// tao's inner_size() takes 1 px off every side, so tabs laid out with it, like a
 /// newly opened tab, were 2 px short until the next resize.
-fn layout_size(window: &tao::window::Window) -> tao::dpi::PhysicalSize<u32> {
+/// Linux: the space for the pages, which is the window without its shadow.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn layout_size(window: &tao::window::Window, container: &Container) -> tao::dpi::PhysicalSize<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let (w, h) = (container.allocated_width(), container.allocated_height());
+        if w > 1 && h > 1 {
+            return tao::dpi::LogicalSize::new(w, h).to_physical(window.scale_factor());
+        }
+    }
     #[cfg(windows)]
     {
         use tao::platform::windows::WindowExtWindows;
@@ -1253,6 +1278,19 @@ fn place(container: &Container, wv: &wry::WebView, x: i32, y: i32, w: u32, h: u3
             size: wry::dpi::Size::Physical(tao::dpi::PhysicalSize::new(w, h)),
         });
     }
+}
+
+/// Lays the pages out anew whenever their space has another size.
+#[cfg(target_os = "linux")]
+fn watch_size(container: &Container, proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>) {
+    use gtk::prelude::*;
+    let last = std::cell::Cell::new((0, 0));
+    container.connect_size_allocate(move |_, a| {
+        let size = (a.width(), a.height());
+        if last.replace(size) != size {
+            let _ = proxy.send_event(wl_demo::ShellCommand::Resized);
+        }
+    });
 }
 
 fn apply_layout(
