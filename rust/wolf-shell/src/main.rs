@@ -37,6 +37,10 @@ mod start_menu;
 mod tab_events;
 #[cfg(target_os = "linux")]
 mod tab_events_linux;
+#[cfg(target_os = "linux")]
+mod find_linux;
+#[cfg(target_os = "linux")]
+mod downloads_linux;
 mod shortcuts;
 mod toolbar;
 mod launch;
@@ -197,6 +201,7 @@ fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
 const WITH_ADDONS: &str = "with-addons";
 
 /// Do add-ons run in this private window?
+#[cfg_attr(not(windows), allow(dead_code))]
 static PRIVATE_ADDONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const TOR_WINDOW: &str = "private-tor-";
@@ -727,6 +732,8 @@ impl Win {
             fullscreen_from_maximized: false,
             overlay: None,
             overlay_h: 0,
+            #[cfg(target_os = "linux")]
+            find: None,
             #[cfg(windows)]
             edges: 0,
             #[cfg(windows)]
@@ -743,6 +750,8 @@ impl Win {
             }
             shortcuts::install(window.gtk_window(), state.proxy.clone());
             watch_size(&state.container, state.proxy.clone());
+            static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
+            ONCE.call_once(|| downloads_linux::install(&chrome));
         }
         let webview = open_tab(first, &url, &token, true, &window, &mut state).map_err(|e| e.to_string())?;
         let tabs = HashMap::from([(first, TabEntry::new(first, webview))]);
@@ -826,8 +835,14 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         "window.WL_PORT={PORT};window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         js_str(token), state.dim, state.dim_media, ipc_flag()
     );
+    let allowed = encrypted_only(id, state.proxy.clone());
+    let context = state.web_context.clone();
+    let mut context = context.borrow_mut();
+    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone());
+    #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
+    let builder = builder.with_navigation_handler(allowed);
     let webview = attach(
-        with_bridge(engine(WebViewBuilder::with_web_context(&mut state.web_context.clone().borrow_mut())), id, state.proxy.clone())
+        builder
             .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
@@ -838,7 +853,6 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_initialization_script(&packed!("youtube.js").text())
             .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
             .with_document_title_changed_handler(move |title| server.page_title(id, &title))
-            .with_navigation_handler(encrypted_only(id, state.proxy.clone()))
             .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone())),
         window,
         &state.container,
@@ -854,7 +868,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     #[cfg(target_os = "linux")]
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events_linux::install(&webview, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        tab_events_linux::install(&webview, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
     }
     Ok(webview)
@@ -1124,6 +1138,9 @@ struct ShellState {
     /// How tall the toolbar's webview has grown for the panel since it opened (logical
     /// px). It only grows while the panel is open, so typing doesn't resize it each time.
     overlay_h: u32,
+    /// The bar for searching in a page, and the tab it is for.
+    #[cfg(target_os = "linux")]
+    find: Option<(u64, find_linux::Bar)>,
     /// See resize_edges.rs.
     #[cfg(windows)]
     edges: isize,
@@ -1167,6 +1184,10 @@ fn handle_command(
     use wl_demo::ShellCommand as C;
     // Another tab in front, or a tab gone: an add-on's window is about the page it was opened on.
     if matches!(cmd, C::NewTab { .. } | C::ActivateTab { .. } | C::CloseTab { .. } | C::SplitLayout { .. } | C::NavigateTab { .. } | C::Fullscreen { on: true, .. }) {
+        #[cfg(target_os = "linux")]
+        {
+            state.find = None;
+        }
         close_addon(state);
     }
     match cmd {
@@ -1266,6 +1287,30 @@ fn handle_command(
             }
         }
 
+        #[cfg(target_os = "linux")]
+        C::Shortcut { key } if key.starts_with("page:") => {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            let Some(e) = tabs.get(&state.active) else { return };
+            let page = e.webview.webview();
+            let zoom = |by: f64| page.set_zoom_level((page.zoom_level() * by).clamp(0.3, 5.0));
+            match &key[5..] {
+                "reload" => page.reload(),
+                "bigger" => zoom(1.1),
+                "smaller" => zoom(1.0 / 1.1),
+                "usual" => page.set_zoom_level(1.0),
+                "back" => page.go_back(),
+                "forward" => page.go_forward(),
+                "print" => drop(e.webview.print()),
+                _ => match state.find.as_ref().filter(|(id, bar)| *id == state.active && bar.is_open()) {
+                    Some((_, bar)) => bar.select(),
+                    None => {
+                        state.find = None;
+                        state.find = find_linux::Bar::open(&state.container, &e.webview, state.chrome_h as i32).map(|b| (state.active, b));
+                    }
+                },
+            }
+        }
         wl_demo::ShellCommand::Shortcut { key } => {
             // Ctrl+L puts the cursor in the address bar, which is in the toolbar's webview.
             if key == "l" {

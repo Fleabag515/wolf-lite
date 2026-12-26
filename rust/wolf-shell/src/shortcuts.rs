@@ -17,8 +17,30 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
         (0x44, false) => Some("d"),     // D: bookmark this page
         (0x42, true) => Some("bar"),    // Shift+B: the bookmarks bar
         (0x4E | 0x50, true) => Some("private"), // Shift+N, Shift+P: a private window
+        (0x09, false) => Some("next"),  // Tab: the next tab
+        (0x09, true) => Some("prev"),
+        (0x31..=0x39, false) => Some(["1", "2", "3", "4", "5", "6", "7", "8", "9"][vk as usize - 0x31]), // that tab; 9: the last
         _ => None,
     }
+}
+
+/// Linux: keys for the page that WebKitGTK leaves to the browser. (WebView2 has its own.)
+#[cfg(target_os = "linux")]
+fn for_the_page(e: &gtk::gdk::EventKey) -> Option<&'static str> {
+    use gtk::gdk::{keys::constants as key, ModifierType};
+    let has = |m| e.state().contains(m);
+    let (ctrl, alt) = (has(ModifierType::CONTROL_MASK), has(ModifierType::MOD1_MASK));
+    Some(match (e.keyval(), ctrl, alt) {
+        (key::F5, _, false) | (key::r | key::R, true, false) => "page:reload",
+        (key::plus | key::equal | key::KP_Add, true, false) => "page:bigger",
+        (key::minus | key::KP_Subtract, true, false) => "page:smaller",
+        (key::_0 | key::KP_0, true, false) => "page:usual",
+        (key::f | key::F, true, false) => "page:find",
+        (key::p, true, false) => "page:print",
+        (key::Left, false, true) => "page:back",
+        (key::Right, false, true) => "page:forward",
+        _ => return None,
+    })
 }
 
 /// Linux: the window sees a key before the page in it does.
@@ -35,10 +57,11 @@ pub fn install(window: &gtk::ApplicationWindow, proxy: crate::Teller) {
     window.connect_key_press_event(move |_, e| {
         let has = |m| e.state().contains(m);
         let letter = e.keyval().to_unicode().filter(char::is_ascii).map_or(0, |c| c.to_ascii_uppercase() as u32);
-        let Some(key) = shortcut(letter, has(ModifierType::CONTROL_MASK), has(ModifierType::SHIFT_MASK), has(ModifierType::MOD1_MASK)) else {
+        let letter = if e.keyval() == gtk::gdk::keys::constants::ISO_Left_Tab || e.keyval() == gtk::gdk::keys::constants::Tab { 9 } else { letter };
+        let Some(key) = for_the_page(e).or_else(|| shortcut(letter, has(ModifierType::CONTROL_MASK), has(ModifierType::SHIFT_MASK), has(ModifierType::MOD1_MASK))) else {
             return Propagation::Proceed;
         };
-        if held.replace(Some(key)) != Some(key) {
+        if held.replace(Some(key)) != Some(key) || key == "next" || key == "prev" || key.starts_with("page:b") || key.starts_with("page:s") {
             let _ = proxy.send_event(wl_demo::ShellCommand::Shortcut { key: key.to_string() });
         }
         Propagation::Stop
@@ -62,6 +85,8 @@ mod tests {
         assert_eq!(shortcut(0x50, true, false, false), None, "Ctrl+P prints");
         assert_eq!(shortcut(0x57, true, true, false), None, "Ctrl+Shift+W is something else");
         assert_eq!(shortcut(0x4C, true, false, true), None, "Ctrl+Alt (AltGr) types a character");
+        assert_eq!((shortcut(0x09, true, false, false), shortcut(0x09, true, true, false)), (Some("next"), Some("prev")));
+        assert_eq!((shortcut(0x31, true, false, false), shortcut(0x39, true, false, false), shortcut(0x30, true, false, false)), (Some("1"), Some("9"), None));
         assert_eq!(shortcut(0x52, true, false, false), None, "Ctrl+R stays with WebView2");
         assert_eq!(shortcut(0x43, true, false, false), None, "Ctrl+C copies");
     }

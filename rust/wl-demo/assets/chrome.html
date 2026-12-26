@@ -1084,13 +1084,18 @@ function shortcut(k) {
   else if (k === 'bar') toggleBar();
   else if (k === 'private') goPrivate();
   else if (k === 'n') newWindow();
+  else if (k === 'next' || k === 'prev' || /^[1-9]$/.test(k)) {
+    const n = tabs.length, i = tabs.findIndex(t => t.active);
+    const t = tabs[k === 'next' ? (i + 1) % n : k === 'prev' ? (i + n - 1) % n : k === '9' ? n - 1 : k - 1];
+    if (t && !t.active) api('/api/tabs/activate?id=' + t.id);
+  }
   else return false;
   return true;
 }
 window.__wlShortcut = shortcut;
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private' }[k] : k)) e.preventDefault();
+  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape') menuOf ? closeMenu(false) : setShelf(null);
 });
