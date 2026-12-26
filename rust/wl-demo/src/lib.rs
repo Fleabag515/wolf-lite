@@ -1246,6 +1246,8 @@ fn is_openable_url(u: &str) -> bool {
 /// builds kept in the temp folder.
 pub fn data_dir() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    tests::isolate(); // whichever test comes first
     DIR.get_or_init(|| {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         let overridden = env("WOLFLITE_DATA_DIR");
