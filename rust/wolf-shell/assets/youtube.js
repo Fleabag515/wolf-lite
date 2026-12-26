@@ -354,9 +354,11 @@
       "ytd-reel-shelf-renderer", "ytd-rich-shelf-renderer[is-shorts]",
       "ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])",
       "grid-shelf-view-model:has(ytm-shorts-lockup-view-model)", "ytm-shorts-lockup-view-model",
-      'ytd-rich-item-renderer:has(a[href^="/shorts/"])', 'ytd-video-renderer:has(a[href^="/shorts/"])',
-      'ytd-grid-video-renderer:has(a[href^="/shorts/"])', 'ytd-guide-entry-renderer:has(a[title="Shorts"])',
-      'ytd-mini-guide-entry-renderer[aria-label="Shorts"]', 'yt-tab-shape[tab-title="Shorts"]',
+      "ytd-shelf-renderer:has(ytm-shorts-lockup-view-model)", "ytd-reel-item-renderer",
+      'ytd-rich-item-renderer:has(a[href*="/shorts/"])', 'ytd-video-renderer:has(a[href*="/shorts/"])',
+      'ytd-compact-video-renderer:has(a[href*="/shorts/"])', 'yt-lockup-view-model:has(a[href*="/shorts/"])',
+      'ytd-grid-video-renderer:has(a[href*="/shorts/"])', 'ytd-guide-entry-renderer:has(a[title="Shorts"])',
+      'ytd-mini-guide-entry-renderer[aria-label="Shorts"]',
       // sidebar entries by address (any UI language; the label moved onto the inner link in 2026)
       'ytd-guide-entry-renderer:has(a[href^="/shorts"])', 'ytd-mini-guide-entry-renderer:has(a[href^="/shorts"])'],
     playables: [
@@ -421,7 +423,9 @@
       var css = S.block_ads ? AD_RULES.join(",\n") + " { display: none !important; }\n" : "";
       if (S.layout) {
         Object.keys(RULES).forEach(function (k) {
-          if (S["hide_" + k]) css += RULES[k].join(",\n") + " { display: none !important; }\n";
+          // Shorts show where you asked for them (see askedForShorts).
+          var where = k === "shorts" ? ":root:not([data-ytx-shorts]) " : "";
+          if (S["hide_" + k]) css += RULES[k].map(function (r) { return where + r; }).join(",\n") + " { display: none !important; }\n";
         });
         // One continuous grid instead of YouTube's fixed rows; fitGrid() sets the count.
         css += "ytd-rich-grid-row, ytd-rich-grid-row > #contents { display: contents !important; }\n";
@@ -433,6 +437,28 @@
       if (!style.isConnected) root.appendChild(style);
       fitGrid();
     });
+  }
+
+  // Hidden Shorts come out when you choose the "Shorts" button above a search or the home
+  // page, or a channel's Shorts tab, and go again when you choose something else.
+  function askedForShorts() {
+    if (/^\/(@[^/]+|(c|channel|user)\/[^/]+)\/shorts\/?$/.test(location.pathname)) return true;
+    return [].some.call(document.querySelectorAll('yt-chip-cloud-chip-renderer, chip-view-model, [role="tab"]'), function (c) {
+      if ((c.textContent || "").trim() !== "Shorts" || c.closest("yt-tab-group-shape")) return false;
+      var on = c.matches('[selected], [aria-selected="true"]') || c.querySelector('[aria-selected="true"]');
+      return !!on && c.getClientRects().length > 0;
+    });
+  }
+  function noteShorts() {
+    var root = document.documentElement;
+    if (root) root.toggleAttribute("data-ytx-shorts", askedForShorts());
+  }
+  if (host === "www.youtube.com" && document.addEventListener) {
+    // (the button is marked as chosen a moment after the click)
+    var look = function () { [0, 150, 600, 1500, 3000].forEach(function (ms) { setTimeout(noteShorts, ms); }); };
+    document.addEventListener("click", look, true);
+    document.addEventListener("yt-navigate-finish", look);
+    document.addEventListener("DOMContentLoaded", look);
   }
 
   // Auto-fit: every video is exactly thumb_width CSS px wide, as many fit per row as

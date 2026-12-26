@@ -35,6 +35,8 @@ pub struct Addon {
     pub from: String,
     pub guid: String,
     pub on: bool,
+    /// It may run in private windows too.
+    pub private: bool,
     pub engine_id: String,
     pub added: u64,
     /// A newer version that asks for more than you agreed to. It isn't used by itself.
@@ -72,6 +74,61 @@ pub struct Addons {
     waiting: Mutex<HashMap<String, Waiting>>,
 }
 
+/// A private window's engine folder is deleted when it closes. What the add-ons you allowed
+/// there keep for themselves, such as being signed in, waits here for the next one. It is
+/// apart from what they keep for your other windows.
+fn private_store() -> PathBuf {
+    data_dir().join("private-addons")
+}
+
+/// Where in an engine's profile the add-on with this id keeps its data.
+fn parts_of(id: &str) -> Vec<String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Vec::new();
+    }
+    let db = format!("IndexedDB/chrome-extension_{id}_0.indexeddb");
+    vec![format!("Local Extension Settings/{id}"), format!("Sync Extension Settings/{id}"), format!("{db}.leveldb"), format!("{db}.blob")]
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()))?;
+        } else if e.file_name() != "LOCK" {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Before a private window's engine starts (`profile`: its folder for a profile).
+pub fn bring_private_data(profile: &Path) {
+    for part in Addons::load_private().list.lock().unwrap().iter().flat_map(|a| parts_of(&a.engine_id)) {
+        let from = private_store().join(&part);
+        if from.is_dir() {
+            if let Err(e) = copy_dir(&from, &profile.join(&part)) {
+                eprintln!("WolfLite: an add-on's data for private windows: {e}");
+            }
+        }
+    }
+}
+
+/// After it has ended, before the folder is deleted.
+pub fn keep_private_data(profile: &Path) {
+    for part in Addons::load_private().list.lock().unwrap().iter().flat_map(|a| parts_of(&a.engine_id)) {
+        let (from, to) = (profile.join(&part), private_store().join(&part));
+        let new = to.with_extension("new");
+        let _ = std::fs::remove_dir_all(&new);
+        // (the old copy stays if this one can't be made)
+        if from.is_dir() && copy_dir(&from, &new).is_ok() {
+            let _ = std::fs::remove_dir_all(&to);
+            let _ = std::fs::rename(&new, &to);
+        }
+    }
+}
+
 const ABOUT_FILE: &str = "wolflite-about.json";
 
 fn random_name() -> String {
@@ -95,6 +152,27 @@ impl Addons {
     /// running yet, so their files aren't in use.
     pub fn load() -> Self {
         Self::load_from(&data_dir())
+    }
+
+    /// For a private window: the ones you allowed there, as they are.
+    pub fn load_private() -> Self {
+        let data = data_dir();
+        let (root, list_path) = (data.join("addons"), data.join("addons.json"));
+        let mut list: Vec<Addon> = load_json(&list_path);
+        list.retain(|a| a.on && a.private && zip::safe_path(&a.key).is_some() && !a.key.contains('/'));
+        Addons { root, list_path, list: Mutex::new(list), waiting: Mutex::new(HashMap::new()) }
+    }
+
+    /// Lets an add-on into private windows, or not (and then what it kept there goes).
+    pub fn set_private(&self, key: &str, private: bool) -> Result<(), String> {
+        let a = self.get(key).ok_or("no such add-on")?;
+        self.list.lock().unwrap().iter_mut().filter(|a| a.key == key).for_each(|a| a.private = private);
+        if !private {
+            for part in parts_of(&a.engine_id) {
+                let _ = std::fs::remove_dir_all(private_store().join(part));
+            }
+        }
+        self.save()
     }
 
     fn load_from(data: &Path) -> Self {
@@ -240,7 +318,10 @@ impl Addons {
 
     pub fn remove(&self, key: &str, engine: impl Fn(EngineOp) -> Result<String, String>) -> Result<(), String> {
         let a = self.get(key).ok_or("no such add-on")?;
-        engine(EngineOp::Remove(a.engine_id))?;
+        engine(EngineOp::Remove(a.engine_id.clone()))?;
+        for part in parts_of(&a.engine_id) {
+            let _ = std::fs::remove_dir_all(private_store().join(part));
+        }
         self.list.lock().unwrap().retain(|a| a.key != key);
         for d in [a.key.clone(), format!("{}.next", a.key)] {
             let _ = std::fs::remove_dir_all(self.root.join(d)); // what is still in use goes on the next start

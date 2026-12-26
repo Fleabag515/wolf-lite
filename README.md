@@ -100,6 +100,13 @@ uBlock Origin, Dark Reader, Bitwarden, Violentmonkey, Stylus, Privacy Badger, Cl
 
 Only addresses, titles and how far each video got are kept, on your computer. Clearing your history clears them.
 
+### Several windows
+
+- **<kbd>Ctrl</kbd>+<kbd>N</kbd>** opens another window, and so does starting WolfLite once more. History, bookmarks and settings are the same in all of them.
+- **Right-click WolfLite's icon** in the taskbar or the dock for **New window** and **New private window**.
+- **Right-click a tab** to move it to a window of its own, duplicate it, or close the others.
+- WolfLite opens where you left it and as big as it was. After an update, every window comes back with its tabs.
+
 ### Bookmarks
 
 <img src="docs/media/bookmarks.jpg" width="900" alt="The bookmarks bar under WolfLite's toolbar, with a folder open as a menu over the Rust website: three bookmarks, a folder inside it, and a line that opens all of them in tabs">
@@ -116,7 +123,9 @@ The **Bookmarks page** has all of them, to search and tidy up. Bookmarks importe
 
 <img src="docs/media/private.jpg" width="900" alt="A private window, in violet, with the switch Hide my address turned on and the label Private, through Tor in its title bar">
 
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> (or <kbd>P</kbd>) opens a second window, in violet so that you can't mix the two up. It keeps nothing: no history, cookies, logins, searches or closed tabs, and it's all gone when you close it. Only the bookmarks you add and the files you download stay. Add-ons don't run there.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> (or <kbd>P</kbd>) opens a second window, in violet so that you can't mix the two up. It keeps nothing: no history, cookies, logins, searches or closed tabs, and it's all gone when you close it. Only the bookmarks you add and the files you download stay.
+
+Add-ons don't run there unless you let them: tick **Also in private windows** for a password manager or a VPN on the Add-ons page. It then sees the pages in private windows. It keeps its own data, so you stay signed in to it there, apart from your other windows. Add-ons never run in a window that hides your address.
 
 On Windows it also looks up the names of sites over an encrypted connection, so your internet provider and the Wi-Fi you're on can't read them on the way, and it blocks trackers more strictly than usual.
 
@@ -150,7 +159,7 @@ YouTube's home and channel pages also become an even grid. You pick the **thumbn
 
 - **Remove ads**, as above
 - **Clicking a video** opens it, or plays it in YouTube's pop-out player without leaving the page
-- **Hide** Shorts, Playables, "Explore more topics", community posts and Mixes (each one separately)
+- **Hide** Shorts, Playables, "Explore more topics", community posts and Mixes (each one separately). Shorts still show when you choose YouTube's own **Shorts** button in a search or on a channel
 - **Pop-out player controls**: play, captions and fullscreen in the pop-out
 - A **Watch later list** in the top bar, so you can queue a video in one click
 - **Sound on hover previews**, only for the video under your mouse
@@ -174,7 +183,8 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 - **Import** bookmarks, with their folders, and history from Chrome, Edge, Brave, Vivaldi, Opera, Firefox and LibreWolf. On Linux this includes their Flatpak and Snap versions.
 - **One-click updates.** When there's a newer version, a small pop-up says what changed and an **Update** button stays in the toolbar. One click installs it whenever it suits you: WolfLite closes, opens again a few seconds later, and your tabs are back. WolfLite checks at most once a day and only installs an update whose signature matches a key built into the app. You can turn the check off in Settings.
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
-- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are; on Linux, reload only works while the toolbar has focus.
+- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> next tab, <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd> that tab, <kbd>Ctrl</kbd>+<kbd>N</kbd> new window, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>F</kbd> find in page, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are.
+- **On Linux, WolfLite can be your default browser:** choose it in the system's settings under Default Apps, and links from other programs open in it.
 - **Links that open a new window open as tabs**, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups a site opens without you clicking are blocked.
 - **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. The address bar follows you from video to video, and shows the video's address while it plays in the small player.
 

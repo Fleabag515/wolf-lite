@@ -30,6 +30,11 @@ pub struct SavedTab {
     /// Its place in the tab strip.
     #[serde(default)]
     pub at: usize,
+    /// The window it was in when WolfLite closed, and whether it was the one shown there.
+    #[serde(default)]
+    pub win: u64,
+    #[serde(default)]
+    pub front: bool,
 }
 
 /// The file. `open` is what is open now; the next start turns it into `last`.
@@ -131,7 +136,7 @@ impl TabMemory {
         }
         let title = if tab.title.is_empty() || tab.title == "New Tab" { tab.url.clone() } else { tab.title.clone() };
         self.closed.retain(|t| t.url != tab.url);
-        self.closed.insert(0, SavedTab { id: self.next_id, title, url: tab.url.clone(), ts: now_secs(), at });
+        self.closed.insert(0, SavedTab { id: self.next_id, title, url: tab.url.clone(), ts: now_secs(), at, win: 0, front: false });
         self.next_id += 1;
         self.closed.truncate(CLOSED_MAX);
     }
@@ -171,11 +176,11 @@ impl TabMemory {
     pub fn save(&mut self, open: &[TabInfo], watched: &[Watched], now: bool) -> std::io::Result<()> {
         let saved: Vec<&TabInfo> = open.iter().filter(|t| is_web_page(&t.url)).collect();
         let file = File {
-            active: saved.iter().position(|t| t.active),
+            active: saved.iter().position(|t| t.active), // (of the first window; for older versions)
             open: saved
                 .iter()
                 .enumerate()
-                .map(|(at, t)| SavedTab { id: 0, title: t.title.clone(), url: t.url.clone(), ts: 0, at })
+                .map(|(at, t)| SavedTab { id: 0, title: t.title.clone(), url: t.url.clone(), ts: 0, at, win: t.win, front: t.active })
                 .collect(),
             last: self.last.clone(),
             last_active: self.last_active,
@@ -212,7 +217,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()

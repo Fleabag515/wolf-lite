@@ -87,7 +87,7 @@ const $ = (id) => document.getElementById(id);
 const windows = /Windows/.test(navigator.userAgent);
 const explain = (tor) => $('how').replaceChildren(
   ...(windows && !tor ? [li('lock', 'Site names are looked up in secret', 'They go to Cloudflare and Quad9 over an encrypted connection, so your internet provider and Wi-Fi can\'t read them on the way.')] : []),
-  li('shield', 'Fewer ways to follow you', windows ? 'Trackers are blocked more strictly than usual, sites can\'t ask for your address inside your network, and add-ons don\'t run here.' : 'Sites start without anything they stored before, and the usual ad and tracking networks are blocked.'),
+  li('shield', 'Fewer ways to follow you', windows ? 'Trackers are blocked more strictly than usual, sites can\'t ask for your address inside your network, and add-ons only run here if you allow them to on the Add-ons page.' : 'Sites start without anything they stored before, and the usual ad and tracking networks are blocked.'),
   li('info', 'What it can\'t hide', tor ? 'Sites can still recognise this computer by how its browser looks, and you by what you sign in to. If your safety depends on not being found, use Tor Browser.' : 'The sites you visit still see your IP address, and your provider, school or work can still see which servers you connect to.'));
 
 // "Hide my address". A window goes through Tor from its start or not at all, so the switch

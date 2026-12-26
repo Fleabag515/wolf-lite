@@ -8,7 +8,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
-use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2BrowserExtension, ICoreWebView2Profile7, ICoreWebView2_13, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
@@ -158,12 +157,14 @@ pub fn size(message: &str) -> Option<(u32, u32)> {
 }
 
 /// The window closes when you click elsewhere, press Escape, or the add-on closes it.
-pub fn close_when_left(webview: &wry::WebView, proxy: EventLoopProxy<ShellCommand>) {
+pub fn close_when_left(webview: &wry::WebView, proxy: crate::Teller) {
     let controller = webview.controller();
     let mut token = EventRegistrationToken::default();
-    let closer = |proxy: &EventLoopProxy<ShellCommand>| {
+    let closer = |proxy: &crate::Teller| {
         let proxy = proxy.clone();
-        move || drop(proxy.send_event(ShellCommand::AddonWindow { url: None, right: 0 }))
+        move || {
+            let _ = proxy.send_event(ShellCommand::AddonWindow { url: None, right: 0 });
+        }
     };
     unsafe {
         // It gets the focus once it is shown, and only then can lose it.

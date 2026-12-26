@@ -5,7 +5,6 @@
 //! child window sits above the pages, shaped to just the edge strips. Pointing
 //! at it shows the resize cursor, and pressing on it starts a native resize of
 //! the main window. It is hidden while the window is maximized.
-use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, CombineRgn, CreateRectRgn, DeleteObject, EndPaint, SetWindowRgn, PAINTSTRUCT, RGN_XOR};
@@ -13,15 +12,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowRect, IsZoomed, LoadCursorW, PostMessageW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetParent, GetWindowRect, IsZoomed, LoadCursorW, PostMessageW, RegisterClassExW,
     SetCursor, SetWindowPos, ShowWindow, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MA_NOACTIVATE, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT,
     WM_SETCURSOR, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
 };
-
-static PARENT: AtomicIsize = AtomicIsize::new(0);
-static EDGES: AtomicIsize = AtomicIsize::new(0);
 
 /// Edge thickness in px at 100% scale: sides and bottom, and a thinner top
 /// (it lies over the tab strip and the window buttons).
@@ -40,10 +36,10 @@ fn sizes(parent: HWND) -> (i32, i32, i32) {
     (px(SIDE), px(TOP), px(CORNER))
 }
 
-/// Create the edges for `parent` (the main window). Call once, after the webviews exist.
-pub fn install(parent: isize) {
+/// Create the edges for a window, after its webviews exist. Returns what `update` needs.
+pub fn install(parent: isize) -> isize {
     unsafe {
-        let Ok(module) = GetModuleHandleW(None) else { return };
+        let Ok(module) = GetModuleHandleW(None) else { return 0 };
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(edges_proc),
@@ -67,22 +63,25 @@ pub fn install(parent: isize) {
             module,
             None,
         ) else {
-            return;
+            return 0;
         };
-        PARENT.store(parent, Ordering::Relaxed);
-        EDGES.store(edges.0 as isize, Ordering::Relaxed);
+        update(edges.0 as isize, false);
+        edges.0 as isize
     }
-    update(false);
+}
+
+fn window_of(edges: HWND) -> HWND {
+    unsafe { GetParent(edges) }.unwrap_or_default()
 }
 
 /// Fit the edges to the window's size and keep them above the pages (new tabs
 /// are created on top). Hidden while maximized, and while `hidden` (a page is fullscreen).
-pub fn update(hidden: bool) {
-    let (parent, edges) = (PARENT.load(Ordering::Relaxed), EDGES.load(Ordering::Relaxed));
+pub fn update(edges: isize, hidden: bool) {
     if edges == 0 {
         return;
     }
-    let (parent, edges) = (hwnd(parent), hwnd(edges));
+    let edges = hwnd(edges);
+    let parent = window_of(edges);
     unsafe {
         if hidden || IsZoomed(parent).as_bool() {
             let _ = ShowWindow(edges, SW_HIDE);
@@ -136,7 +135,7 @@ fn hit(parent: HWND, x: i32, y: i32) -> u32 {
 }
 
 unsafe extern "system" fn edges_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let parent = hwnd(PARENT.load(Ordering::Relaxed));
+    let parent = window_of(h);
     match msg {
         WM_NCHITTEST => {
             let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
