@@ -44,7 +44,7 @@ install -m 755 "$HERE/bin/wolf-shell" "$BIN"
 install -m 644 "$HERE/share/applications/wolflite.desktop" "$APP"
 install -m 644 "$HERE/share/icons/hicolor/scalable/apps/wolflite.svg" "$ICON"
 # Point the launcher at the installed binary (desktop files need an absolute path outside PATH).
-sed -i "s|^Exec=.*|Exec=$BIN|" "$APP"
+sed -i "s|^Exec=wolf-shell|Exec=$BIN|" "$APP"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
 echo "WolfLite is installed. You find it among your apps."
 # Pasted into a terminal on a desktop: open it right away. It stays open when the terminal

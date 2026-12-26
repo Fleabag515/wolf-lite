@@ -22,7 +22,6 @@
 //!   history like any page you visit. A jump within a page (#section) only updates
 //!   the address bar.
 
-use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
@@ -70,7 +69,7 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 pub fn install(
     webview: &wry::WebView,
     tab_id: u64,
-    proxy: EventLoopProxy<wl_demo::ShellCommand>,
+    proxy: crate::Teller,
     open_tab: impl Fn(String) + 'static,
     moved: impl Fn(&str, bool) + 'static,
 ) {

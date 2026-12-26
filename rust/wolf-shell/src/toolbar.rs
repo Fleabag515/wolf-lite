@@ -13,6 +13,16 @@ use wl_demo::ShellCommand;
 const EVERY: Duration = Duration::from_secs(1);
 const MISSES: u32 = 6;
 
+/// Has all toolbars looked at, again and again.
+pub fn keep_checking(proxy: EventLoopProxy<ShellCommand>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(EVERY);
+        if proxy.send_event(ShellCommand::ToolbarCheck).is_err() {
+            return;
+        }
+    });
+}
+
 pub struct Watch {
     answered: Arc<AtomicBool>,
     misses: u32,
@@ -21,13 +31,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(proxy: EventLoopProxy<ShellCommand>) -> Self {
-        std::thread::spawn(move || loop {
-            std::thread::sleep(EVERY);
-            if proxy.send_event(ShellCommand::ToolbarCheck).is_err() {
-                return;
-            }
-        });
+    pub fn new() -> Self {
         Watch { answered: Arc::default(), misses: 0, allowed: MISSES, crashed: None }
     }
 
@@ -70,7 +74,7 @@ impl Watch {
 
 /// Sends [`ShellCommand::ToolbarGone`] when the toolbar's process has ended.
 #[cfg(windows)]
-pub fn say_when_gone(chrome: &wry::WebView, proxy: EventLoopProxy<ShellCommand>) {
+pub fn say_when_gone(chrome: &wry::WebView, proxy: crate::Teller) {
     use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
     use wry::WebViewExtWindows;
     let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {

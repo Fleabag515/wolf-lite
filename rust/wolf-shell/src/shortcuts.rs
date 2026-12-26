@@ -13,6 +13,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
         (0x54, true) => Some("reopen"), // Shift+T: the tab closed last
         (0x57, false) => Some("w"),     // W: close tab
         (0x4C, false) => Some("l"),     // L: address bar
+        (0x4E, false) => Some("n"),     // N: new window
         (0x44, false) => Some("d"),     // D: bookmark this page
         (0x42, true) => Some("bar"),    // Shift+B: the bookmarks bar
         (0x4E | 0x50, true) => Some("private"), // Shift+N, Shift+P: a private window
@@ -22,7 +23,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
 
 /// Linux: the window sees a key before the page in it does.
 #[cfg(target_os = "linux")]
-pub fn install(window: &gtk::ApplicationWindow, proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>) {
+pub fn install(window: &gtk::ApplicationWindow, proxy: crate::Teller) {
     use gtk::{gdk::ModifierType, glib::Propagation, prelude::*};
     // Holding the keys down repeats them: close one tab, not every tab.
     let held = std::rc::Rc::new(std::cell::Cell::new(None));

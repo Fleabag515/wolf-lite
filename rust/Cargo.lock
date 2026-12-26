@@ -3358,6 +3358,7 @@ version = "0.3.0"
 dependencies = [
  "flate2",
  "gtk",
+ "serde",
  "serde_json",
  "tao",
  "webkit2gtk",

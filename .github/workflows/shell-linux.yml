@@ -93,7 +93,7 @@ jobs:
           export PREFIX="$RUNNER_TEMP/home/.local"
           wget -qO- $URL/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
           test -x "$PREFIX/bin/wolf-shell"
-          grep -qx "Exec=$PREFIX/bin/wolf-shell" "$PREFIX/share/applications/wolflite.desktop"
+          grep -qx "Exec=$PREFIX/bin/wolf-shell %u" "$PREFIX/share/applications/wolflite.desktop"
           /tmp/wolflite-linux-x86_64/install.sh --uninstall
           test ! -e "$PREFIX/bin/wolf-shell"
           kill $SERVER

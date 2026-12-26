@@ -231,7 +231,7 @@
   <div id="strip">
     <img class="mark" src="/wolf-mark.svg" alt="WolfLite">
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
-    <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
+    <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)&#10;Right-click for a new window" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
     <div id="dragzone"></div>
     <span id="privately"><svg class="icon"><use href="/icons.svg#private"/></svg><span>Private</span></span>
     <div class="winbtns">
@@ -304,7 +304,8 @@
 <script src="/suggest.js"></script>
 <script>
 const PORT = window.WL_PORT, ORIGIN = 'http://127.0.0.1:' + PORT, START = ORIGIN + '/start';
-const api = (p, o) => fetch(ORIGIN + p, o).then(r => r.json());
+// (a toolbar speaks for its own window)
+const api = (p, o) => fetch(ORIGIN + p + (p.includes('?') ? '&' : '?') + 'win=' + (window.WL_WIN || 1), o).then(r => r.json());
 const $ = (id) => document.getElementById(id);
 const ICONS = '/icons.svg#';
 const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}${n}"/></svg>`;
@@ -402,7 +403,7 @@ window.addEventListener('resize', fitTabs);
 function closeTab(id) {
   tabs = tabs.filter(t => t.id !== id);  // optimistic: animate out immediately
   renderTabs();
-  api('/api/tabs/close?id=' + id).then(() => { if (!tabs.length) newTab(); });
+  api('/api/tabs/close?id=' + id).then(() => { if (!tabs.length) state && state.windows > 1 ? api('/api/window/close') : newTab(); });
 }
 const newTab = () => api('/api/tabs/new?url=' + encodeURIComponent(START));
 
@@ -881,6 +882,33 @@ $('marks').addEventListener('mouseover', (e) => {
   const m = e.target.closest('.mk'), { b } = m && seek(+m.dataset.id) || {};
   if (b && b.items && menuOf && menuOf !== m && menuOf.classList.contains('mk')) openFolder(b, m);
 });
+// What can be done with a tab, and with the + button (a right click).
+function tabChoices(id, at) {
+  const t = tabs.find(t => t.id === id), then = (f) => () => { closeMenu(); f(); };
+  if (!t) return;
+  const go = (what) => api('/api/tabs/activate?id=' + id).then(() => api('/api/tabs/action?action=' + what));
+  openMenu($('tabs'), [
+    row('Reload', 'reload', then(() => go('reload'))),
+    row('Duplicate', 'copy', then(() => api('/api/tabs/new?url=' + encodeURIComponent(t.url)))),
+    ...(tabs.length > 1 && !window.WL_PRIVATE ? [row('Move to a new window', 'external', then(() => api('/api/window/new?move=' + id)))] : []),
+    line(),
+    ...(tabs.length > 1 ? [row('Close other tabs', 'minus', then(() => tabs.filter(x => x.id !== id).forEach(x => closeTab(x.id))))] : []),
+    row('Close tab', 'close', then(() => closeTab(id))),
+  ], { at });
+}
+function newChoices(at) {
+  const then = (f) => () => { closeMenu(); f(); };
+  openMenu($('newtab'), [row('New tab', 'plus', then(newTab)), row(window.WL_PRIVATE ? 'New window (private too)' : 'New window', 'external', then(newWindow)),
+    ...(window.WL_PRIVATE ? [] : [row('New private window', 'private', then(() => goPrivate()))]), line(), row('Reopen closed tab', 'history', then(() => api('/api/tabs/reopen')))], { at });
+}
+document.addEventListener('contextmenu', (e) => {
+  const tab = e.target.closest('.tab'), at = { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
+  if (tab || e.target.closest('#newtab')) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    tab ? tabChoices(+tab.dataset.id, at) : newChoices(at);
+  }
+});
 document.addEventListener('contextmenu', (e) => {
   const m = e.target.closest('.mk, .menu-row'), id = m && +m.dataset.id;
   if (!e.target.closest('input')) e.preventDefault();
@@ -1041,8 +1069,9 @@ document.addEventListener('mousedown', (e) => {
 
 /* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+Shift+T, Ctrl+W and
    Ctrl+L before the page does and calls __wlShortcut with the letter (or "reopen"), and so
-   for Ctrl+D (bookmark), Ctrl+Shift+B (the bookmarks bar) and Ctrl+Shift+N or P (a private
-   window). */
+   for Ctrl+D (bookmark), Ctrl+Shift+B (the bookmarks bar), Ctrl+N (a new window) and
+   Ctrl+Shift+N or P (a private window). */
+const newWindow = () => api('/api/window/new');
 const goPrivate = (url = '') => api('/api/window/private?url=' + encodeURIComponent(url));
 function shortcut(k) {
   if (k === 't') newTab();
@@ -1052,6 +1081,7 @@ function shortcut(k) {
   else if (k === 'd') $('star').onclick();
   else if (k === 'bar') toggleBar();
   else if (k === 'private') goPrivate();
+  else if (k === 'n') newWindow();
   else return false;
   return true;
 }

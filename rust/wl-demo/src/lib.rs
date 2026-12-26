@@ -332,6 +332,8 @@ impl Components {
 // Shell integration: tabs, bookmarks, window commands
 // ---------------------------------------------------------------------------
 
+static NEXT_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Commands the web-server sends to the native shell (tao/wry window owner).
 #[derive(Debug, Clone)]
 pub enum ShellCommand {
@@ -362,9 +364,17 @@ pub enum ShellCommand {
         /// It takes the place of the one it is opened from.
         instead: bool,
     },
+    /// What a command about a window, or about tabs in it, is wrapped in: which window.
+    In { win: u64, cmd: Box<ShellCommand> },
+    /// Open another window, with this tab in it.
+    NewWindow { win: u64, tab_id: u64, url: String, token: String },
+    /// Bring the window to the front.
+    WindowFront,
     WindowMinimize,
     WindowMaximizeToggle,
     WindowClose,
+    /// Close all windows: an update is about to start the new version.
+    Quit,
     /// Begin an OS drag of the (undecorated) window.
     WindowDrag,
     /// Resize the chrome webview to `height` logical px (tab strip + toolbar
@@ -406,12 +416,11 @@ pub enum ShellCommand {
     ToolbarGone,
 }
 
-/// The height of the window in logical px, kept up to date by the shell.
-pub static WINDOW_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TabInfo {
     pub id: u64,
+    /// The window it is in.
+    pub win: u64,
     pub url: String,
     pub title: String,
     pub active: bool,
@@ -431,6 +440,9 @@ pub struct TabInfo {
 }
 
 impl TabInfo {
+    fn start_page(id: u64, win: u64, start_url: &str) -> TabInfo {
+        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None }
+    }
     /// The address to show, copy, bookmark and come back to: the video in YouTube's small
     /// player, or else the page.
     pub fn address(&self) -> String {
@@ -568,8 +580,13 @@ pub struct Components {
     /// Per-tab secrets handed only to that tab's own page scripts. A web page
     /// cannot guess another tab's token, so it cannot act on another tab.
     pub tab_tokens: Mutex<std::collections::HashMap<u64, String>>,
-    /// The tab shown in the right split pane, if split view is on.
-    pub split_with: Mutex<Option<u64>>,
+    /// For each window in split view, the tab in its right pane.
+    split_with: Mutex<std::collections::HashMap<u64, u64>>,
+    /// The windows that are open, in the order they were opened, and how tall the pages'
+    /// space in each is (logical px, told by the shell).
+    windows: Mutex<Vec<(u64, u32)>>,
+    /// The window you used last.
+    front: std::sync::atomic::AtomicU64,
     /// Closed tabs and the tabs from last time.
     pub memory: Mutex<tabs::TabMemory>,
     /// An update is about to restart WolfLite: what is open is written down for the new version.
@@ -581,8 +598,8 @@ pub struct Components {
     pub bookmarks: Mutex<bookmarks::Bookmarks>,
     /// The address of the start page.
     start_url: String,
-    /// The tab the window has made already for the next new one.
-    ready_tab: Mutex<Option<u64>>,
+    /// The tab each window has made already for the next new one.
+    ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -638,32 +655,23 @@ impl Components {
         // WolfLite's own pages was in front, the start page. After an update you go on where
         // you were, whatever the settings say.
         let again = if settings.restore_tabs || after_update && memory.last_is_fresh { memory.take_last() } else { Default::default() };
-        let mut open: Vec<TabInfo> = again
-            .tabs
-            .into_iter()
-            .enumerate()
-            .map(|(i, t)| TabInfo {
-                id: i as u64 + 1,
-                title_url: t.url.clone(),
-                url: t.url,
-                title: t.title,
-                active: again.active == Some(i),
-                split: false,
-                asleep: again.active != Some(i),
-                playing: None,
-            })
-            .collect();
-        if !open.iter().any(|t| t.active) {
-            open.push(TabInfo {
-                id: open.len() as u64 + 1,
-                url: start_url.to_string(),
-                title: "New Tab".to_string(),
-                active: true,
-                split: false,
-                asleep: false,
-                title_url: String::new(),
-                playing: None,
+        // Each goes back to the window it was in.
+        let mut windows: Vec<u64> = Vec::new();
+        let mut open: Vec<TabInfo> = Vec::new();
+        for (i, t) in again.tabs.into_iter().enumerate() {
+            let at = windows.iter().position(|w| *w == t.win).unwrap_or_else(|| {
+                windows.push(t.win);
+                windows.len() - 1
             });
+            let win = at as u64 + 1;
+            // (a file from before there were several windows only says which one was in front)
+            let front = (t.front || again.active == Some(i)) && !open.iter().any(|o| o.win == win && o.active);
+            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None });
+        }
+        for win in 1..=windows.len().max(1) as u64 {
+            if !open.iter().any(|t| t.win == win && t.active) {
+                open.push(TabInfo::start_page(open.len() as u64 + 1, win, start_url));
+            }
         }
         let watched = std::mem::take(&mut memory.watched);
         let remember = settings.remember_tabs;
@@ -677,7 +685,9 @@ impl Components {
             next_tab_id: Mutex::new(open.len() as u64),
             tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
-            split_with: Mutex::new(None),
+            split_with: Default::default(),
+            windows: Mutex::new((1..=windows.len().max(1) as u64).map(|w| (w, 0)).collect()),
+            front: std::sync::atomic::AtomicU64::new(1),
             memory: Mutex::new(memory),
             restarting: Default::default(),
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
@@ -732,18 +742,73 @@ impl Components {
         !id.is_empty() && self.addons.list.lock().unwrap().iter().any(|a| a.engine_id == id)
     }
 
-    /// Opens a new tab in front.
-    fn open_tab(&self, url: String) -> u64 {
+    /// Tells the shell something about one window.
+    fn tell(&self, win: u64, cmd: ShellCommand) -> bool {
+        self.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::In { win, cmd: Box::new(cmd) }).is_ok())
+    }
+
+    /// The window a request is about: the one it names, or else the one you used last.
+    fn window_of(&self, params: &[(String, String)]) -> u64 {
+        let named: Option<u64> = query_get(params, "win").and_then(|w| w.parse().ok());
+        let windows = self.windows.lock().unwrap();
+        let front = self.front.load(std::sync::atomic::Ordering::Relaxed);
+        let there = |w: &u64| windows.iter().any(|(x, _)| x == w);
+        named.filter(there).or(Some(front).filter(there)).or(windows.last().map(|(w, _)| *w)).unwrap_or(1)
+    }
+
+    /// Opens a new tab in front of a window.
+    fn open_tab(&self, win: u64, url: String) -> u64 {
         // A new tab the window has ready is only shown.
-        let ready = Some(&url).filter(|u| **u == self.start_url).and_then(|_| self.ready_tab.lock().unwrap().take());
+        let ready = Some(&url).filter(|u| **u == self.start_url).and_then(|_| self.ready_tab.lock().unwrap().remove(&win));
         let id = ready.unwrap_or_else(|| self.new_tab_id());
         {
             let mut tabs = self.tabs.lock().unwrap();
-            tabs.iter_mut().for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
+            tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
+            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
         }
         self.show_tab(id);
         id
+    }
+
+    /// Opens another window, on the start page or this one.
+    fn open_window(&self, url: Option<String>) -> u64 {
+        let (id, url) = (self.new_tab_id(), url.unwrap_or_else(|| self.start_url.clone()));
+        let win = {
+            let mut windows = self.windows.lock().unwrap();
+            let win = NEXT_WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed).max(windows.iter().map(|(w, _)| *w).max().unwrap_or(0) + 1);
+            NEXT_WINDOW.store(win + 1, std::sync::atomic::Ordering::Relaxed);
+            windows.push((win, 0));
+            win
+        };
+        self.tabs.lock().unwrap().push(TabInfo::start_page(id, win, &url));
+        self.front.store(win, std::sync::atomic::Ordering::Relaxed);
+        if let Some(tx) = &self.shell_tx {
+            let _ = tx.send(ShellCommand::NewWindow { win, tab_id: id, url, token: self.token_for(id) });
+        }
+        win
+    }
+
+    /// A window closed while others stay: its tabs can be reopened like any closed tab.
+    fn window_closed(&self, win: u64) {
+        let gone: Vec<TabInfo> = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let (gone, stay) = std::mem::take(&mut *tabs).into_iter().partition(|t| t.win == win);
+            *tabs = stay;
+            gone
+        };
+        let mut memory = self.memory.lock().unwrap();
+        for (at, t) in gone.iter().enumerate().rev() {
+            memory.note_closed(&t.shown(), at);
+        }
+        drop(memory);
+        let mut tokens = self.tab_tokens.lock().unwrap();
+        for id in gone.iter().map(|t| t.id).chain(self.ready_tab.lock().unwrap().remove(&win)) {
+            tokens.remove(&id);
+        }
+        drop(tokens);
+        self.split_with.lock().unwrap().remove(&win);
+        self.windows.lock().unwrap().retain(|(w, _)| *w != win);
+        self.touch();
     }
 
     fn new_tab_id(&self) -> u64 {
@@ -752,30 +817,29 @@ impl Components {
         *id
     }
 
-    /// Shows a tab in the window, loading it first if it is still asleep.
+    /// Shows a tab in its window, loading it first if it is still asleep.
     fn show_tab(&self, id: u64) {
-        let asleep = {
+        let (win, asleep) = {
             let mut tabs = self.tabs.lock().unwrap();
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
-            std::mem::take(&mut t.asleep).then(|| t.url.clone())
+            (t.win, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
         };
-        let Some(tx) = &self.shell_tx else { return };
         let Some(url) = asleep else {
-            let _ = tx.send(ShellCommand::ActivateTab { tab_id: id });
+            self.tell(win, ShellCommand::ActivateTab { tab_id: id });
             return;
         };
-        let _ = tx.send(ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
+        self.tell(win, ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
         // In split view a tab that is made now takes the left pane; re-assert the layout
         // so the right pane stays visible (FIFO after NewTab).
-        let right = *self.split_with.lock().unwrap();
+        let right = self.split_with.lock().unwrap().get(&win).copied();
         if let Some(right) = right.filter(|r| *r != id) {
-            let _ = tx.send(ShellCommand::SplitLayout { left: id, right: Some(right) });
+            self.tell(win, ShellCommand::SplitLayout { left: id, right: Some(right) });
         }
     }
 
-    /// Opens saved tabs again, one of them in front. The others wait, not loaded, until
-    /// you switch to them, so bringing back thirty tabs doesn't load thirty pages at once.
-    fn reopen(&self, r: tabs::Reopen) -> usize {
+    /// Opens saved tabs again in a window, one of them in front. The others wait, not loaded,
+    /// until you switch to them, so bringing back thirty tabs doesn't load thirty pages at once.
+    fn reopen(&self, win: u64, r: tabs::Reopen) -> usize {
         let (n, front) = (r.tabs.len(), r.active.unwrap_or(0));
         let mut show = None;
         {
@@ -783,12 +847,13 @@ impl Components {
             for (i, t) in r.tabs.into_iter().enumerate() {
                 let id = self.new_tab_id();
                 if i == front {
-                    tabs.iter_mut().for_each(|t| t.active = false);
+                    tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
                     show = Some(id);
                 }
                 // A single tab goes back to its old place, a whole set to the end.
-                let at = if n == 1 { t.at.min(tabs.len()) } else { tabs.len() };
-                tabs.insert(at, TabInfo { id, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
+                let old_place = (n == 1).then(|| tabs.iter().enumerate().filter(|(_, x)| x.win == win).nth(t.at).map(|(i, _)| i)).flatten();
+                let at = old_place.unwrap_or(tabs.len());
+                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
             }
         }
         if let Some(id) = show {
@@ -797,15 +862,65 @@ impl Components {
         n
     }
 
+    /// Closes a tab. `note`: it can be reopened. Returns the tab that is shown instead.
+    fn close(&self, id: u64, note: bool) -> Option<u64> {
+        self.tab_tokens.lock().unwrap().remove(&id);
+        let mut activate: Option<u64> = None;
+        let win = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let i = tabs.iter().position(|t| t.id == id)?;
+            let win = tabs[i].win;
+            let at = tabs[..i].iter().filter(|t| t.win == win).count();
+            let closed = tabs.remove(i);
+            if note {
+                self.memory.lock().unwrap().note_closed(&closed.shown(), at);
+            }
+            // The tab that moves into its place is shown next, or the one before it if it was
+            // the last one.
+            if closed.active {
+                let mut others: Vec<&mut TabInfo> = tabs.iter_mut().filter(|t| t.win == win).collect();
+                let last = others.len().wrapping_sub(1);
+                if let Some(next) = others.get_mut(at.min(last)) {
+                    next.active = true;
+                    activate = Some(next.id);
+                }
+            }
+            win
+        };
+        // Split view ends with either of its tabs, also if the one shown next is the other.
+        let split_ended = {
+            let mut tabs = self.tabs.lock().unwrap(); // (always before split_with)
+            let mut sp = self.split_with.lock().unwrap();
+            let right = sp.get(&win).copied();
+            let ended = right.is_some() && (right == Some(id) || right == activate);
+            if ended {
+                sp.remove(&win);
+            }
+            let right = sp.get(&win).copied();
+            tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.split = right == Some(t.id));
+            ended
+        };
+        self.tell(win, ShellCommand::CloseTab { tab_id: id });
+        if let Some(a) = activate {
+            self.show_tab(a);
+        }
+        if split_ended {
+            if let Some(left) = activate.or_else(|| self.active_in(win)) {
+                self.tell(win, ShellCommand::SplitLayout { left, right: None });
+            }
+        }
+        activate
+    }
+
     /// Something changed: whoever waits for news looks again.
     fn touch(&self) {
         *self.news.0.lock().unwrap() += 1;
         self.news.1.notify_all();
     }
 
-    fn toolbar_state(&self) -> serde_json::Value {
+    fn toolbar_state(&self, win: u64) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
-        serde_json::json!({ "tabs": self.shown_tabs(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private() })
+        serde_json::json!({ "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private() })
     }
 
     fn dim_state(&self) -> serde_json::Value {
@@ -833,6 +948,13 @@ impl Components {
     /// The open tabs, each with the address to show for it.
     fn shown_tabs(&self) -> Vec<TabInfo> {
         self.tabs.lock().unwrap().iter().map(TabInfo::shown).collect()
+    }
+
+    fn tabs_in(&self, win: u64) -> Vec<TabInfo> {
+        self.tabs.lock().unwrap().iter().filter(|t| t.win == win).map(TabInfo::shown).collect()
+    }
+    fn active_in(&self, win: u64) -> Option<u64> {
+        self.tabs.lock().unwrap().iter().find(|t| t.win == win && t.active).map(|t| t.id)
     }
 
     /// Writes down what is open, if the setting says so (`now`: WolfLite is closing).
@@ -1524,6 +1646,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         return json_err(&mut stream, "add-ons don't run in a private window");
     }
 
+    let win = comps.window_of(&params);
     match route {
         // Back / forward / reload for the ACTIVE tab, sent natively by the shell.
         "/api/tabs/action" => {
@@ -1531,9 +1654,8 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             if !matches!(action, "back" | "fwd" | "reload") {
                 return json_err(&mut stream, "action must be back, fwd or reload");
             }
-            let active = comps.tabs.lock().unwrap().iter().find(|t| t.active).map(|t| t.id);
-            if let (Some(tx), Some(tab_id)) = (&comps.shell_tx, active) {
-                let _ = tx.send(ShellCommand::TabAction { tab_id, action: action.to_string() });
+            if let Some(tab_id) = comps.active_in(win) {
+                comps.tell(win, ShellCommand::TabAction { tab_id, action: action.to_string() });
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
@@ -1570,7 +1692,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let until = std::time::Instant::now() + Duration::from_secs(25);
             let (mark, mut state) = loop {
                 let news = *comps.news.0.lock().unwrap();
-                let state = comps.toolbar_state();
+                let state = comps.toolbar_state(win);
                 let mark = {
                     use std::hash::{Hash, Hasher};
                     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1591,7 +1713,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         }
 
         "/api/tabs" => {
-            json_ok(&mut stream, serde_json::json!({ "tabs": comps.shown_tabs() }));
+            json_ok(&mut stream, serde_json::json!({ "tabs": comps.tabs_in(win), "win": win }));
         }
 
         "/api/tabs/new" => {
@@ -1600,13 +1722,13 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             if !is_openable_url(&url) && !comps.is_addon_page(&url) {
                 return json_err(&mut stream, "not a web address");
             }
-            let tab_id = comps.open_tab(url);
+            let tab_id = comps.open_tab(win, url);
             json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": tab_id }));
         }
 
         // The mouse is on the button for a new tab: one is made already.
         "/api/tabs/soon" => {
-            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::NewTabSoon).is_ok());
+            let sent = comps.tell(win, ShellCommand::NewTabSoon);
             json_ok(&mut stream, serde_json::json!({ "ok": sent }));
         }
 
@@ -1615,85 +1737,44 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             // Activating the split tab swaps panes: the previous active tab
             // takes the right pane so one tab never fills both.
             let mut swap: Option<ShellCommand> = None;
+            let there;
             {
                 let mut tabs = comps.tabs.lock().unwrap();
                 // An unknown id (a tab that just closed, say) would leave no tab active and the window blank.
-                if !tabs.iter().any(|t| t.id == id) {
+                let Some(of) = tabs.iter().find(|t| t.id == id).map(|t| t.win) else {
                     drop(tabs);
                     return json_err(&mut stream, "no such tab");
-                }
-                let prev = tabs.iter().find(|t| t.active).map(|t| t.id);
+                };
+                there = of;
+                let prev = tabs.iter().find(|t| t.win == of && t.active).map(|t| t.id);
                 let mut sp = comps.split_with.lock().unwrap();
-                if *sp == Some(id) {
-                    if let Some(p) = prev.filter(|p| *p != id) {
-                        *sp = Some(p);
-                        swap = Some(ShellCommand::SplitLayout { left: id, right: Some(p) });
-                    } else {
-                        *sp = None;
-                        swap = Some(ShellCommand::SplitLayout { left: id, right: None });
-                    }
+                if sp.get(&of) == Some(&id) {
+                    let right = prev.filter(|p| *p != id);
+                    match right {
+                        Some(p) => sp.insert(of, p),
+                        None => sp.remove(&of),
+                    };
+                    swap = Some(ShellCommand::SplitLayout { left: id, right });
                 }
-                for t in tabs.iter_mut() {
+                for t in tabs.iter_mut().filter(|t| t.win == of) {
                     t.active = t.id == id;
-                    t.split = *sp == Some(t.id);
+                    t.split = sp.get(&of) == Some(&t.id);
                 }
             }
             comps.show_tab(id);
-            if let (Some(tx), Some(cmd)) = (&comps.shell_tx, swap) {
-                let _ = tx.send(cmd);
+            if let Some(cmd) = swap {
+                comps.tell(there, cmd);
+            }
+            // (a tab in another window, chosen among the suggestions)
+            if there != win {
+                comps.tell(there, ShellCommand::WindowFront);
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/tabs/close" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            comps.tab_tokens.lock().unwrap().remove(&id);
-            let mut activate: Option<u64> = None;
-            let mut split_ended = false;
-            {
-                let mut tabs = comps.tabs.lock().unwrap();
-                if let Some(at) = tabs.iter().position(|t| t.id == id) {
-                    let closed = tabs.remove(at);
-                    comps.memory.lock().unwrap().note_closed(&closed.shown(), at);
-                    // The tab that moves into its place is shown next, or the one before
-                    // it if it was the last one.
-                    if closed.active && !tabs.is_empty() {
-                        let next = at.min(tabs.len() - 1);
-                        tabs[next].active = true;
-                        activate = Some(tabs[next].id);
-                    }
-                }
-            }
-            {
-                let mut sp = comps.split_with.lock().unwrap();
-                // also end split if the auto-activated neighbor is the split tab
-                if *sp == Some(id) || (activate.is_some() && *sp == activate) {
-                    *sp = None;
-                    split_ended = true;
-                }
-            }
-            // clear .split flags for any stale references
-            {
-                let sp = *comps.split_with.lock().unwrap();
-                let mut tabs = comps.tabs.lock().unwrap();
-                for t in tabs.iter_mut() {
-                    t.split = sp == Some(t.id);
-                }
-            }
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::CloseTab { tab_id: id });
-                if let Some(a) = activate {
-                    comps.show_tab(a);
-                }
-                if split_ended {
-                    let left = activate.or_else(|| {
-                        comps.tabs.lock().unwrap().iter().find(|t| t.active).map(|t| t.id)
-                    });
-                    if let Some(left) = left {
-                        let _ = tx.send(ShellCommand::SplitLayout { left, right: None });
-                    }
-                }
-            }
+            let activate = comps.close(id, true);
             json_ok(&mut stream, serde_json::json!({ "ok": true, "activate": activate }));
         }
 
@@ -1750,10 +1831,10 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             }
             let url = format!("chrome-extension://{}/{page}", a.engine_id);
             if options {
-                comps.open_tab(url);
-            } else if let Some(tx) = &comps.shell_tx {
+                comps.open_tab(win, url);
+            } else {
                 let right = query_get(&params, "right").and_then(|v| v.parse().ok()).unwrap_or(0);
-                let _ = tx.send(ShellCommand::AddonWindow { url: Some(url), right });
+                comps.tell(win, ShellCommand::AddonWindow { url: Some(url), right });
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
@@ -1790,17 +1871,14 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     None => m.take_newest(),
                 }
             };
-            let opened = comps.reopen(picked);
+            let opened = comps.reopen(win, picked);
             let instead: Option<u64> = query_get(&params, "instead").and_then(|v| v.parse().ok());
             if let Some(old) = instead.filter(|_| opened > 0) {
-                let mut open = comps.tabs.lock().unwrap();
+                let open = comps.tabs.lock().unwrap();
                 if let Some(at) = open.iter().position(|t| t.id == old && !t.active && !tabs::is_web_page(&t.url)) {
-                    open.remove(at);
+                    let _ = at;
                     drop(open);
-                    comps.tab_tokens.lock().unwrap().remove(&old);
-                    if let Some(tx) = &comps.shell_tx {
-                        let _ = tx.send(ShellCommand::CloseTab { tab_id: old });
-                    }
+                    comps.close(old, false);
                 }
             }
             json_ok(&mut stream, serde_json::json!({ "ok": opened > 0, "opened": opened }));
@@ -1842,37 +1920,31 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             let mut result = serde_json::json!({ "ok": false });
             let mut layout: Option<ShellCommand> = None;
+            let there = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map_or(win, |t| t.win);
             {
-                let tabs = comps.tabs.lock().unwrap();
-                let active = tabs.iter().find(|t| t.active).map(|t| t.id);
-                let mut sp = comps.split_with.lock().unwrap();
-                if tabs.len() >= 2 && tabs.iter().any(|t| t.id == id) {
-                    if *sp == Some(id) {
-                        // turning split off
-                        *sp = None;
-                    } else if Some(id) != active {
-                        *sp = Some(id);
-                    }
-                    if let Some(left) = active {
-                        layout = Some(ShellCommand::SplitLayout { left, right: *sp });
-                    }
-                    result = serde_json::json!({ "ok": true, "split_with": *sp });
-                }
-            }
-            {
-                let sp = *comps.split_with.lock().unwrap();
                 let mut tabs = comps.tabs.lock().unwrap();
-                for t in tabs.iter_mut() {
-                    t.split = sp == Some(t.id);
+                let active = tabs.iter().find(|t| t.win == there && t.active).map(|t| t.id);
+                let mut sp = comps.split_with.lock().unwrap();
+                if tabs.iter().filter(|t| t.win == there).count() >= 2 && tabs.iter().any(|t| t.id == id) {
+                    if sp.get(&there) == Some(&id) {
+                        sp.remove(&there); // turning split off
+                    } else if Some(id) != active {
+                        sp.insert(there, id);
+                    }
+                    let right = sp.get(&there).copied();
+                    layout = active.map(|left| ShellCommand::SplitLayout { left, right });
+                    result = serde_json::json!({ "ok": true, "split_with": right });
                 }
+                let right = sp.get(&there).copied();
+                tabs.iter_mut().filter(|t| t.win == there).for_each(|t| t.split = right == Some(t.id));
             }
-            if let (Some(tx), Some(cmd)) = (&comps.shell_tx, layout) {
+            if let Some(cmd) = layout {
                 // A tab that is still asleep has to be loaded before it can be shown.
                 let asleep = comps.tabs.lock().unwrap().iter().any(|t| t.id == id && t.asleep && t.split);
                 if asleep {
                     comps.show_tab(id);
                 }
-                let _ = tx.send(cmd);
+                comps.tell(there, cmd);
             }
             json_ok(&mut stream, result);
         }
@@ -1880,40 +1952,33 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         "/api/tabs/navigate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             let url = query_get(&params, "url").unwrap_or("").to_string();
-            if let Some(tab) = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id) {
+            let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
                 tab.url = url.clone();
-            }
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::NavigateTab { tab_id: id, url: url.clone() });
+                tab.win
+            });
+            if let Some(there) = there {
+                comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
             }
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/window/minimize" => {
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::WindowMinimize);
-            }
+            comps.tell(win, ShellCommand::WindowMinimize);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/window/maximize" => {
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::WindowMaximizeToggle);
-            }
+            comps.tell(win, ShellCommand::WindowMaximizeToggle);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/window/close" => {
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::WindowClose);
-            }
+            comps.tell(win, ShellCommand::WindowClose);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
         "/api/window/drag" => {
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::WindowDrag);
-            }
+            comps.tell(win, ShellCommand::WindowDrag);
             json_ok(&mut stream, serde_json::json!({ "ok": true }));
         }
 
@@ -1924,11 +1989,48 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let n = |k: &str| query_get(&params, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
             let (x, y, w, h) = (n("x").min(8000), n("y").clamp(40, 400), n("w").min(8000), n("h").min(1200));
             let rect = (w > 0 && h > 0).then_some([x, y, w, h]);
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::ChromeOverlay { rect });
-            }
+            comps.tell(win, ShellCommand::ChromeOverlay { rect });
+            let height = comps.windows.lock().unwrap().iter().find(|(w, _)| *w == win).map_or(0, |(_, h)| *h);
             // (how tall the window is, for a panel that may not be taller)
-            json_ok(&mut stream, serde_json::json!({ "ok": true, "height": WINDOW_HEIGHT.load(std::sync::atomic::Ordering::Relaxed) }));
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "height": height }));
+        }
+
+        // Another window, at ?url= if there is one. &move=TAB takes that tab along.
+        "/api/window/new" => {
+            let moved: Option<u64> = query_get(&params, "move").and_then(|v| v.parse().ok());
+            let url = match moved {
+                Some(id) => comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(TabInfo::address),
+                None => query_get(&params, "url").filter(|u| is_openable_url(u)).map(str::to_string),
+            };
+            if is_private() {
+                let sent = comps.tell(win, ShellCommand::PrivateWindow { url: url.unwrap_or_default(), tor: tor::port().is_some(), instead: false });
+                return json_ok(&mut stream, serde_json::json!({ "ok": sent }));
+            }
+            let new = comps.open_window(url);
+            if let Some(id) = moved {
+                comps.close(id, false);
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true, "win": new }));
+        }
+
+        // WolfLite was started once more: with an address, that opens in a tab of the window
+        // you used last; without one it gets another window.
+        "/api/window/start" if query_get(&params, "private") == Some("1") => {
+            let url = query_get(&params, "url").filter(|u| is_openable_url(u)).unwrap_or("").to_string();
+            comps.tell(win, ShellCommand::PrivateWindow { url, tor: false, instead: false });
+            json_ok(&mut stream, serde_json::json!({ "wolflite": APP_VERSION }));
+        }
+        "/api/window/start" => {
+            match query_get(&params, "url").filter(|u| is_openable_url(u)) {
+                Some(url) => {
+                    comps.open_tab(win, url.to_string());
+                    comps.tell(win, ShellCommand::WindowFront);
+                }
+                None => {
+                    comps.open_window(None);
+                }
+            }
+            json_ok(&mut stream, serde_json::json!({ "wolflite": APP_VERSION }));
         }
 
         // Another window that keeps nothing (?url= opens there).
@@ -1938,7 +2040,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let tor = query_get(&params, "tor").map_or(tor::port().is_some(), |t| t == "1");
             // A window in which something else is open stays.
             let instead = is_private() && query_get(&params, "instead").is_some() && comps.tabs.lock().unwrap().len() == 1;
-            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::PrivateWindow { url, tor, instead }).is_ok());
+            let sent = comps.tell(win, ShellCommand::PrivateWindow { url, tor, instead });
             json_ok(&mut stream, serde_json::json!({ "ok": sent, "instead": instead }));
         }
 
@@ -1957,9 +2059,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
 
         "/api/window/chrome" => {
             let h: u32 = query_get(&params, "h").and_then(|v| v.parse().ok()).unwrap_or(84).clamp(40, 400);
-            if let Some(tx) = &comps.shell_tx {
-                let _ = tx.send(ShellCommand::ChromeHeight { height: h });
-            }
+            comps.tell(win, ShellCommand::ChromeHeight { height: h });
             json_ok(&mut stream, serde_json::json!({ "ok": true, "h": h }));
         }
 
@@ -2313,7 +2413,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     Ok(()) => {
                         comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
                         json_ok(&mut stream, serde_json::json!({ "ok": true, "restarting": true }));
-                        let _ = tx.send(ShellCommand::WindowClose);
+                        let _ = tx.send(ShellCommand::Quit);
                     }
                     Err(e) => {
                         comps.update.lock().unwrap().busy = false;
@@ -2451,17 +2551,28 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
 #[derive(Clone)]
 pub struct ServerHandle {
     pub port: u16,
-    /// Id and address of the tab in front at the start.
-    first: (u64, String),
+    /// Window, id and address of the tab in front of each window at the start.
+    first: Vec<(u64, u64, String)>,
     comps: Arc<Components>,
 }
 
 impl ServerHandle {
-    /// The tab to show first: its id, address and secret. A tab that was opened since the
+    /// For each window to start with, the tab to show first: its id, address and secret. A tab that was opened since the
     /// server started (requests are answered before the window is there) is not it: the
     /// window is told about that one separately, and would load it twice.
-    pub fn first_tab(&self) -> (u64, String, String) {
-        (self.first.0, self.first.1.clone(), self.comps.token_for(self.first.0))
+    pub fn first_tabs(&self) -> Vec<(u64, u64, String, String)> {
+        self.first.iter().map(|(win, id, url)| (*win, *id, url.clone(), self.comps.token_for(*id))).collect()
+    }
+
+    /// You are using this window now.
+    pub fn in_front(&self, win: u64) {
+        self.comps.front.store(win, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn window_height(&self, win: u64, height: u32) {
+        self.comps.windows.lock().unwrap().iter_mut().filter(|(w, _)| *w == win).for_each(|(_, h)| *h = height);
+    }
+    pub fn window_closed(&self, win: u64) {
+        self.comps.window_closed(win);
     }
 
     /// The add-ons the engine should have: its id for each, its folder, and whether it is on.
@@ -2478,9 +2589,13 @@ impl ServerHandle {
 
     /// The first tab shows this page instead (before there is a window).
     pub fn open_first(&mut self, url: &str) {
-        if is_openable_url(url) {
-            self.first.1 = url.to_string();
-            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == self.first.0).for_each(|t| t.url = url.to_string());
+        if !is_openable_url(url) {
+        } else if self.first[0].2 != self.comps.start_url {
+            self.comps.open_tab(self.first[0].0, url.to_string()); // the tabs from last time stay
+        } else {
+            let first = &mut self.first[0];
+            first.2 = url.to_string();
+            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == first.1).for_each(|t| t.url = url.to_string());
         }
     }
 
@@ -2490,12 +2605,12 @@ impl ServerHandle {
         (id, self.comps.token_for(id))
     }
     /// ... and is there now: it will be the next new tab.
-    pub fn tab_is_ready(&self, id: u64) {
-        *self.comps.ready_tab.lock().unwrap() = Some(id);
+    pub fn tab_is_ready(&self, win: u64, id: u64) {
+        self.comps.ready_tab.lock().unwrap().insert(win, id);
     }
     /// May it go again? Not if it was opened in the meantime.
-    pub fn tab_not_needed(&self, id: u64) -> bool {
-        let free = self.comps.ready_tab.lock().unwrap().take_if(|r| *r == id).is_some();
+    pub fn tab_not_needed(&self, win: u64, id: u64) -> bool {
+        let free = self.comps.ready_tab.lock().unwrap().remove(&win).is_some();
         if free {
             self.comps.tab_tokens.lock().unwrap().remove(&id);
         }
@@ -2512,9 +2627,9 @@ impl ServerHandle {
         self.comps.touch();
     }
     /// A link that opens a new window.
-    pub fn open_in_new_tab(&self, url: String) {
+    pub fn open_in_new_tab(&self, win: u64, url: String) {
         if is_openable_url(&url) || self.comps.is_addon_page(&url) {
-            self.comps.open_tab(url);
+            self.comps.open_tab(win, url);
             self.comps.touch();
         }
     }
@@ -2569,8 +2684,7 @@ pub fn spawn_with_commands(
     let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"), after_update);
     let first = {
         let tabs = comps.tabs.lock().unwrap();
-        let t = tabs.iter().find(|t| t.active).unwrap_or(&tabs[0]);
-        (t.id, t.url.clone())
+        tabs.iter().filter(|t| t.active).map(|t| (t.win, t.id, t.url.clone())).collect()
     };
     let handle = ServerHandle { port, first, comps: Arc::clone(&comps) };
     std::thread::spawn(move || {
@@ -2928,6 +3042,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn windows_have_their_own_tabs_and_share_the_rest() {
+        let _turn = tabs::tests::turn();
+        let get = |port: u16, p: &str| {
+            let r = request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+            serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap_or_else(|e| panic!("{p}: {e}: {r}"))
+        };
+        let tabs = |port: u16, w: u64| -> Vec<String> {
+            get(port, &format!("/api/tabs?win={w}"))["tabs"].as_array().unwrap().iter()
+                .map(|t| format!("{} {}{}", t["id"], t["url"].as_str().unwrap().rsplit("//").next().unwrap().split([':', '/']).next().unwrap(), if t["active"] == true { " (front)" } else { "" }))
+                .collect()
+        };
+        let (port, sent, server) = start_with_window();
+        get(port, "/api/tabs/new?url=https%3A%2F%2Fa.test%2F");
+        sent();
+        assert_eq!(get(port, "/api/window/new")["win"], 2);
+        get(port, "/api/tabs/new?win=2&url=https%3A%2F%2Fb.test%2F");
+        assert_eq!(sent(), [format!("window 2 with 3 http://127.0.0.1:{port}/start"), "in 2: load 4 https://b.test/".into()]);
+        assert_eq!(tabs(port, 1), ["1 127.0.0.1", "2 a.test (front)"], "nothing changes there");
+        assert_eq!(tabs(port, 2), ["3 127.0.0.1", "4 b.test (front)"]);
+        assert_eq!(get(port, "/api/state?win=1")["tabs"].as_array().unwrap().len(), 2);
+        assert_eq!(get(port, "/api/state?win=2")["windows"], 2);
+
+        // Without a window named, it is the one used last.
+        server.in_front(1);
+        assert_eq!(get(port, "/api/tabs")["win"], 1);
+        assert_eq!(get(port, "/api/tabs?win=77")["win"], 1);
+
+        // Closing a tab shows its neighbour in that window, and split view is a window's own.
+        get(port, "/api/tabs/close?win=2&id=4");
+        assert_eq!(tabs(port, 2), ["3 127.0.0.1 (front)"]);
+        get(port, "/api/tabs/split?win=1&id=1");
+        assert_eq!(get(port, "/api/tabs/split?win=2&id=3")["ok"], false, "one tab can't be split");
+        assert!(server.comps.split_with.lock().unwrap().contains_key(&1));
+
+        // A tab from another window, chosen among the suggestions: that window comes forward.
+        sent();
+        get(port, "/api/tabs/activate?win=2&id=2");
+        assert_eq!(sent(), ["show 2", "WindowFront"]);
+
+        // Taking a tab along to a window of its own is not closing it.
+        get(port, "/api/tabs/split?win=1&id=1");
+        let new = get(port, "/api/window/new?move=2")["win"].as_u64().unwrap();
+        assert_eq!((tabs(port, 1), tabs(port, new)), (vec!["1 127.0.0.1 (front)".to_string()], vec!["5 a.test (front)".to_string()]));
+        assert_eq!(get(port, "/api/tabs/closed")["closed"].as_array().unwrap().len(), 1, "only the one that was closed");
+
+        // Started again with an address: a tab in the window used last.
+        server.in_front(new);
+        assert!(get(port, "/api/window/start?private=0&url=https%3A%2F%2Fc.test%2F")["wolflite"].is_string());
+        assert_eq!(tabs(port, new), ["5 a.test", "6 c.test (front)"]);
+
+        // A window that closes leaves its tabs to be reopened.
+        server.window_closed(new);
+        assert_eq!(get(port, &format!("/api/tabs?win={new}"))["win"], 2);
+        assert_eq!(get(port, "/api/tabs/closed")["closed"][0]["url"], "https://a.test/");
+        get(port, "/api/tabs/reopen?win=1");
+        assert_eq!(tabs(port, 1), ["7 a.test (front)", "1 127.0.0.1"], "in its old place");
+
+        // An update brings all windows back as they were.
+        get(port, "/api/tabs/new?win=2&url=https%3A%2F%2Fd.test%2F");
+        server.comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
+        server.closing();
+        let (port, _sent, server) = start_window(true);
+        assert_eq!((tabs(port, 1), tabs(port, 2)), (vec!["1 a.test (front)".to_string()], vec!["2 d.test (front)".to_string()]));
+        assert_eq!(server.first_tabs().len(), 2);
+
+        // Websites can't open any.
+        let r = request(port, &format!("GET /api/window/new HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
+        assert!(r.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
     fn activating_an_unknown_tab_keeps_the_current_one() {
         let _turn = tabs::tests::turn();
         let port = start_server();
@@ -2957,6 +3142,12 @@ pub(crate) mod tests {
         let sent = move || {
             rx.try_iter()
                 .map(|c| match c {
+                    ShellCommand::In { win: 1, cmd } => (*cmd, String::new()),
+                    ShellCommand::In { win, cmd } => (*cmd, format!("in {win}: ")),
+                    c => (c, String::new()),
+                })
+                .map(|(c, of)| of + &match c {
+                    ShellCommand::NewWindow { win, tab_id, url, .. } => format!("window {win} with {tab_id} {url}"),
                     ShellCommand::NewTab { tab_id, url, .. } => format!("load {tab_id} {url}"),
                     ShellCommand::ActivateTab { tab_id } => format!("show {tab_id}"),
                     ShellCommand::CloseTab { tab_id } => format!("close {tab_id}"),
@@ -2998,7 +3189,7 @@ pub(crate) mod tests {
         let saved = std::fs::read(&file).unwrap();
         let (port, _sent, server) = start_window(true);
         assert_eq!(open(port), ["a.test/ (front)", "b.test/"]);
-        assert_eq!(server.first_tab().1, "https://a.test/", "the front one is loaded");
+        assert_eq!(server.first_tabs()[0].2, "https://a.test/", "the front one is loaded");
         assert_eq!(get(port, "/api/update")["updated"], true, "and the toolbar can say so");
         assert!(!file.exists(), "the file was only for the restart");
         let _ = std::fs::remove_file(data_dir().join("update-pending"));
@@ -3018,7 +3209,7 @@ pub(crate) mod tests {
         // Requests are answered before the window is there and asks for its first tab.
         let (port, sent, server) = start_with_window();
         request(port, &format!("GET /api/tabs/new?url=https%3A%2F%2Fearly.test%2F HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
-        let (id, url, _) = server.first_tab();
+        let (_, id, url, _) = server.first_tabs().remove(0);
         assert_eq!((id, url), (1, format!("http://127.0.0.1:{port}/start")));
         assert_eq!(sent(), ["load 2 https://early.test/"]);
     }
@@ -3047,7 +3238,7 @@ pub(crate) mod tests {
 
         // Next time: the start page, and an offer.
         let (port, sent, server) = start_with_window();
-        assert_eq!(server.first_tab().1, format!("http://127.0.0.1:{port}/start"));
+        assert_eq!(server.first_tabs()[0].2, format!("http://127.0.0.1:{port}/start"));
         let offer = get(port, "/api/tabs/closed");
         assert_eq!(offer["last"].as_array().unwrap().len(), 3);
         let v = get(port, "/api/tabs/reopen?all=1&instead=1");
@@ -3079,7 +3270,7 @@ pub(crate) mod tests {
         assert_eq!(get(port, "/api/tabs/setting/set?restore=1")["restore"], true);
         server.closing();
         let (port, _sent, server) = start_with_window();
-        assert_eq!(server.first_tab().1, "https://b.test/");
+        assert_eq!(server.first_tabs()[0].2, "https://b.test/");
         assert_eq!(strip(port), ["a.test/ (asleep)", "b.test/ (front)", "c.test/ (asleep)"]);
         // Saving the main settings form keeps it, and it can keep nothing at all.
         let form = r#"{"exceptions":[],"sb_skip_categories":["sponsor"]}"#;

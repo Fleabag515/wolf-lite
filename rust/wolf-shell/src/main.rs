@@ -39,10 +39,13 @@ mod tab_events;
 mod tab_events_linux;
 mod shortcuts;
 mod toolbar;
+mod launch;
+#[cfg(windows)]
+mod jump_list;
 
 use serde_json::json;
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use tao::event::{Event, StartCause, WindowEvent};
+use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use std::time::{Duration, Instant};
@@ -54,6 +57,10 @@ use wry::WebViewBuilder;
 struct Port;
 const PORT: Port = Port;
 impl Port {
+    /// Of the window that isn't private.
+    fn get_normal(&self) -> u16 {
+        std::env::var("WOLFLITE_PORT").ok().and_then(|v| v.parse().ok()).filter(|p| *p > 1023).unwrap_or(8090)
+    }
     fn get(&self) -> u16 {
         static P: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
         *P.get_or_init(|| {
@@ -61,7 +68,7 @@ impl Port {
             if wl_demo::is_private() {
                 return free_port();
             }
-            std::env::var("WOLFLITE_PORT").ok().and_then(|v| v.parse().ok()).filter(|p| *p > 1023).unwrap_or(8090)
+            self.get_normal()
         })
     }
 }
@@ -122,7 +129,7 @@ fn make_container(_window: &tao::window::Window) -> Container {}
 fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     tab_id: u64,
-    proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+    proxy: Teller,
 ) -> WebViewBuilder<'a> {
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
@@ -156,7 +163,7 @@ fn with_bridge<'a>(
 fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     _tab_id: u64,
-    _proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+    _proxy: Teller,
 ) -> WebViewBuilder<'a> {
     builder
 }
@@ -292,6 +299,18 @@ impl TabEntry {
     }
 }
 
+/// Sends the event loop something about one window.
+#[derive(Clone)]
+pub struct Teller {
+    win: u64,
+    proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+}
+impl Teller {
+    pub fn send_event(&self, cmd: wl_demo::ShellCommand) -> Result<(), ()> {
+        self.proxy.send_event(wl_demo::ShellCommand::In { win: self.win, cmd: Box::new(cmd) }).map_err(drop)
+    }
+}
+
 /// How long a tab is out of sight before it rests.
 const REST_AFTER: Duration = Duration::from_secs(60);
 
@@ -315,7 +334,7 @@ fn dim_key(level: u8, media: bool) -> u32 {
 fn on_page_load(
     tab_id: u64,
     created_with: u32,
-    proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+    proxy: Teller,
     server: wl_demo::ServerHandle,
 ) -> impl Fn(wry::PageLoadEvent, String) + 'static {
     let own = std::cell::Cell::new(None);
@@ -359,9 +378,16 @@ fn main() {
     // `--private PORT URL`: opened from the WolfLite on PORT (URL may be empty). With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
     let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
-    let private = args.iter().any(|a| a == "--private");
+    let mut private = args.iter().any(|a| a == "--private");
+    let asked = launch::asked(&args);
+    if !private && !args.iter().any(|a| a == "--after-update") {
+        if launch::hand_over(PORT.get_normal(), &asked) {
+            return;
+        }
+        private = asked.private;
+    }
     if private {
-        wl_demo::go_private(after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(8090));
+        wl_demo::go_private(after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(PORT.get_normal()));
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
         }
@@ -409,10 +435,14 @@ fn main() {
         sync_start_menu(wl_demo::Settings::load().start_menu);
     } else {
         prepare_private();
-        if let Some(url) = after("--private", 2) {
+        if let Some(url) = after("--private", 2).filter(|_| asked.url.is_none()) {
             server.open_first(url);
         }
         wl_demo::tor::start(engine_dir(true));
+    }
+
+    if let Some(url) = &asked.url {
+        server.open_first(url);
     }
 
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
@@ -427,150 +457,120 @@ fn main() {
         }
     });
 
-    let builder = WindowBuilder::new()
-        .with_title(if private { "WolfLite (private)" } else { "WolfLite" })
-        .with_inner_size(LogicalSize::new(1280.0, 840.0))
-        .with_decorations(false) // we draw the chrome: tabs + window controls
-        .with_visible(!is_hidden() && cfg!(not(target_os = "linux"))) // (Linux: once it has its border)
-        .with_window_icon(app_icon(false));
-    #[cfg(windows)]
-    let builder = {
-        use tao::platform::windows::WindowBuilderExtWindows;
-        builder.with_taskbar_icon(app_icon(true))
-    };
-    let place: Vec<i32> = after("--at", 1).map(|a| a.split(',').filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
-    let builder = match place[..] {
-        [x, y, w, h] => builder.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h)),
-        [] if after("--at", 1).is_some() => builder.with_maximized(true),
-        _ => builder,
-    };
-    let window = builder.build(&event_loop).expect("window");
-    #[cfg(target_os = "linux")]
-    {
-        use tao::platform::unix::WindowExtUnix;
-        resize_edges_linux::border(window.gtk_window());
-        window.set_visible(true);
-    }
-    let backdrop = Backdrop::of(wl_demo::Settings::load().theme, &window);
-    window.set_background_color(Some(backdrop.toolbar()));
-
     // Page-dim level (0 = off) and media flag from saved settings, so new pages dim
     // from first paint.
-    let (dim0, dim_media0) = server.dimming();
-    DIM_NOW.store(dim_key(dim0, dim_media0), std::sync::atomic::Ordering::Relaxed);
-
-    let container = make_container(&window);
+    let (dim, dim_media) = server.dimming();
+    DIM_NOW.store(dim_key(dim, dim_media), std::sync::atomic::Ordering::Relaxed);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
-    let web_context = wry::WebContext::new(Some(engine_dir(private)));
+    let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(Some(engine_dir(private)))));
+    let tell = event_loop.create_proxy();
+    let making = server.clone();
+    let make = move |target: &tao::event_loop::EventLoopWindowTarget<wl_demo::ShellCommand>, win: u64, place: Place, first: (u64, String, String)| {
+        Win::open(target, Teller { win, proxy: tell.clone() }, making.clone(), web_context.clone(), place, first)
+    };
 
-    // The first tab: the start page, or the tab that was in front last time.
-    let (first, first_url, first_token) = server.first_tab();
-    let mut tabs: HashMap<u64, TabEntry> = HashMap::new();
+    // One window, or the ones that were open when an update restarted WolfLite.
+    let given = after("--at", 1).map(|a| match a.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] {
+        [x, y, w, h] => Place { at: Some((x, y)), size: Some((w, h)), maximized: false },
+        _ => Place { maximized: true, ..Place::default() },
+    });
+    let mut wins: Vec<Win> = Vec::new();
+    for (win, id, url, token) in server.first_tabs() {
+        let place = match wins.last() {
+            Some(before) => before.place().beside(),
+            None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
+        };
+        wins.push(make(&event_loop, win, place, (id, url, token)).expect("window"));
+    }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
-    let mut state = ShellState {
-        server: server.clone(),
-        backdrop,
-        spare: None,
-        spare_due: Instant::now() + Duration::from_secs(2),
-        spare_until: Instant::now() + READY_FOR,
-        split_right: None,
-        active: first,
-        chrome_h: CHROME_HEIGHT + if server.marks_bar() { MARKS_HEIGHT } else { 0 },
-        dim: dim0,
-        dim_media: dim_media0,
-        container,
-        proxy: event_loop.create_proxy(),
-        web_context,
-        fullscreen: None,
-        fullscreen_from_maximized: false,
-        overlay: None,
-        overlay_h: 0,
-        #[cfg(windows)]
-        addon: None,
-        #[cfg(windows)]
-        addon_closed: None,
-    };
-    let mut chrome = make_toolbar(&window, &mut state).expect("chrome webview");
-    #[cfg(target_os = "linux")]
-    {
-        use tao::platform::unix::WindowExtUnix;
-        if let Some(tor) = wl_demo::tor::port() {
-            blocking_linux::go_through(&chrome, tor);
-        }
-        shortcuts::install(window.gtk_window(), event_loop.create_proxy());
-    }
-    let webview = open_tab(first, &first_url, &first_token, true, &window, &mut state).expect("content webview");
-    tabs.insert(first, TabEntry::new(first, webview));
 
-    #[cfg(windows)]
-    {
-        use tao::platform::windows::WindowExtWindows;
-        resize_edges::install(window.hwnd());
-    }
-    #[cfg(target_os = "linux")]
-    watch_size(&state.container, event_loop.create_proxy());
-    apply_layout(&chrome, &tabs, &state, layout_size(&window, &state.container), window.scale_factor());
-
-    let mut toolbar = toolbar::Watch::new(event_loop.create_proxy());
+    toolbar::keep_checking(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
     #[cfg(windows)]
     let mut addons_due = true;
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
+        use wl_demo::ShellCommand as C;
         *control_flow = ControlFlow::Wait;
 
         match event {
-            Event::UserEvent(ev @ (wl_demo::ShellCommand::ToolbarCheck | wl_demo::ShellCommand::ToolbarGone)) => {
-                let crashed = matches!(ev, wl_demo::ShellCommand::ToolbarGone);
-                let there = !crashed && toolbar.check(&chrome);
-                if if crashed { toolbar.crashed() } else { toolbar.is_gone() } {
-                    // A new one. (To load the page again isn't enough: while its old process
-                    // is still on the way out, the engine takes no notice of that.)
-                    eprintln!("WolfLite: the toolbar was gone; making another one");
-                    (state.overlay, state.overlay_h) = (None, 0);
-                    match make_toolbar(&window, &mut state) {
-                        Ok(new) => chrome = new,
-                        Err(e) => eprintln!("WolfLite: no toolbar: {e}"),
+            Event::UserEvent(C::ToolbarCheck) => {
+                for w in &mut wins {
+                    let there = w.check_toolbar(false);
+                    if !there {
+                        continue;
                     }
-                    let _ = chrome.set_visible(state.fullscreen.is_none());
-                    apply_layout(&chrome, &tabs, &state, layout_size(&window, &state.container), window.scale_factor());
-                }
-                // Not before the toolbar is up: giving the engine an add-on while the first
-                // pages load is asking for trouble.
-                #[cfg(windows)]
-                if there && std::mem::take(&mut addons_due) {
-                    addons::sync(&chrome, server.addons(), server.addon_renamer());
-                }
-                if there {
+                    // Not before the toolbar is up: giving the engine an add-on while the first
+                    // pages load is asking for trouble.
+                    #[cfg(windows)]
+                    if std::mem::take(&mut addons_due) {
+                        addons::sync(&w.chrome, server.addons(), server.addon_renamer());
+                    }
                     if let Some(old) = instead.take() {
                         std::thread::spawn(move || wl_net::get(&format!("http://127.0.0.1:{old}/api/window/close")).call().map(drop));
                     }
-                    keep_ready(&window, &mut state);
+                    keep_ready(&w.window, &mut w.state);
                 }
-                for e in tabs.values_mut().filter(|e| !e.resting && e.hidden.is_some_and(|h| h.elapsed() > REST_AFTER)) {
+                for e in wins.iter_mut().flat_map(|w| w.tabs.values_mut()).filter(|e| !e.resting && e.hidden.is_some_and(|h| h.elapsed() > REST_AFTER)) {
                     e.rest(true);
                 }
             }
-            Event::UserEvent(cmd) => {
-                handle_command(cmd, &window, &chrome, &mut tabs, &mut state, control_flow);
-            }
-            Event::NewEvents(StartCause::Init) => {}
-            Event::WindowEvent {
-                event: WindowEvent::Resized(size),
-                ..
-            } => {
-                // (Linux: that counts the window's shadow; see `watch_size`)
-                if cfg!(not(target_os = "linux")) {
-                    apply_layout(&chrome, &tabs, &state, size, window.scale_factor());
+            Event::UserEvent(C::NewWindow { win, tab_id, url, token }) => {
+                let place = wins.iter().max_by_key(|w| w.used).map(|w| w.place().beside()).unwrap_or_default();
+                match make(target, win, place, (tab_id, url, token)) {
+                    Ok(w) => {
+                        w.window.set_focus();
+                        wins.push(w);
+                    }
+                    Err(e) => {
+                        eprintln!("WolfLite: could not open a window: {e}");
+                        server.window_closed(win);
+                    }
                 }
             }
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(C::Quit) => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(C::In { win, cmd }) => {
+                let Some(i) = wins.iter().position(|w| w.id == win) else { return };
+                match *cmd {
+                    C::WindowClose => close_window(&mut wins, i, &server, control_flow),
+                    C::ToolbarGone => drop(wins[i].check_toolbar(true)),
+                    cmd => wins[i].run(cmd),
+                }
+            }
+            // The settings hold for all windows ...
+            Event::UserEvent(cmd @ (C::Dim { .. } | C::YouTube { .. } | C::Theme { .. })) => {
+                for w in &mut wins {
+                    w.run(cmd.clone());
+                }
+            }
+            // ... and the rest isn't about a window.
+            Event::UserEvent(cmd) => {
+                if let Some(w) = wins.first_mut() {
+                    w.run(cmd);
+                }
+            }
+            Event::WindowEvent { event, window_id, .. } => {
+                let Some(i) = wins.iter().position(|w| w.window.id() == window_id) else { return };
+                match event {
+                    // (Linux: that counts the window's shadow; see `watch_size`)
+                    WindowEvent::Resized(size) if cfg!(not(target_os = "linux")) => {
+                        let w = &wins[i];
+                        apply_layout(&w.chrome, &w.tabs, &w.state, size, w.window.scale_factor());
+                    }
+                    WindowEvent::Focused(true) => {
+                        wins[i].used = Instant::now();
+                        server.in_front(wins[i].id);
+                    }
+                    WindowEvent::CloseRequested => close_window(&mut wins, i, &server, control_flow),
+                    _ => {}
+                }
+            }
             Event::LoopDestroyed => {
+                if let Some(w) = wins.iter().max_by_key(|w| w.used) {
+                    w.place().remember();
+                }
                 server.closing();
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
@@ -583,15 +583,197 @@ fn main() {
     });
 }
 
+/// The last one is what WolfLite ends with; what is open in it is there the next time.
+fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle, control_flow: &mut ControlFlow) {
+    if wins.len() == 1 {
+        *control_flow = ControlFlow::Exit;
+        return;
+    }
+    let w = wins.remove(i);
+    w.window.set_visible(false);
+    server.window_closed(w.id);
+}
+
+/// Where a window is and how big (physical px).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Place {
+    at: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+    maximized: bool,
+}
+
+impl Place {
+    fn file() -> std::path::PathBuf {
+        wl_demo::data_dir().join("window.json")
+    }
+    /// For the next one: not exactly on top of this.
+    fn beside(self) -> Place {
+        Place { at: self.at.map(|(x, y)| (x + 32, y + 32)), maximized: false, ..self }
+    }
+    fn remember(self) {
+        // A maximized window keeps the size it had before that.
+        let before: Place = if self.size.is_none() { wl_demo::load_json(&Self::file()) } else { Place::default() };
+        let place = Place { at: self.at.or(before.at), size: self.size.or(before.size), ..self };
+        let _ = serde_json::to_vec(&place).map(|v| wl_demo::write_atomic(&Self::file(), &v));
+    }
+    /// As it was when WolfLite closed, if that is still on a screen.
+    fn last_time<T>(screens: &tao::event_loop::EventLoopWindowTarget<T>) -> Place {
+        let p: Place = wl_demo::load_json(&Self::file());
+        let there = screens.available_monitors().any(|m| p.fits(m.position().into(), m.size().into()));
+        Place { at: p.at.filter(|_| there), size: p.size.filter(|(w, h)| *w >= 400 && *h >= 300), maximized: p.maximized }
+    }
+    /// Enough of its top is on this screen to take hold of it.
+    fn fits(&self, (sx, sy): (i32, i32), (sw, sh): (i32, i32)) -> bool {
+        let (Some((x, y)), Some((w, _))) = (self.at, self.size) else { return false };
+        y >= sy - 10 && y + 40 <= sy + sh && (x + w).min(sx + sw) - x.max(sx) >= 200
+    }
+}
+
+/// A window with its toolbar and tabs.
+struct Win {
+    id: u64,
+    /// (The pages go before the window they are in.)
+    chrome: wry::WebView,
+    tabs: HashMap<u64, TabEntry>,
+    state: ShellState,
+    window: tao::window::Window,
+    watch: toolbar::Watch,
+    /// When it last had the keyboard.
+    used: Instant,
+}
+
+impl Win {
+    fn open(
+        target: &tao::event_loop::EventLoopWindowTarget<wl_demo::ShellCommand>,
+        proxy: Teller,
+        server: wl_demo::ServerHandle,
+        web_context: std::rc::Rc<std::cell::RefCell<wry::WebContext>>,
+        place: Place,
+        (first, url, token): (u64, String, String),
+    ) -> Result<Win, String> {
+        let builder = WindowBuilder::new()
+            .with_title(if wl_demo::is_private() { "WolfLite (private)" } else { "WolfLite" })
+            .with_inner_size(LogicalSize::new(1280.0, 840.0))
+            .with_decorations(false) // we draw the chrome: tabs + window controls
+            .with_visible(!is_hidden() && cfg!(not(target_os = "linux"))) // (Linux: once it has its border)
+            .with_maximized(place.maximized)
+            .with_window_icon(app_icon(false));
+        #[cfg(windows)]
+        let builder = {
+            use tao::platform::windows::WindowBuilderExtWindows;
+            builder.with_taskbar_icon(app_icon(true))
+        };
+        let builder = match place.size {
+            Some((w, h)) => builder.with_inner_size(PhysicalSize::new(w, h)),
+            None => builder,
+        };
+        let builder = match place.at {
+            Some((x, y)) => builder.with_position(PhysicalPosition::new(x, y)),
+            None => builder,
+        };
+        let window = builder.build(target).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        {
+            use tao::platform::unix::WindowExtUnix;
+            resize_edges_linux::border(window.gtk_window());
+            window.set_visible(true);
+        }
+        let backdrop = Backdrop::of(wl_demo::Settings::load().theme, &window);
+        window.set_background_color(Some(backdrop.toolbar()));
+        let (dim, dim_media) = server.dimming();
+        let marks = server.marks_bar();
+        let mut state = ShellState {
+            id: proxy.win,
+            backdrop,
+            spare: None,
+            spare_due: Instant::now() + Duration::from_secs(2),
+            spare_until: Instant::now() + READY_FOR,
+            server,
+            split_right: None,
+            active: first,
+            chrome_h: CHROME_HEIGHT + if marks { MARKS_HEIGHT } else { 0 },
+            dim,
+            dim_media,
+            container: make_container(&window),
+            proxy,
+            web_context,
+            fullscreen: None,
+            fullscreen_from_maximized: false,
+            overlay: None,
+            overlay_h: 0,
+            #[cfg(windows)]
+            edges: 0,
+            #[cfg(windows)]
+            addon: None,
+            #[cfg(windows)]
+            addon_closed: None,
+        };
+        let chrome = make_toolbar(&window, &mut state).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        {
+            use tao::platform::unix::WindowExtUnix;
+            if let Some(tor) = wl_demo::tor::port() {
+                blocking_linux::go_through(&chrome, tor);
+            }
+            shortcuts::install(window.gtk_window(), state.proxy.clone());
+            watch_size(&state.container, state.proxy.clone());
+        }
+        let webview = open_tab(first, &url, &token, true, &window, &mut state).map_err(|e| e.to_string())?;
+        let tabs = HashMap::from([(first, TabEntry::new(first, webview))]);
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            state.edges = resize_edges::install(window.hwnd());
+        }
+        apply_layout(&chrome, &tabs, &state, layout_size(&window, &state.container), window.scale_factor());
+        Ok(Win { id: state.id, chrome, tabs, state, window, watch: toolbar::Watch::new(), used: Instant::now() })
+    }
+
+    fn run(&mut self, cmd: wl_demo::ShellCommand) {
+        handle_command(cmd, &self.window, &self.chrome, &mut self.tabs, &mut self.state);
+    }
+
+    /// Is the toolbar there? If it is gone (`crashed`: the engine says so), it gets a new one.
+    /// (To load the page again isn't enough: while its old process is still on the way out,
+    /// the engine takes no notice of that.)
+    fn check_toolbar(&mut self, crashed: bool) -> bool {
+        let there = !crashed && self.watch.check(&self.chrome);
+        if if crashed { self.watch.crashed() } else { self.watch.is_gone() } {
+            eprintln!("WolfLite: the toolbar was gone; making another one");
+            (self.state.overlay, self.state.overlay_h) = (None, 0);
+            match make_toolbar(&self.window, &mut self.state) {
+                Ok(new) => self.chrome = new,
+                Err(e) => eprintln!("WolfLite: no toolbar: {e}"),
+            }
+            let _ = self.chrome.set_visible(self.state.fullscreen.is_none());
+            apply_layout(&self.chrome, &self.tabs, &self.state, layout_size(&self.window, &self.state.container), self.window.scale_factor());
+        }
+        there
+    }
+
+    fn place(&self) -> Place {
+        let (w, maximized) = (&self.window, self.window.is_maximized());
+        let size = if cfg!(target_os = "linux") { layout_size(w, &self.state.container) } else { w.inner_size() };
+        // (a maximized window's own size isn't told: the usual one is used after that)
+        let normal = !maximized && self.state.fullscreen.is_none() && !w.is_minimized();
+        Place {
+            at: w.outer_position().ok().filter(|_| normal).map(|p| (p.x, p.y)),
+            size: normal.then_some((size.width as i32, size.height as i32)),
+            maximized,
+        }
+    }
+}
+
 /// The toolbar: a page like any other, in a webview above the tabs.
 fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
     let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port().is_some());
     let chrome = attach(
-        engine(WebViewBuilder::with_web_context(&mut state.web_context))
+        engine(WebViewBuilder::with_web_context(&mut state.web_context.clone().borrow_mut()))
             .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
-            .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", state.server.marks_bar())),
+            .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", state.id, state.server.marks_bar())),
         window,
         &state.container,
     )?;
@@ -620,7 +802,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         js_str(token), state.dim, state.dim_media, ipc_flag()
     );
     let webview = attach(
-        with_bridge(engine(WebViewBuilder::with_web_context(&mut state.web_context)), id, state.proxy.clone())
+        with_bridge(engine(WebViewBuilder::with_web_context(&mut state.web_context.clone().borrow_mut())), id, state.proxy.clone())
             .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
@@ -640,14 +822,14 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         // A page that changed its own address (YouTube going to the next video) counts as a
         // visit; a jump within the page only changes the tab's address.
-        let (opens, moves) = (state.server.clone(), state.server.clone());
-        tab_events::install(&webview, id, state.proxy.clone(), move |url| opens.open_in_new_tab(url), move |url, visit| moves.page_loads(id, url, !visit));
+        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
+        tab_events::install(&webview, id, state.proxy.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
     {
-        let (opens, moves) = (state.server.clone(), state.server.clone());
-        tab_events_linux::install(&webview, move |url| opens.open_in_new_tab(url), move |url, visit| moves.page_loads(id, url, !visit));
+        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
+        tab_events_linux::install(&webview, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking_linux::install(&webview);
     }
     Ok(webview)
@@ -655,7 +837,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
 
 /// Behind Tor, whoever runs the last computer on the way could read and change a page that is
 /// not encrypted: its encrypted address is opened instead. (.onion sites are encrypted anyway.)
-fn encrypted_only(tab_id: u64, proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>) -> impl Fn(String) -> bool {
+fn encrypted_only(tab_id: u64, proxy: Teller) -> impl Fn(String) -> bool {
     let last = std::cell::RefCell::new(None::<(String, Instant)>);
     move |url| {
         let Some(rest) = url.strip_prefix("http://").filter(|_| wl_demo::tor::port().is_some()) else { return true };
@@ -741,7 +923,7 @@ const READY_FOR: Duration = Duration::from_secs(5 * 60);
 fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
     let now = Instant::now();
     if now > state.spare_until {
-        if state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(s.id)) {
+        if state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(state.id, s.id)) {
             state.spare = None;
         }
     } else if state.spare.is_none() && now > state.spare_due && room_to_spare() {
@@ -760,7 +942,7 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
         ready.show(false);
         ready.rest(true);
         state.spare = Some(ready);
-        state.server.tab_is_ready(id);
+        state.server.tab_is_ready(state.id, id);
     }
 }
 
@@ -845,9 +1027,15 @@ fn sync_start_menu(on: bool) {
         if let Err(e) = start_menu::sync(on) {
             eprintln!("WolfLite: Start menu shortcut: {e}");
         }
+        if let Err(e) = jump_list::sync() {
+            eprintln!("WolfLite: the taskbar icon's menu: {e}");
+        }
     });
+    // Linux: the .desktop file from the package or install.sh does this.
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(launch::refresh_menu_entry);
     #[cfg(not(windows))]
-    let _ = on; // Linux: the .desktop file from the package or install.sh does this
+    let _ = on;
 }
 
 /// The app icon. Windows: the icon group build.rs embedded in the executable, small
@@ -865,6 +1053,8 @@ fn app_icon(_big: bool) -> Option<tao::window::Icon> {
 
 /// Native-shell view state the web server doesn't own.
 struct ShellState {
+    /// The window it is for.
+    id: u64,
     backdrop: Backdrop,
     /// The next new tab, made already and out of sight, so that it is there at once.
     spare: Option<TabEntry>,
@@ -885,9 +1075,9 @@ struct ShellState {
     /// Parent for new tab webviews (see [`Container`]).
     container: Container,
     /// Lets per-tab bridges (Linux) send results back into the event loop.
-    proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>,
+    proxy: Teller,
     /// Shared engine profile for every webview.
-    web_context: wry::WebContext,
+    web_context: std::rc::Rc<std::cell::RefCell<wry::WebContext>>,
     /// The tab whose page is fullscreen, if any: it covers the screen, with no toolbar.
     fullscreen: Option<u64>,
     /// Whether the window was maximized when the page went fullscreen.
@@ -897,6 +1087,9 @@ struct ShellState {
     /// How tall the toolbar's webview has grown for the panel since it opened (logical
     /// px). It only grows while the panel is open, so typing doesn't resize it each time.
     overlay_h: u32,
+    /// See resize_edges.rs.
+    #[cfg(windows)]
+    edges: isize,
     /// The add-on window that is open.
     #[cfg(windows)]
     addon: Option<AddonView>,
@@ -933,7 +1126,6 @@ fn handle_command(
     chrome: &wry::WebView,
     tabs: &mut HashMap<u64, TabEntry>,
     state: &mut ShellState,
-    control_flow: &mut ControlFlow,
 ) {
     use wl_demo::ShellCommand as C;
     // Another tab in front, or a tab gone: an add-on's window is about the page it was opened on.
@@ -1123,7 +1315,9 @@ fn handle_command(
                 return;
             }
             let proxy = state.proxy.clone();
-            let builder = engine(WebViewBuilder::with_web_context(&mut state.web_context))
+            let context = state.web_context.clone();
+            let mut context = context.borrow_mut();
+            let builder = engine(WebViewBuilder::with_web_context(&mut context))
                 .with_url(&url)
                 .with_initialization_script(&addons::window_script())
                 .with_focused(false) // not before it is shown
@@ -1135,8 +1329,8 @@ fn handle_command(
             match attach(builder, window, &state.container) {
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
-                    let server = state.server.clone();
-                    tab_events::install(&webview, 0, state.proxy.clone(), move |url| server.open_in_new_tab(url), |_, _| {});
+                    let (win, server) = (state.id, state.server.clone());
+                    tab_events::install(&webview, 0, state.proxy.clone(), move |url| server.open_in_new_tab(win, url), |_, _| {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }
@@ -1157,7 +1351,8 @@ fn handle_command(
         #[cfg(not(windows))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
-        C::ToolbarCheck | C::ToolbarGone => {} // (the event loop's own)
+        // (the event loop's own)
+        C::In { .. } | C::NewWindow { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {
@@ -1213,8 +1408,9 @@ fn handle_command(
             }
         }
 
-        wl_demo::ShellCommand::WindowClose => {
-            *control_flow = ControlFlow::Exit;
+        C::WindowFront => {
+            window.set_minimized(false);
+            window.set_focus();
         }
 
         wl_demo::ShellCommand::WindowDrag => {
@@ -1282,7 +1478,7 @@ fn place(container: &Container, wv: &wry::WebView, x: i32, y: i32, w: u32, h: u3
 
 /// Lays the pages out anew whenever their space has another size.
 #[cfg(target_os = "linux")]
-fn watch_size(container: &Container, proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>) {
+fn watch_size(container: &Container, proxy: Teller) {
     use gtk::prelude::*;
     let last = std::cell::Cell::new((0, 0));
     container.connect_size_allocate(move |_, a| {
@@ -1300,12 +1496,12 @@ fn apply_layout(
     size: tao::dpi::PhysicalSize<u32>,
     scale: f64,
 ) {
-    wl_demo::WINDOW_HEIGHT.store((size.height as f64 / scale) as u32, std::sync::atomic::Ordering::Relaxed);
+    state.server.window_height(state.id, (size.height as f64 / scale) as u32);
     // A fullscreen page covers the whole window, which then covers the screen.
     if let Some(e) = state.fullscreen.and_then(|f| tabs.get(&f)) {
         place(&state.container, &e.webview, 0, 0, size.width, size.height, scale);
         #[cfg(windows)]
-        resize_edges::update(true);
+        resize_edges::update(state.edges, true);
         return;
     }
     let px = |v: u32| (v as f64 * scale).round() as i32;
@@ -1359,7 +1555,7 @@ fn apply_layout(
         overlay::round(&a.webview, w as i32, h as i32, px(10));
     }
     #[cfg(windows)]
-    resize_edges::update(false);
+    resize_edges::update(state.edges, false);
 }
 
 /// Takes the window out of fullscreen if a page had it there, and tells that page to
