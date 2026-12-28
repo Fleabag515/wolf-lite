@@ -20,10 +20,17 @@ pub fn asked(args: &[String]) -> Asked {
     Asked { private: args.iter().any(|a| a == "--private-window"), url: args.iter().find(web).cloned() }
 }
 
-/// Has the WolfLite that runs already do it. False if there is none.
+/// Is it a WolfLite that has this port? Asked in a way that every version understands, that
+/// changes nothing, and that tells another program nothing about you.
+fn is_wolflite(port: u16) -> bool {
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/update")).timeout(Duration::from_secs(5)).call();
+    let Some(a) = answer.ok().and_then(|a| a.into_string().ok()).and_then(|a| serde_json::from_str::<serde_json::Value>(&a).ok()) else { return false };
+    a["current"].is_string() && ["available", "checked_at", "progress"].iter().all(|k| a.get(k).is_some())
+}
+
+/// Has the WolfLite that runs on this port do it. False if it is another program's.
 pub fn hand_over(port: u16, asked: &Asked) -> bool {
-    // (Windows takes two seconds to say that nobody answers there. This is known at once.)
-    if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+    if !is_wolflite(port) {
         return false;
     }
     #[cfg(windows)]
@@ -70,6 +77,35 @@ mod tests {
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "http://a.test/ --tor", "chrome-extension://abc/x.html"] {
             assert_eq!(ask(&["w", bad]).url, None, "{bad}");
         }
+    }
+
+    #[test]
+    fn only_a_wolflite_is_told_what_to_open() {
+        use std::io::{Read, Write};
+        // Another program, which says yes to everything.
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let h = heard.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut b = [0; 4096];
+                let n = s.read(&mut b).unwrap_or(0);
+                h.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n]));
+                let body = r#"{"wolflite":"1","ok":true}"#;
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let ask = Asked { private: false, url: Some("https://secret.test/".into()) };
+        assert!(!hand_over(port, &ask));
+        let heard = heard.lock().unwrap();
+        assert!(heard.contains("/api/update") && !heard.contains("secret"), "{heard}");
+
+        let dir = std::env::temp_dir().join(format!("wolflite-shell-test-{}", std::process::id()));
+        std::env::set_var("WOLFLITE_DATA_DIR", &dir);
+        let server = wl_demo::serve(std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(), None, false).unwrap();
+        assert!(hand_over(server.port, &ask));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

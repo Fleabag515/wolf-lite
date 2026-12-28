@@ -47,6 +47,7 @@ mod popup_guard;
 mod shortcuts;
 mod toolbar;
 mod launch;
+mod port;
 #[cfg(windows)]
 mod jump_list;
 
@@ -60,30 +61,8 @@ use wl_demo::packed;
 use wry::WebViewBuilder;
 
 /// WolfLite's own pages and settings are served on this port of this computer only.
-/// WOLFLITE_PORT runs a second copy next to the one in use (for testing; see is_test_copy).
-struct Port;
-const PORT: Port = Port;
-impl Port {
-    /// Of the window that isn't private.
-    fn get_normal(&self) -> u16 {
-        std::env::var("WOLFLITE_PORT").ok().and_then(|v| v.parse().ok()).filter(|p| *p > 1023).unwrap_or(8090)
-    }
-    fn get(&self) -> u16 {
-        static P: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-        *P.get_or_init(|| {
-            // A private window runs next to the others, on any port that is free.
-            if wl_demo::is_private() {
-                return free_port();
-            }
-            self.get_normal()
-        })
-    }
-}
-impl std::fmt::Display for Port {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        self.get().fmt(f)
-    }
-}
+/// A private window runs next to the others, on any port that is free.
+const PORT: port::Port = port::Port;
 fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("no free port").port()
 }
@@ -432,14 +411,24 @@ fn main() {
     let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
     let mut private = args.iter().any(|a| a == "--private");
     let asked = launch::asked(&args);
-    if !private && !args.iter().any(|a| a == "--after-update") {
-        if launch::hand_over(PORT.get_normal(), &asked) {
-            return;
+    let after_update = args.iter().any(|a| a == "--after-update");
+    let hand_over = |port| launch::hand_over(port, &asked);
+    let mut opened_from: u16 = after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(0);
+    let mut listener = None;
+    if !private && !after_update {
+        match port::claim(hand_over) {
+            Ok(port::Claim::HandedOver) => return,
+            // (left to the window that isn't private, if there will be one)
+            Ok(port::Claim::Ours(l)) if asked.private => {
+                private = true;
+                opened_from = l.local_addr().map_or(0, |a| a.port());
+            }
+            Ok(port::Claim::Ours(l)) => listener = Some(l),
+            Err(e) => port::give_up(&e),
         }
-        private = asked.private;
     }
     if private {
-        wl_demo::go_private(after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(PORT.get_normal()));
+        wl_demo::go_private(opened_from);
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
         }
@@ -466,22 +455,35 @@ fn main() {
             wl_update::Startup::Normal => wl_update::cleanup_old(&exe),
         }
     }
-    let after_update = args.iter().any(|a| a == "--after-update");
-    if after_update {
+    if after_update && !private {
         // The old WolfLite is still closing. Its port comes free when it has ended, its web
         // engine a moment later: until then the engine refuses to start in the same data
         // folder if the new version starts it any differently.
         let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
         for _ in 0..60 {
-            if std::net::TcpListener::bind(("127.0.0.1", PORT.get())).is_ok() && !engine.exists() {
+            if port::first_choice_is_free() && !engine.exists() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
-    let mut server = wl_demo::spawn_with_commands(PORT.get(), Some(cmd_tx), after_update)
-        .expect("component server failed to start");
+    let listener = match listener {
+        Some(l) => Ok(l),
+        None if private => std::net::TcpListener::bind(("127.0.0.1", 0)),
+        // After an update. (WolfLite may have been started by hand in the meantime.)
+        None => match port::claim(hand_over) {
+            Ok(port::Claim::HandedOver) => return,
+            Ok(port::Claim::Ours(l)) => Ok(l),
+            Err(e) => Err(e),
+        },
+    };
+    let mut server = listener
+        .and_then(|l| {
+            port::serve_on(&l, !private)?;
+            wl_demo::serve(l, Some(cmd_tx), after_update)
+        })
+        .unwrap_or_else(|e| port::give_up(&e));
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);

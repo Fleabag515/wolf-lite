@@ -2879,7 +2879,12 @@ pub fn spawn_with_commands(
     shell_tx: Option<Sender<ShellCommand>>,
     after_update: bool,
 ) -> std::io::Result<ServerHandle> {
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    serve(TcpListener::bind(("127.0.0.1", port))?, shell_tx, after_update)
+}
+
+/// The same on a port that the shell has taken already.
+pub fn serve(listener: TcpListener, shell_tx: Option<Sender<ShellCommand>>, after_update: bool) -> std::io::Result<ServerHandle> {
+    let port = listener.local_addr()?.port();
     let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"), after_update);
     let first = {
         let tabs = comps.tabs.lock().unwrap();

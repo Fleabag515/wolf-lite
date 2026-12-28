@@ -293,11 +293,11 @@ $env:WOLFLITE_DATA_DIR = "$env:TEMP\wolflite-test"; .\target\release\wolf-shell.
 WOLFLITE_DATA_DIR=/tmp/wolflite-test ./target/release/wolf-shell
 ```
 
-Set `WOLFLITE_PORT` as well (to 8190, say) to run it next to the WolfLite you use. Such a copy leaves your Start menu entry alone. `WOLFLITE_HIDDEN=1` keeps its window from showing and its sound off, and `WOLFLITE_DEVTOOLS_PORT` opens it to developer tools, for automatic tests.
+Set `WOLFLITE_PORT` as well (to 8190, say) to run it next to the WolfLite you use. Such a copy leaves your Start menu entry alone, and uses that port or none. `WOLFLITE_HIDDEN=1` keeps its window from showing and its sound off, and `WOLFLITE_DEVTOOLS_PORT` opens it to developer tools, for automatic tests.
 
 ## How it's built
 
-WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/tao) and [wry](https://github.com/tauri-apps/wry). Each tab is a system web view. The toolbar, start page, settings and history are small local pages served by the app itself on `127.0.0.1:8090`. Websites are refused when they try to use that server.
+WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/tao) and [wry](https://github.com/tauri-apps/wry). Each tab is a system web view. The toolbar, start page, settings and history are small local pages served by the app itself on `127.0.0.1:8090`, or on another port if a program on your computer has that one already. Websites are refused when they try to use that server.
 
 | Part | What it does |
 |---|---|
