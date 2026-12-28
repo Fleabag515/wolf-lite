@@ -1107,6 +1107,12 @@ impl Components {
 
     /// A tab began loading `url` (`started`), or has loaded it.
     fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
+        // The first page of a tab didn't load, and there is none to go back to (WebKit then
+        // says that it has finished, without an address): the tab keeps the one it was
+        // opened with, so that you see what failed and can try again.
+        if url.is_empty() {
+            return;
+        }
         // Noting the address at the start lets the page's title, which often arrives before
         // loading finishes, be matched to it.
         let mut title = None;
@@ -1116,7 +1122,7 @@ impl Components {
             }
             tab.url = url.to_string();
         }
-        if !url.is_empty() && !started && !url.starts_with("chrome-extension:") {
+        if !started && !url.starts_with("chrome-extension:") {
             self.record_visit(url, title.as_deref().unwrap_or(url));
         }
     }
@@ -3818,6 +3824,17 @@ pub(crate) mod tests {
         // Websites can't.
         let r = request(port, &format!("GET /api/tabs/move?win=1&id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn a_tab_whose_first_page_does_not_load_keeps_its_address() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let id = json_of(&server.answer(&Request::new("/api/tabs/new?url=https%3A%2F%2Fgone.invalid%2F")))["tab_id"].as_u64().unwrap();
+        server.page_loads(id, "", false);
+        let tabs = json_of(&server.answer(&Request::new(format!("/api/tabs?id={id}"))));
+        assert_eq!(tabs["tabs"][0]["url"], "https://gone.invalid/");
+        assert!(server.comps.history.lock().unwrap().iter().all(|h| !h.url.is_empty()));
     }
 
     #[test]
