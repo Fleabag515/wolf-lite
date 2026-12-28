@@ -14,7 +14,9 @@
 //!   WolfLite tab instead, and so do pages an add-on opens. A window the site asks for at a set size or position stays
 //!   a pop-up window, as in other browsers, because sign-in windows report back to
 //!   the page that opened them. A window a site opens without you clicking anything
-//!   is blocked: WebView2 has no pop-up blocker of its own.
+//!   is blocked: WebView2 has no pop-up blocker of its own. So are pop-up ads you did
+//!   click for, as the page has it, and going to an ad without being asked
+//!   (popup_guard.rs).
 //! - **Address changes without a new page.** YouTube and many other sites go to the
 //!   next video or page by changing the address themselves (history.pushState), and
 //!   no new page loads, so the address bar kept showing the first page you opened
@@ -23,40 +25,93 @@
 //!   the address bar.
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2Frame2, ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_4,
+    COREWEBVIEW2_NAVIGATION_KIND, COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler,
 };
-use windows::core::PWSTR;
+use windows::core::{Interface, PWSTR};
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
 use wry::WebViewExtWindows;
 
-use crate::{address_change, shortcuts::shortcut};
+use crate::{address_change, popup_guard::Guard, shortcuts::shortcut};
 
-/// What to do with a page's request for a new window.
+/// How a new window that a page may open does.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NewWindow {
     /// Open the address as a WolfLite tab.
     Tab,
     /// Let WebView2 open its own pop-up window.
     Popup,
-    /// Open nothing.
-    Block,
 }
 
-pub fn new_window(uri: &str, user_initiated: bool, sized: bool) -> NewWindow {
+pub fn new_window(uri: &str, sized: bool) -> NewWindow {
     let l = uri.to_ascii_lowercase();
-    if !user_initiated {
-        NewWindow::Block
-    } else if !sized && (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("chrome-extension://")) {
+    if !sized && (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("chrome-extension://")) {
         NewWindow::Tab
     } else {
         NewWindow::Popup
     }
+}
+
+fn page_of(core: Option<&ICoreWebView2>) -> String {
+    let mut page = PWSTR::null();
+    core.and_then(|c| unsafe { c.Source(&mut page) }.ok()).map(|()| take_pwstr(page)).unwrap_or_default()
+}
+
+/// Has the guard hear what clicks land on, and asks it when the tab is about to go elsewhere.
+unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::core::Result<()> {
+    let mut token = EventRegistrationToken::default();
+    fn hear(guard: &Guard, args: Option<ICoreWebView2WebMessageReceivedEventArgs>) {
+        let mut text = PWSTR::null();
+        if args.is_some_and(|a| unsafe { a.TryGetWebMessageAsString(&mut text) }.is_ok()) {
+            guard.heard(&take_pwstr(text));
+        }
+    }
+    let g = guard.clone();
+    core.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+        hear(&g, args);
+        Ok(())
+    })), &mut token)?;
+    // What a page has in a frame, a video player say. (The engine doesn't tell of frames in frames.)
+    if let Ok(core) = core.cast::<ICoreWebView2_4>() {
+        let g = guard.clone();
+        core.add_FrameCreated(&FrameCreatedEventHandler::create(Box::new(move |_, args| {
+            let Some(frame) = args.and_then(|a| a.Frame().ok()).and_then(|f| f.cast::<ICoreWebView2Frame2>().ok()) else { return Ok(()) };
+            let g = g.clone();
+            frame.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                hear(&g, args);
+                Ok(())
+            })), &mut EventRegistrationToken::default())
+        })), &mut token)?;
+    }
+    core.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |core, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut uri, mut id, mut led_on, mut stopped) = (PWSTR::null(), 0u64, BOOL(0), BOOL(0));
+        args.Cancel(&mut stopped)?;
+        if stopped.as_bool() {
+            return Ok(()); // (by `encrypted_only`, which goes elsewhere instead)
+        }
+        args.Uri(&mut uri)?;
+        args.NavigationId(&mut id)?;
+        args.IsRedirected(&mut led_on)?;
+        let mut kind = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
+        if let Ok(args) = args.cast::<ICoreWebView2NavigationStartingEventArgs3>() {
+            let mut k = COREWEBVIEW2_NAVIGATION_KIND::default();
+            args.NavigationKind(&mut k)?;
+            kind = k;
+        }
+        if !guard.may_leave(&page_of(core.as_ref()), &take_pwstr(uri), id, led_on.as_bool(), kind != COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT) {
+            args.SetCancel(true)?;
+        }
+        Ok(())
+    })), &mut token)
 }
 
 fn key_down(vk: VIRTUAL_KEY) -> bool {
@@ -70,6 +125,7 @@ pub fn install(
     webview: &wry::WebView,
     tab_id: u64,
     proxy: crate::Teller,
+    guard: Option<std::rc::Rc<Guard>>,
     open_tab: impl Fn(String) + 'static,
     moved: impl Fn(&str, bool) + 'static,
 ) {
@@ -103,7 +159,10 @@ pub fn install(
         }
 
         let Ok(core) = controller.CoreWebView2() else { return };
-        let windows = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g)) {
+            eprintln!("WolfLite: pop-up ads: {e}");
+        }
+        let windows = NewWindowRequestedEventHandler::create(Box::new(move |core, args| {
             let Some(args) = args else { return Ok(()) };
             let mut uri = PWSTR::null();
             args.Uri(&mut uri)?;
@@ -119,9 +178,12 @@ pub fn install(
                 }
                 Err(_) => false,
             };
-            match new_window(&uri, user.as_bool(), sized) {
+            let user = user.as_bool();
+            if !guard.as_ref().map_or(user, |g| g.may_open(&page_of(core.as_ref()), &uri, user, sized)) {
+                return args.SetHandled(true);
+            }
+            match new_window(&uri, sized) {
                 NewWindow::Popup => {}
-                NewWindow::Block => args.SetHandled(true)?,
                 NewWindow::Tab => {
                     args.SetHandled(true)?;
                     open_tab(uri);
@@ -173,12 +235,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links_open_as_tabs_sign_in_windows_stay_popups_and_unasked_windows_are_blocked() {
-        assert_eq!(new_window("https://github.com/x", true, false), NewWindow::Tab);
-        assert_eq!(new_window("HTTP://example.com/", true, false), NewWindow::Tab);
-        assert_eq!(new_window("https://accounts.example.com/auth", true, true), NewWindow::Popup);
-        assert_eq!(new_window("about:blank", true, false), NewWindow::Popup);
-        assert_eq!(new_window("https://ads.example.com/", false, false), NewWindow::Block);
-        assert_eq!(new_window("https://ads.example.com/", false, true), NewWindow::Block);
+    fn links_open_as_tabs_and_sign_in_windows_stay_popups() {
+        assert_eq!(new_window("https://github.com/x", false), NewWindow::Tab);
+        assert_eq!(new_window("HTTP://example.com/", false), NewWindow::Tab);
+        assert_eq!(new_window("https://accounts.example.com/auth", true), NewWindow::Popup);
+        assert_eq!(new_window("about:blank", false), NewWindow::Popup);
     }
 }

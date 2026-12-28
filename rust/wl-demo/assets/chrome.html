@@ -196,6 +196,17 @@
   #updbtn.show { display: inline-flex; }
   #updbtn:hover { background: var(--accent-soft-2); }
   #updbtn:disabled { opacity: .6; cursor: default; }
+  /* there while something was blocked on the page in front: a pop-up ad, or a jump to one */
+  #popbtn { display: none; align-items: center; gap: var(--space-1); height: 28px; padding: 0 var(--space-3); white-space: nowrap;
+            border: 0; border-radius: var(--radius-full); background: var(--surface-3); color: var(--text-2);
+            font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); cursor: pointer; flex: 0 0 auto; }
+  #popbtn.show { display: inline-flex; }
+  #popbtn:hover { color: var(--text); }
+  #pop { z-index: 41; }
+  #pop .upd-title { padding-right: 24px; overflow-wrap: anywhere; }
+  #popclose { position: absolute; top: 10px; right: 10px; }
+  #pop.wide #popclose { position: static; order: 1; }
+  #pop.wide .upd-title { padding: 0; }
   /* the pop-up that goes with it, laid over the page like the suggestions below. Where the
      toolbar can't do that (Linux) it is a bar across the window, above the page. */
   .upd { position: fixed; z-index: 40; width: 320px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-strong); }
@@ -263,6 +274,7 @@
       </div>
       <button class="btn-icon" id="star" title="Bookmark this page" aria-label="Bookmark this page"><svg class="icon"><use id="staricon" href="/icons.svg#star"/></svg></button>
     </div>
+    <button id="popbtn" aria-label="What was blocked on this page" aria-expanded="false"><svg class="icon icon-sm"><use href="/icons.svg#shield"/></svg><span id="poptxt"></span></button>
     <button id="updbtn" aria-label="Update WolfLite"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
     <button class="btn-icon" id="dimbtn" title="Dim bright pages" aria-label="Dim bright pages" aria-pressed="false"><svg class="icon"><use href="/icons.svg#contrast"/></svg></button>
     <button class="btn-icon" id="dimmore" title="Dimming options" aria-label="Dimming options" aria-expanded="false" aria-controls="dimshelf"><svg class="icon"><use href="/icons.svg#chevron-down"/></svg></button>
@@ -307,6 +319,17 @@
   <div class="upd-btns" id="updbtns">
     <button class="btn secondary" id="updlater"></button>
     <button class="btn" id="updnow"></button>
+  </div>
+</div>
+<div class="upd" id="pop" role="region" aria-live="polite" aria-label="Blocked" hidden>
+  <div class="upd-main">
+    <div class="upd-title" id="popname"></div>
+    <div class="upd-text" id="popnote"></div>
+  </div>
+  <button class="btn-icon" id="popclose" title="Close" aria-label="Close"><svg class="icon"><use href="/icons.svg#close-sm"/></svg></button>
+  <div class="upd-btns">
+    <button class="btn secondary" id="popallow">Always allow on this site</button>
+    <button class="btn" id="popopen">Open it</button>
   </div>
 </div>
 <div id="menu" role="menu" hidden></div>
@@ -535,6 +558,7 @@ function show(d) {
   $('splitbtn').setAttribute('aria-pressed', sp);
   $('splitbtn').title = sp ? 'Exit split view' : (tabs.length > 1 ? 'Split view' : 'Split view (open a second tab first)');
   showDim(d.dim);
+  showPop(d.popup);
   showUpd(d.update);
   showBar(d.bar);
   if (news) { marksRev = d.marks; loadMarks(); }
@@ -635,6 +659,35 @@ $('updlater').onclick = () => {
   again();
 };
 
+/* ------------------------------------------- pop-up ads, forced redirects */
+// A button in the toolbar says that something was blocked, for as long as the page is there.
+// The notice under it goes away by itself. Closed, it stays closed for that page.
+let popNow = null, popOpen = false, popClosed = 0, popTimer = 0;
+function showPop(p) {
+  if (JSON.stringify(p || null) === JSON.stringify(popNow)) return;
+  const news = p && !(popNow && popNow.page === p.page && popNow.count === p.count);
+  popNow = p || null;
+  if (!p) return openPop(false);
+  $('poptxt').textContent = p.count > 1 ? `${p.count} blocked` : p.redirect ? 'Redirect blocked' : 'Pop-up blocked';
+  $('popname').textContent = p.count > 1 ? `Blocked ${p.count} times on this page` : p.redirect ? `Blocked a jump to ${p.from}` : `Blocked a pop-up from ${p.from}`;   // text, never markup
+  $('popnote').textContent = p.count > 1 ? `The last one was ${p.redirect ? 'a jump to' : 'a pop-up from'} ${p.from}.` : p.redirect ? `${p.site} tried to send this tab there by itself.` : `${p.site} tried to open it.`;
+  $('popopen').hidden = !p.opens;
+  openPop(news && popClosed !== p.page || popOpen);
+}
+function openPop(on) {
+  popOpen = on;
+  $('popbtn').classList.toggle('show', !!popNow);
+  $('popbtn').setAttribute('aria-expanded', on);
+  $('pop').hidden = !on;
+  clearTimeout(popTimer);
+  if (on) popTimer = setTimeout(() => $('pop').matches(':hover, :focus-within') ? openPop(true) : openPop(false), 12000);
+  placeUpd();
+}
+$('popbtn').onclick = () => openPop(!popOpen);
+$('popclose').onclick = () => { popClosed = popNow ? popNow.page : 0; openPop(false); };
+$('popopen').onclick = () => { openPop(false); api('/api/popups/open'); };
+$('popallow').onclick = () => { openPop(false); api('/api/popups/allow'); };
+
 /* ------------------------------------------------------------- address */
 let shownUrl = null;
 function setAddress(url) {
@@ -707,26 +760,30 @@ function navigateActive(url) {
   shownUrl = null;
   $('url').blur();
 }
-// Panels laid over the page: the suggestions, a menu, or else the pop-up about an update. Each time
+// Panels laid over the page: the suggestions, a menu, what was blocked, or else the pop-up about an update. Each time
 // the one on top opens, changes size or closes, the shell is told where it is (in order).
-const panels = { suggestions: '', menu: '', update: '' };
+const panels = { suggestions: '', menu: '', blocked: '', update: '' };
 let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
 function layOver(name, r) {
   panels[name] = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : '';
-  const q = panels.suggestions || panels.menu || panels.update || 'h=0';
+  const q = panels.suggestions || panels.menu || panels.blocked || panels.update || 'h=0';
   if (q === overlayNow) return;
   overlayNow = q;
   overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).then(r => fitMenu(r.height)).catch(() => {});
 }
-// The update pop-up hangs under its button.
+// These two pop-ups hang under their buttons.
 function placeUpd() {
-  const el = $('upd'), over = /Windows/.test(navigator.userAgent);
-  if (el.hidden) return layOver('update', null);
-  const b = $('updbtn').getBoundingClientRect(), right = Math.min(b.right || innerWidth, innerWidth - 8);
+  hang('blocked', $('pop'), $('popbtn'));
+  hang('update', $('upd'), $('updbtn'));
+}
+function hang(name, el, button) {
+  const over = /Windows/.test(navigator.userAgent);
+  if (el.hidden) return layOver(name, null);
+  const b = button.getBoundingClientRect(), right = Math.min(b.right || innerWidth, innerWidth - 8);
   el.classList.toggle('wide', !over);
   el.style.top = chromeH() + 4 + 'px';
   el.style.left = over ? Math.max(8, Math.round(right) - el.offsetWidth) + 'px' : '';
-  layOver('update', el.getBoundingClientRect());
+  layOver(name, el.getBoundingClientRect());
 }
 window.addEventListener('resize', placeUpd);
 // Suggestions under the address bar.
