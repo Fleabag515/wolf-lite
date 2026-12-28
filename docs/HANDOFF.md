@@ -284,7 +284,8 @@ C: has ~7 GB — treat C: as tight).
   Tools. C: ~7 GB free → heavy work on **E:** (`/e/wolf-work`).
 - Firefox upstream sources for diffing: `upstream/mozilla-files/` (trunk
   46b47ff2) in the repo; full 161 tree on E:.
-- Ports: wl-demo standalone 8080; wolf-shell's embedded server 8090.
+- Ports: wl-demo standalone 8080; wolf-shell's embedded server 8090
+  (another one if that is taken, kept in `port.json`: see wolf-shell/src/port.rs).
 - bsys6 env contract: `VERSION`, `TARGET`, `WORKDIR`, `SOURCE_URL` (tarball
   with top dir `librewolf-$VERSION/`), `SIGNING_KEY` (empty string ok),
   stage chain `source → build → package`.
