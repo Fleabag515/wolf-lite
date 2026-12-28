@@ -41,6 +41,8 @@ mod tab_events_linux;
 mod find_linux;
 #[cfg(target_os = "linux")]
 mod downloads_linux;
+#[cfg(target_os = "linux")]
+mod drag_linux;
 mod shortcuts;
 mod toolbar;
 mod launch;
@@ -540,8 +542,21 @@ fn main() {
                     e.rest(true);
                 }
             }
-            Event::UserEvent(C::NewWindow { win, tab_id, url, token }) => {
-                let place = wins.iter().max_by_key(|w| w.used).map(|w| w.place().beside()).unwrap_or_default();
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(C::MouseHeld { reply }) => drag_linux::was_cancelled(reply),
+            #[cfg(not(target_os = "linux"))]
+            Event::UserEvent(C::MouseHeld { reply }) => drop(reply.send(mouse_held())),
+            Event::UserEvent(C::NewWindow { win, tab_id, url, token, at }) => {
+                let dropped = at.and_then(|(from, x, y)| {
+                    let w = wins.iter().find(|w| w.id == from)?;
+                    let (corner, scale) = (w.window.outer_position().ok()?, w.window.scale_factor());
+                    #[cfg(target_os = "linux")] // (there x and y count from the mouse)
+                    let corner = drag_linux::ended_at().map_or(corner, |p| p.to_physical(scale));
+                    let px = |v: i32| (v as f64 * scale).round() as i32;
+                    let screens: Vec<_> = target.available_monitors().map(|m| (m.position().into(), m.size().into())).collect();
+                    w.place().dropped((corner.x + px(x), corner.y + px(y)), px(100), &screens)
+                });
+                let place = dropped.or_else(|| wins.iter().max_by_key(|w| w.used).map(|w| w.place().beside())).unwrap_or_default();
                 match make(target, win, place, (tab_id, url, token)) {
                     Ok(w) => {
                         w.window.set_focus();
@@ -606,6 +621,19 @@ fn main() {
     });
 }
 
+/// Is a mouse button down? A drag that Escape ended leaves it so. (Linux: see drag_linux.rs.)
+#[cfg(not(target_os = "linux"))]
+fn mouse_held() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+        // (a hidden copy is not what the mouse is used for)
+        return !is_hidden() && [VK_LBUTTON, VK_RBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(b.0 as i32) } < 0);
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// The last one is what WolfLite ends with; what is open in it is there the next time.
 fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle, control_flow: &mut ControlFlow) {
     if wins.len() == 1 {
@@ -633,6 +661,15 @@ impl Place {
     /// For the next one: not exactly on top of this.
     fn beside(self) -> Place {
         Place { at: self.at.map(|(x, y)| (x + 32, y + 32)), maximized: false, ..self }
+    }
+    /// For a tab dropped outside of its window: a window like this one with its corner at
+    /// (x, y), moved so far that it can be taken hold of (`grip` px) on the screen it is on.
+    /// None if that isn't on any. (Under Wayland the system decides where it goes.)
+    fn dropped(self, (x, y): (i32, i32), grip: i32, screens: &[((i32, i32), (i32, i32))]) -> Option<Place> {
+        let on = |((sx, sy), (sw, sh)): &((i32, i32), (i32, i32))| (*sx..sx + sw).contains(&(x + grip)) && (*sy..sy + sh).contains(&(y + grip / 5));
+        let ((sx, sy), (sw, sh)) = *screens.iter().find(|s| on(s))?;
+        let at = (x.min(sx + sw - 2 * grip).max(sx), y.min(sy + sh - grip).max(sy));
+        Some(Place { at: Some(at), maximized: false, ..self })
     }
     fn remember(self) {
         // A maximized window keeps the size it had before that.
@@ -749,6 +786,7 @@ impl Win {
                 blocking_linux::go_through(&chrome, tor);
             }
             shortcuts::install(window.gtk_window(), state.proxy.clone());
+            drag_linux::watch_keys(window.gtk_window());
             watch_size(&state.container, state.proxy.clone());
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
             ONCE.call_once(|| downloads_linux::install(&chrome));
@@ -812,6 +850,8 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         &state.container,
     )?;
     set_theme(wl_demo::Settings::load().theme, window, &chrome);
+    #[cfg(target_os = "linux")]
+    drag_linux::install(&chrome);
     #[cfg(windows)]
     {
         toolbar::say_when_gone(&chrome, state.proxy.clone());
@@ -1434,7 +1474,7 @@ fn handle_command(
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
-        C::In { .. } | C::NewWindow { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
+        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {
@@ -1667,6 +1707,18 @@ fn leave_fullscreen(window: &tao::window::Window, chrome: &wry::WebView, tabs: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_for_a_dropped_tab_is_where_it_can_be_moved_again() {
+        let screens = [((0, 0), (1920, 1080)), ((1920, 0), (2560, 1440))];
+        let from = Place { at: Some((10, 10)), size: Some((1200, 800)), maximized: true };
+        let at = |x, y| from.clone().dropped((x, y), 100, &screens).map(|p| p.at.unwrap());
+        assert_eq!(from.clone().dropped((500, 300), 100, &screens), Some(Place { at: Some((500, 300)), size: Some((1200, 800)), maximized: false }));
+        assert_eq!(at(2500, 200), Some((2500, 200)), "on the second screen");
+        assert_eq!(at(-60, -15), Some((0, 0)));
+        assert_eq!(at(1800, 1050), Some((1720, 980)));
+        assert_eq!(at(-900, 300), None);
+    }
 
     #[test]
     fn a_new_address_is_a_visit_but_a_jump_within_the_page_is_not() {
