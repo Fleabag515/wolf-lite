@@ -284,8 +284,9 @@ C: has ~7 GB — treat C: as tight).
   Tools. C: ~7 GB free → heavy work on **E:** (`/e/wolf-work`).
 - Firefox upstream sources for diffing: `upstream/mozilla-files/` (trunk
   46b47ff2) in the repo; full 161 tree on E:.
-- Ports: wl-demo standalone 8080; wolf-shell's embedded server 8090
+- Ports: wl-demo standalone 8080; on Windows wolf-shell's embedded server 8090
   (another one if that is taken, kept in `port.json`: see wolf-shell/src/port.rs).
+  On Linux wolf-shell opens **no** port: see 8a.
   WolfLite's own processes (a second start, private windows) ask each other over a
   Unix socket or named pipe instead, one per data folder: see rust/wl-channel.
 - bsys6 env contract: `VERSION`, `TARGET`, `WORKDIR`, `SOURCE_URL` (tarball
@@ -294,6 +295,51 @@ C: has ~7 GB — treat C: as tight).
 - Patches register in `assets/patches.txt` (bsys6 does **not** glob);
   mozconfig layers append to `assets/mozconfig.new` (`mozconfig.my` layering
   is unimplemented upstream).
+
+## 8a. Linux: no network port
+
+WolfLite's own pages come from `wolf://localhost/...`, a scheme that is answered in the
+process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `gate` in
+`wl-demo/src/lib.rs`). Windows is unchanged and still has its port.
+
+- **Registered once** per web context, directly with WebKit and not through wry (which does it
+  again for every webview, and WebKit complains), as `secure` and `display-isolated`. That needs
+  a webview to exist, so the toolbar is made without an address, then the scheme is
+  registered, then the toolbar is loaded.
+- **Keeping websites out** doesn't rely on that alone. A tab goes to an own page only from
+  another own page, or because WolfLite sends it there (`may_go`, `send_to`); /api/ can't be
+  gone to at all. Every /api/ request needs both a known tab or toolbar whose page is an
+  own one, and the key that is new with every start and written into the pages. Pages send it
+  with `wlAsk()` (`assets/api.js`): use that, a plain `fetch` is refused. The only exception
+  is `/api/addons/icon`, for `<img>`. WebKit does not enforce `X-Frame-Options` or
+  `frame-ancestors` on a custom scheme.
+- **Page scripts in websites** use wry's IPC (`with_bridge`) and get the routes in `PAGE_API`.
+- **What earlier versions saved**: bookmarks of own pages get the new address when they are
+  read (`own::old_page`), and the history leaves them out. The file changes with the next change
+  you make. What own pages kept in localStorage starts anew once. `port.json` is only read.
+- **Together with an earlier version** (0.4.2 and before, which has a port and no channel):
+  it is found by its port, looked up in /proc/net/tcp and then asked, so a start of the new one
+  hands over to it, and after an update the new one waits until that port is let go of. The
+  other way round can't work: an earlier version that is started while this one runs finds no
+  port and runs next to it, with the same data folder. Files stay whole (they are replaced in one
+  step), but the last one to save wins: a bookmark or setting changed in one of them can be lost.
+- **One that hangs**: it has the lock (`running.lock`) and doesn't answer, so a second start says
+  so and ends, instead of starting another one with the same data.
+- **Tor windows**: Tor's own program still listens on a port of 127.0.0.1 (SOCKS), as the web
+  engine has no other way to it. WolfLite itself doesn't.
+
+**For tests only: `WOLFLITE_TEST_HTTP=PORT`** also answers over HTTP on 127.0.0.1:PORT, by
+the rules of the port on Windows, so that scripts can drive the app with curl. Private windows
+take any free port then (find it with `ss`). Any program on the computer can then control that
+WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr, and neither
+`port.json` nor `WOLFLITE_PORT` switches it on. Don't set it for a WolfLite you use.
+
+| `packaging/linux/` | What it tests |
+|---|---|
+| `smoke.sh` | Starts, loads pages, screenshot |
+| `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
+| `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
+| `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
