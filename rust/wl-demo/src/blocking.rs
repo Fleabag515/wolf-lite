@@ -54,7 +54,7 @@ pub fn stops(url: &str, page: &str, behind_the_scenes: bool) -> bool {
 }
 
 /// Good enough here: their last two parts are the same.
-fn same_site(a: &str, b: &str) -> bool {
+pub fn same_site(a: &str, b: &str) -> bool {
     let last = |h: &str| h.rsplit('.').take(2).map(str::to_string).collect::<Vec<_>>();
     last(a) == last(b)
 }

@@ -16,6 +16,7 @@ use std::time::{Duration, UNIX_EPOCH};
 pub mod addons;
 pub mod blocking;
 pub mod bookmarks;
+pub mod popups;
 pub mod suggest;
 pub mod tabs;
 pub mod tor;
@@ -112,6 +113,11 @@ pub struct Settings {
     /// The bookmarks bar under the toolbar. Not set: it shows once there are bookmarks.
     #[serde(default)]
     pub bookmarks_bar: Option<bool>,
+    /// Block pop-up ads and forced redirects (popups.rs), but not on these sites.
+    #[serde(default = "default_true")]
+    pub block_popups: bool,
+    #[serde(default)]
+    pub popup_sites: Vec<String>,
 }
 
 /// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
@@ -240,6 +246,8 @@ impl Default for Settings {
             restore_tabs: false,
             theme: Theme::System,
             bookmarks_bar: None,
+            block_popups: true,
+            popup_sites: Vec::new(),
         }
     }
 }
@@ -411,6 +419,9 @@ pub enum ShellCommand {
     AddonWindowSize { width: u32, height: u32 },
     /// The space for the pages has another size. Sent by the shell itself.
     Resized,
+    /// Time to say whether a new window that a page asked for a moment ago opens (see
+    /// wolf-shell/src/popup_guard.rs). Sent by the shell itself.
+    PopupWaited { tab_id: u64 },
     /// Time to see whether the toolbar is still there. Sent by the shell itself.
     ToolbarCheck,
     /// Its process has ended. Sent by the shell itself.
@@ -606,6 +617,8 @@ pub struct Components {
     start_url: String,
     /// The tab each window has made already for the next new one.
     ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
+    /// What was blocked on the page in each tab (popups.rs).
+    blocked: Mutex<std::collections::HashMap<u64, popups::Blocked>>,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -613,7 +626,8 @@ pub struct Components {
     pub shell_tx: Option<Sender<ShellCommand>>,
 }
 
-fn random_name() -> String {
+/// Something nobody can guess.
+pub fn random_name() -> String {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).expect("OS random source unavailable");
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -703,6 +717,7 @@ impl Components {
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
             addons: if is_private() && cfg!(windows) && tor::port().is_none() { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
+            blocked: Default::default(),
             news: Default::default(),
             start_url: start_url.to_string(),
             ready_tab: Default::default(),
@@ -813,6 +828,7 @@ impl Components {
         let mut tokens = self.tab_tokens.lock().unwrap();
         for id in gone.iter().map(|t| t.id).chain(self.ready_tab.lock().unwrap().remove(&win)) {
             tokens.remove(&id);
+            self.blocked.lock().unwrap().remove(&id);
         }
         drop(tokens);
         self.split_with.lock().unwrap().remove(&win);
@@ -874,6 +890,7 @@ impl Components {
     /// Closes a tab. `note`: it can be reopened. Returns the tab that is shown instead.
     fn close(&self, id: u64, note: bool) -> Option<u64> {
         self.tab_tokens.lock().unwrap().remove(&id);
+        self.blocked.lock().unwrap().remove(&id);
         let mut activate: Option<u64> = None;
         let win = {
             let mut tabs = self.tabs.lock().unwrap();
@@ -965,7 +982,23 @@ impl Components {
 
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
-        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private() })
+        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win) })
+    }
+
+    /// What was blocked on the page in front.
+    fn blocked_in(&self, win: u64) -> Option<serde_json::Value> {
+        let front = self.active_in(win)?;
+        self.blocked.lock().unwrap().get(&front).map(popups::Blocked::told)
+    }
+
+    /// Changes the settings about pop-ups.
+    fn set_popups(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut st = self.settings.lock().unwrap();
+        let mut new = st.clone();
+        change(&mut new);
+        new.save().map_err(|e| format!("could not save settings: {e}"))?;
+        *st = new;
+        Ok(())
     }
 
     fn dim_state(&self) -> serde_json::Value {
@@ -1099,9 +1132,7 @@ impl Components {
 
     /// Is blocking disabled for this site (settings exceptions, suffix match)?
     fn blocking_disabled_for(&self, url: &str) -> bool {
-        let host = blocking::host(url);
-        let settings = self.settings.lock().unwrap();
-        settings.exceptions.iter().map(|e| e.trim().trim_start_matches("www.").to_ascii_lowercase()).any(|e| !e.is_empty() && blocking::within(&host, &e))
+        popups::is_on(&self.settings.lock().unwrap().exceptions, url)
     }
 }
 
@@ -2294,6 +2325,44 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             json_ok(&mut stream, serde_json::json!({ "on": on, "error": save_error }));
         }
 
+        // Pop-up ads and forced redirects: GET state, /set?on=0|1 or ?remove=SITE to change.
+        "/api/popups" | "/api/popups/set" => {
+            let (on, gone) = (query_get(&params, "on"), query_get(&params, "remove"));
+            let done = if route == "/api/popups/set" {
+                comps.set_popups(|st| {
+                    st.block_popups = on.map_or(st.block_popups, |v| v == "1");
+                    st.popup_sites.retain(|s| Some(s.as_str()) != gone);
+                })
+            } else {
+                Ok(())
+            };
+            let st = comps.settings.lock().unwrap();
+            json_ok(&mut stream, serde_json::json!({ "on": st.block_popups, "sites": st.popup_sites, "error": done.err() }));
+        }
+
+        // About what was blocked on the page in front: open it after all, or let the site do
+        // that from now on.
+        "/api/popups/open" | "/api/popups/allow" => {
+            let front = comps.active_in(win).unwrap_or(0);
+            let Some(b) = comps.blocked.lock().unwrap().remove(&front) else { return json_err(&mut stream, "nothing was blocked here") };
+            if route == "/api/popups/allow" {
+                let done = comps.set_popups(|st| if !st.popup_sites.contains(&b.site) { st.popup_sites.push(b.site) });
+                return match done {
+                    Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
+                    Err(e) => json_err(&mut stream, &e),
+                };
+            }
+            if !is_openable_url(&b.url) {
+                return json_err(&mut stream, "not a web address");
+            }
+            if b.redirect {
+                comps.tell(win, ShellCommand::NavigateTab { tab_id: front, url: b.url });
+            } else {
+                comps.open_tab(win, b.url);
+            }
+            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+        }
+
         "/api/settings" => {
             // GET → current settings; POST → merge JSON body, persist, apply live.
             if body.trim().is_empty() {
@@ -2723,6 +2792,41 @@ impl ServerHandle {
             self.comps.touch();
         }
     }
+    /// Are pop-up ads blocked, and is this page one of a site that may do as it likes?
+    pub fn popup_rules(&self, page: &str) -> (bool, bool) {
+        let st = self.comps.settings.lock().unwrap();
+        (st.block_popups, popups::is_on(&st.popup_sites, page) || popups::is_on(&st.exceptions, page))
+    }
+    /// The page in this tab wanted to open `url`, or (`redirect`) to go there, and may not.
+    pub fn popup_blocked(&self, tab_id: u64, page: &str, url: &str, redirect: bool) {
+        static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        {
+            let mut all = self.comps.blocked.lock().unwrap();
+            let site = popups::site(page);
+            if all.get(&tab_id).is_some_and(|b| b.past) {
+                all.remove(&tab_id);
+            }
+            let b = all.entry(tab_id).or_insert_with(|| popups::Blocked {
+                site: site.clone(),
+                url: String::new(),
+                redirect,
+                count: 0,
+                page: PAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                past: false,
+            });
+            (b.site, b.url, b.redirect, b.count) = (site, url.to_string(), redirect, b.count + 1);
+        }
+        self.comps.touch();
+    }
+    /// Another page is in this tab: what was blocked on the one before is past. `with_it`: the
+    /// click that was used for an ad brought you here as well, so you haven't seen that yet.
+    pub fn popup_page(&self, tab_id: u64, with_it: bool) {
+        let mut all = self.comps.blocked.lock().unwrap();
+        match all.get_mut(&tab_id) {
+            Some(b) if with_it && !b.past => b.past = true,
+            _ => drop(all.remove(&tab_id)),
+        }
+    }
     pub fn close_tab(&self, tab_id: u64) {
         let port = self.port;
         std::thread::spawn(move || wl_net::get(&format!("http://127.0.0.1:{port}/api/tabs/close?id={tab_id}")).call().map(drop));
@@ -3117,6 +3221,50 @@ pub(crate) mod tests {
         request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{local}Content-Length: {}\r\n\r\n{form}", form.len()));
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/youtube", ""))).unwrap();
         assert_eq!(v["hide_shorts"], false);
+    }
+
+    #[test]
+    fn a_blocked_popup_is_told_about_and_can_be_opened_once_or_always() {
+        let _turn = tabs::tests::turn();
+        let (port, sent, server) = start_with_window();
+        let get = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        let page = "https://www.films.example/watch";
+        assert_eq!(server.popup_rules(page), (true, false));
+        assert!(get("/api/state")["popup"].is_null());
+        server.popup_blocked(1, page, "https://ads.test/1", false);
+        server.popup_blocked(1, page, "https://ads.test/2", false);
+        let p = get("/api/state")["popup"].clone();
+        assert_eq!((p["count"].as_u64(), p["from"].as_str(), p["site"].as_str()), (Some(2), Some("ads.test"), Some("films.example")));
+        sent();
+        assert_eq!(get("/api/popups/open")["ok"], true);
+        assert_eq!(sent(), ["load 2 https://ads.test/2"]);
+        get("/api/tabs/activate?id=1");
+        assert!(get("/api/state")["popup"].is_null() && !get("/api/popups/open")["error"].is_null(), "once");
+        // A redirect goes on in the same tab.
+        server.popup_blocked(1, page, "https://ads.test/3", true);
+        server.popup_page(1, true);
+        assert_eq!(get("/api/state")["popup"]["redirect"], true, "told on the next page");
+        server.popup_blocked(1, page, "https://ads.test/3", true);
+        assert_eq!(get("/api/state")["popup"]["count"], 1, "which counts for itself");
+        server.popup_page(1, false);
+        assert!(get("/api/state")["popup"].is_null());
+        server.popup_blocked(1, page, "https://ads.test/3", true);
+        sent();
+        get("/api/popups/open");
+        assert!(sent()[0].contains("NavigateTab { tab_id: 1"));
+        // Always, for this site, until it is taken off the list again.
+        server.popup_blocked(1, page, "about:blank", false);
+        assert_eq!(get("/api/state")["popup"]["opens"], false);
+        get("/api/popups/allow");
+        assert_eq!(server.popup_rules("https://films.example/"), (true, true));
+        assert_eq!(Settings::load().popup_sites, ["films.example"]);
+        assert_eq!(get("/api/popups/set?remove=films.example")["sites"], serde_json::json!([]));
+        assert_eq!(get("/api/popups/set?on=0")["on"], false);
+        assert_eq!(server.popup_rules(page), (false, false));
+        assert_eq!(get("/api/popups/set?on=1")["on"], true);
+        // Websites can't get at any of it.
+        let r = request(port, &format!("GET /api/popups/set?on=0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
     }
 
     #[test]

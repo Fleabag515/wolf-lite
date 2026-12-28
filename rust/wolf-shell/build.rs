@@ -12,7 +12,7 @@ const RT_GROUP_ICON: u16 = 14;
 const LANG_EN_US: u16 = 0x0409;
 
 fn main() {
-    pack::pack(&["assets/defense.js", "assets/dim.js", "assets/youtube.js", "assets/stores.js", "assets/addon-window.js"]);
+    pack::pack(&["assets/defense.js", "assets/clicks.js", "assets/dim.js", "assets/youtube.js", "assets/stores.js", "assets/addon-window.js"]);
     println!("cargo:rerun-if-changed=assets/wolflite.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

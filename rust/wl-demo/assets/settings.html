@@ -306,6 +306,24 @@
     </div>
   </div>
 
+  <h2 class="overline">Pop-ups</h2>
+  <p class="page-note">Some sites open an ad in a new tab when you click anywhere, or send you to one by themselves. Links, sign-in windows and payment pages open as usual. When something is blocked, the toolbar says so and can open it.</p>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Block pop-up ads and forced redirects</div>
+        <div class="list-row-meta" id="pop-meta">Windows a site opens without a click are always blocked</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="pop-on"><span class="slider"></span></label>
+    </div>
+    <div class="list-row" id="pop-head" hidden>
+      <div class="list-row-main">
+        <div class="list-row-title">Sites that may open them</div>
+      </div>
+    </div>
+    <ul class="exceptions" id="pop-sites"></ul>
+  </div>
+
   <h2 class="overline">SponsorBlock</h2>
   <p class="page-note">Categories auto-skipped on YouTube. Read-only client: queries use a 4-character hash prefix (k-anonymity), no user ID, no telemetry.</p>
   <p class="page-note">Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/</p>
@@ -495,6 +513,29 @@ $('save').onclick = async () => {
   };
   show(await api('/api/suggest/setting'));
   on.onchange = async () => show(await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0)));
+})();
+
+// Pop-ups
+(async () => {
+  const on = $('pop-on'), meta = $('pop-meta'), base = meta.textContent;
+  const set = async (q) => show(await api('/api/popups/set?' + q));
+  const show = (d) => {
+    on.checked = d.on;
+    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
+    meta.style.color = d.error ? 'var(--danger)' : '';
+    $('pop-head').hidden = !d.sites.length;
+    $('pop-sites').replaceChildren(...d.sites.map((site) => {
+      const li = document.createElement('li'), name = document.createElement('span'), del = document.createElement('button');
+      name.textContent = site;
+      name.style.flex = 1;
+      del.className = 'secondary'; del.dataset.del = site; del.title = 'Remove'; del.setAttribute('aria-label', 'Remove ' + site);
+      del.onclick = () => set('remove=' + encodeURIComponent(site));
+      li.append(name, del);
+      return li;
+    }));
+  };
+  show(await api('/api/popups'));
+  on.onchange = () => set('on=' + (on.checked ? 1 : 0));
 })();
 
 // Tabs from last time

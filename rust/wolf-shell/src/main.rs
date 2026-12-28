@@ -43,6 +43,7 @@ mod find_linux;
 mod downloads_linux;
 #[cfg(target_os = "linux")]
 mod drag_linux;
+mod popup_guard;
 mod shortcuts;
 mod toolbar;
 mod launch;
@@ -136,8 +137,12 @@ fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     tab_id: u64,
     proxy: Teller,
+    guard: std::rc::Rc<popup_guard::Guard>,
 ) -> WebViewBuilder<'a> {
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
+        if guard.heard(req.body()) {
+            return;
+        }
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
         let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str().map(str::to_owned)) else { return };
         let proxy = proxy.clone();
@@ -170,6 +175,7 @@ fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     _tab_id: u64,
     _proxy: Teller,
+    _guard: std::rc::Rc<popup_guard::Guard>, // (see tab_events.rs)
 ) -> WebViewBuilder<'a> {
     builder
 }
@@ -286,6 +292,7 @@ fn attach<'a>(
 struct TabEntry {
     id: u64,
     webview: wry::WebView,
+    guard: std::rc::Rc<popup_guard::Guard>,
     /// Since when it is out of sight.
     hidden: Option<Instant>,
     /// The engine was told to keep less of it in memory.
@@ -293,8 +300,29 @@ struct TabEntry {
 }
 
 impl TabEntry {
-    fn new(id: u64, webview: wry::WebView) -> Self {
-        TabEntry { id, webview, hidden: None, resting: false }
+    fn new(id: u64, (webview, guard): (wry::WebView, std::rc::Rc<popup_guard::Guard>)) -> Self {
+        TabEntry { id, webview, guard, hidden: None, resting: false }
+    }
+
+    /// Runs a script of WolfLite's in the page without that counting as a click. (To the page
+    /// the usual way does, and it may open windows for five seconds then. Something is run in
+    /// every page once it is loaded.)
+    fn run(&self, js: &str) {
+        #[cfg(windows)]
+        {
+            use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+            use windows::core::{w, HSTRING};
+            use wry::WebViewExtWindows;
+            let what = HSTRING::from(json!({ "expression": js, "userGesture": false }).to_string());
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let ran = unsafe { self.webview.controller().CoreWebView2().and_then(|c| c.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &what, &done)) };
+            if ran.is_ok() {
+                return;
+            }
+        }
+        #[cfg(target_os = "linux")] // (there is no other way there)
+        self.guard.ran();
+        let _ = self.webview.evaluate_script(js);
     }
 
     fn show(&mut self, visible: bool) {
@@ -356,6 +384,7 @@ fn on_page_load(
     created_with: u32,
     proxy: Teller,
     server: wl_demo::ServerHandle,
+    guard: std::rc::Rc<popup_guard::Guard>,
 ) -> impl Fn(wry::PageLoadEvent, String) + 'static {
     let own = std::cell::Cell::new(None);
     move |ev: wry::PageLoadEvent, url: String| {
@@ -371,6 +400,9 @@ fn on_page_load(
             let set = format!("window.WL_DIM={level};window.WL_DIM_MEDIA={media};window.__wlDim&&window.__wlDim({level},{media})");
             let js = if finished { format!("if(window.WL_DIM!=={level}||window.WL_DIM_MEDIA!=={media}){{{set}}}") } else { set };
             let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
+        }
+        if !finished {
+            guard.new_page();
         }
         // This runs before the title event for the new page is handled, so the server already
         // knows the new address when that page's title arrives.
@@ -791,8 +823,8 @@ impl Win {
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
             ONCE.call_once(|| downloads_linux::install(&chrome));
         }
-        let webview = open_tab(first, &url, &token, true, &window, &mut state).map_err(|e| e.to_string())?;
-        let tabs = HashMap::from([(first, TabEntry::new(first, webview))]);
+        let made = open_tab(first, &url, &token, true, &window, &mut state).map_err(|e| e.to_string())?;
+        let tabs = HashMap::from([(first, TabEntry::new(first, made))]);
         #[cfg(windows)]
         {
             use tao::platform::windows::WindowExtWindows;
@@ -869,16 +901,17 @@ fn page_script(unblocked: &[String]) -> String {
 }
 
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
-fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
+fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<(wry::WebView, std::rc::Rc<popup_guard::Guard>)> {
     let server = state.server.clone();
+    let guard = std::rc::Rc::new(popup_guard::Guard::new(id, state.id, state.server.clone(), state.proxy.clone()));
     let init = format!(
         "window.WL_PORT={PORT};window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         js_str(token), state.dim, state.dim_media, ipc_flag()
     );
-    let allowed = encrypted_only(id, state.proxy.clone());
+    let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone());
+    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone());
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
     let builder = builder.with_navigation_handler(allowed);
     let webview = attach(
@@ -888,12 +921,13 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
+            .with_initialization_script(&guard.script())
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
             .with_initialization_script(&packed!("dim.js").text())
             .with_initialization_script(&packed!("youtube.js").text())
             .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
             .with_document_title_changed_handler(move |title| server.page_title(id, &title))
-            .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone())),
+            .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone(), guard.clone())),
         window,
         &state.container,
     )?;
@@ -902,21 +936,21 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         // A page that changed its own address (YouTube going to the next video) counts as a
         // visit; a jump within the page only changes the tab's address.
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events::install(&webview, id, state.proxy.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events_linux::install(&webview, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
     }
-    Ok(webview)
+    Ok((webview, guard))
 }
 
 /// Behind Tor, whoever runs the last computer on the way could read and change a page that is
 /// not encrypted: its encrypted address is opened instead. (.onion sites are encrypted anyway.)
-fn encrypted_only(tab_id: u64, proxy: Teller) -> impl Fn(String) -> bool {
+fn encrypted_only(tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>) -> impl Fn(String) -> bool {
     let last = std::cell::RefCell::new(None::<(String, Instant)>);
     move |url| {
         let Some(rest) = url.strip_prefix("http://").filter(|_| wl_demo::tor::port().is_some()) else { return true };
@@ -927,7 +961,9 @@ fn encrypted_only(tab_id: u64, proxy: Teller) -> impl Fn(String) -> bool {
         // (a site that sends its visitors back to the other address gets one try)
         let again = last.borrow().as_ref().is_some_and(|(u, t)| *u == url && t.elapsed() < Duration::from_secs(10));
         if !again {
-            let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id, url: format!("https://{rest}") });
+            let instead = format!("https://{rest}");
+            guard.instead(&instead);
+            let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id, url: instead });
             *last.borrow_mut() = Some((url, Instant::now()));
         }
         false
@@ -1016,8 +1052,8 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
     }
     state.spare_due = Instant::now() + Duration::from_secs(30); // (not again and again if it fails)
     let (id, token) = state.server.name_a_tab();
-    if let Ok(webview) = open_tab(id, &format!("http://127.0.0.1:{PORT}/start"), &token, false, window, state) {
-        let mut ready = TabEntry::new(id, webview);
+    if let Ok(made) = open_tab(id, &format!("http://127.0.0.1:{PORT}/start"), &token, false, window, state) {
+        let mut ready = TabEntry::new(id, made);
         ready.show(false);
         ready.rest(true);
         state.spare = Some(ready);
@@ -1232,7 +1268,7 @@ fn handle_command(
     }
     match cmd {
         wl_demo::ShellCommand::NewTab { tab_id, url, token } => {
-            let webview = match open_tab(tab_id, &url, &token, true, window, state) {
+            let (webview, guard) = match open_tab(tab_id, &url, &token, true, window, state) {
                 Ok(w) => w,
                 Err(e) => {
                     // The engine refused this tab: drop it and keep the browser running.
@@ -1250,7 +1286,7 @@ fn handle_command(
             let _ = webview.set_visible(true);
             // Typing goes to the new tab: the start page's search box, or the page a link opened.
             let _ = webview.focus();
-            tabs.insert(tab_id, TabEntry::new(tab_id, webview));
+            tabs.insert(tab_id, TabEntry::new(tab_id, (webview, guard)));
             state.active = tab_id;
             apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
         }
@@ -1375,6 +1411,7 @@ fn handle_command(
 
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
+                entry.guard.expect(&url);
                 let js = format!("location.href = {};", js_str(&url));
                 let _ = entry.webview.evaluate_script(&js);
             }
@@ -1395,7 +1432,7 @@ fn handle_command(
             state.dim_media = media;
             DIM_NOW.store(dim_key(level, media), std::sync::atomic::Ordering::Relaxed);
             for e in tabs.values() {
-                let _ = e.webview.evaluate_script(&format!("window.__wlDim&&window.__wlDim({level},{media})"));
+                e.run(&format!("window.__wlDim&&window.__wlDim({level},{media})"));
             }
         }
 
@@ -1407,6 +1444,7 @@ fn handle_command(
                     "reload" => "location.reload()",
                     _ => return,
                 };
+                entry.guard.expect("");
                 let _ = entry.webview.evaluate_script(js);
             }
         }
@@ -1414,7 +1452,7 @@ fn handle_command(
         wl_demo::ShellCommand::YouTube { json } => {
             // serde_json output is a valid JavaScript object literal.
             for e in tabs.values() {
-                let _ = e.webview.evaluate_script(&format!("window.__wlYT&&window.__wlYT({json})"));
+                e.run(&format!("window.__wlYT&&window.__wlYT({json})"));
             }
         }
 
@@ -1452,7 +1490,7 @@ fn handle_command(
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
                     let (win, server) = (state.id, state.server.clone());
-                    tab_events::install(&webview, 0, state.proxy.clone(), move |url| server.open_in_new_tab(win, url), |_, _| {});
+                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }
@@ -1478,13 +1516,19 @@ fn handle_command(
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {
-                let _ = entry.webview.evaluate_script(&js);
+                entry.run(&js);
             }
         }
 
         C::Backdrop { tab_id, url } => {
             if let Some(e) = tabs.get(&tab_id) {
                 let _ = e.webview.set_background_color(state.backdrop.page(&url));
+            }
+        }
+
+        C::PopupWaited { tab_id } => {
+            if let Some(e) = tabs.get(&tab_id) {
+                e.guard.waited();
             }
         }
 
