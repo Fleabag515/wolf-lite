@@ -921,7 +921,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
-            .with_initialization_script(&guard.script())
+            .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
             .with_initialization_script(&packed!("dim.js").text())
             .with_initialization_script(&packed!("youtube.js").text())

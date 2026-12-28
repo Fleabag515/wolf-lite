@@ -2,9 +2,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
-use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, URIRequestExt, WebView, WebViewExt, WindowPropertiesExt};
+use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
@@ -14,34 +15,75 @@ use crate::popup_guard::Guard;
 /// `allowed(url)`: may the page go there?
 pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
     let page = webview.webview();
+    // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
+    if let Some(s) = WebViewExt::settings(&page) {
+        s.set_javascript_can_open_windows_automatically(true);
+    }
+    // clicks.js, in frames too: a sign-in button is often in one. (wry's own way of adding a
+    // script leaves them out here.)
+    if let Some(m) = page.user_content_manager() {
+        m.add_script(&UserScript::new(&guard.script(), UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
+    }
     // Ctrl+click and the middle button open a link in a new tab.
     let open = open_tab.clone();
-    // Where the page (or a frame in it) goes next, and whether that is back, forward or again.
-    let next = Rc::new(RefCell::new((String::new(), false)));
-    let said = next.clone();
+    // Where the page, or a frame in it, was about to go (it isn't said which of them), and
+    // whether that is back, forward or again.
+    let next = Rc::new(RefCell::new(Vec::<(Instant, String, bool)>::new()));
+    // The address of the page that is there.
+    let shown = Rc::new(RefCell::new(String::new()));
+    let (said, now, g) = (next.clone(), shown.clone(), guard.clone());
     page.connect_decide_policy(move |_, decision, kind| {
+        // An answer came. Here it is known whether it is for the page itself.
+        if let Some(d) = decision.dynamic_cast_ref::<ResponsePolicyDecision>().filter(|d| d.is_main_frame_main_resource()) {
+            let to = d.request().and_then(|r| r.uri()).unwrap_or_default();
+            if g.may_leave(&now.borrow(), &to, 0, true, false) {
+                return false;
+            }
+            decision.ignore();
+            return true;
+        }
         let action = decision.dynamic_cast_ref::<NavigationPolicyDecision>().filter(|_| kind == PolicyDecisionType::NavigationAction).and_then(|d| d.navigation_action());
         let (Some(action), true) = (action, kind == PolicyDecisionType::NavigationAction) else { return false };
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
-        *said.borrow_mut() = (url.clone(), matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload));
+        let again = matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload);
         let aside = action.mouse_button() == 2 || action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
         if action.navigation_type() == NavigationType::LinkClicked && aside && url.starts_with("http") {
             open(url);
-        } else if allowed(url) {
+        } else if allowed(url.clone()) {
+            let mut said = said.borrow_mut();
+            said.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
+            said.push((Instant::now(), url, again));
             return false;
         }
         decision.ignore();
         true
     });
-    // Going to an ad without being asked is stopped here and not above, where a frame that
-    // goes to one can't be told from the page itself.
-    let (shown, g) = (RefCell::new(String::new()), guard.clone());
+    // Going to an ad without being asked is stopped here. (Not above, where a frame that goes
+    // to one can't be told from the page itself.) By now the ad's site may have been asked for
+    // the page, but nothing of it is shown or run.
+    let g = guard.clone();
     page.connect_load_changed(move |page, event| {
         let to = page.uri().unwrap_or_default().to_string();
         match event {
-            LoadEvent::Started | LoadEvent::Redirected => {
-                let again = *next.borrow() == (to.clone(), true);
-                if !g.may_leave(&shown.borrow(), &to, 0, event == LoadEvent::Redirected, again) {
+            LoadEvent::Started => {
+                let (from, mut asked) = (shown.borrow().clone(), next.take());
+                asked.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
+                let again = asked.iter().any(|(.., again)| *again);
+                // (For the first page of a tab, the address is there.) If the page itself goes
+                // somewhere, WebKit still gives the one it had: what was said above counts. If a
+                // frame did at the same time, the way begins without an address, and what
+                // comes of it is looked at when the answer is there.
+                let to = match &asked[..] {
+                    _ if from.is_empty() => to,
+                    [(_, only, _)] => only.clone(),
+                    _ => from.clone(),
+                };
+                if !g.may_leave(&from, &to, 0, false, again) {
+                    page.stop_loading();
+                }
+            }
+            LoadEvent::Redirected => {
+                if !g.may_leave(&shown.borrow(), &to, 0, true, false) {
                     page.stop_loading();
                 }
             }

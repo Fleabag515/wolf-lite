@@ -525,12 +525,13 @@ $('strip').addEventListener('drop', (e) => {
 });
 // (This doesn't come if the tab is gone by then, into another window.)
 $('tabs').addEventListener('dragend', (e) => {
-  const d = tabDrag, s = $('strip').getBoundingClientRect();
+  const d = tabDrag, s = $('strip').getBoundingClientRect(), left = !dragOver && !markOver;
   endTabDrag();
   // (WebKitGTK says a wrong place here. There it counts from the mouse, and the shell knows where that is.)
   const at = GTK ? { x: 0, y: 0 } : { x: e.clientX, y: e.clientY };
   // It is over the strip until it left it. (One that is over at once can end before it is said to have entered.)
-  const outside = GTK ? !dragOver && d && performance.now() - d.since > 200 : e.clientX < s.left || e.clientX >= s.right || e.clientY < s.top || e.clientY >= s.bottom;
+  // The same for the bookmarks: one let go in the moment it gets there isn't dropped, but isn't outside either.
+  const outside = GTK ? left && d && performance.now() - d.since > 200 : e.clientX < s.left || e.clientX >= s.right || e.clientY < s.top || e.clientY >= s.bottom;
   if (!d || e.dataTransfer.dropEffect !== 'none' || !outside || tabs.length < 2 || window.WL_PRIVATE || !tabs.some(t => t.id === d.id)) return;
   // The window goes where its first tab is under the mouse as this one was.
   const first = tabEls.get(tabs[0].id).getBoundingClientRect().left;

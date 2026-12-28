@@ -83,6 +83,8 @@ pub fn webkit_rules(off: &[String]) -> String {
             ]
         })
         .collect();
+    // Whether a new window may open is said by popups.rs, which also tells you about it.
+    rules.push(serde_json::json!({ "trigger": { "url-filter": ".*", "resource-type": ["popup"] }, "action": { "type": "ignore-previous-rules" } }));
     let off: Vec<_> = off.iter().map(|s| s.trim().trim_start_matches("www.").to_ascii_lowercase()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))).map(|s| format!("^https?://([^/]+\\.)?{}[:/]", s.replace('.', "\\."))).collect();
     if !off.is_empty() {
         rules.push(serde_json::json!({ "trigger": { "url-filter": ".*", "if-top-url": off }, "action": { "type": "ignore-previous-rules" } }));
@@ -136,9 +138,10 @@ mod tests {
     fn webkit_gets_valid_rules_with_the_sites_that_are_let_off_last() {
         let v: serde_json::Value = serde_json::from_str(&webkit_rules(&["www.Shop.example".into(), "a b\"c".into()])).unwrap();
         let rules = v.as_array().unwrap();
-        assert_eq!(rules.len(), networks().count() * 2 + 1);
+        assert_eq!(rules.len(), networks().count() * 2 + 2);
         assert_eq!(rules[0]["trigger"]["url-filter"], "^https?://([^/]+\\.)?doubleclick\\.net[:/]");
         assert_eq!(rules.last().unwrap()["trigger"]["if-top-url"], serde_json::json!(["^https?://([^/]+\\.)?shop\\.example[:/]"]));
-        assert!(!webkit_rules(&[]).contains("ignore-previous-rules"));
+        assert_eq!(rules[rules.len() - 2]["trigger"]["resource-type"], serde_json::json!(["popup"]));
+        assert_eq!(webkit_rules(&[]).matches("ignore-previous-rules").count(), 1);
     }
 }
