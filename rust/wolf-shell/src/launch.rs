@@ -5,7 +5,6 @@
 //!     wolf-shell [--new-window | --private-window] [ADDRESS]
 
 use std::io;
-use std::net::TcpListener;
 use std::sync::OnceLock;
 use std::time::Duration;
 use wl_channel::{Command, Entered, Listener, Lock, Name, Serving, Which};
@@ -32,9 +31,9 @@ pub fn which() -> Which {
 }
 
 pub enum Start {
-    /// This one runs now: its port, and its channel. That is missing if WolfLite can't have
-    /// one, and then others find it by its port, as they did before there were channels.
-    Runs(TcpListener, Option<(Lock, Listener)>),
+    /// This one runs now: where its pages are served, and its channel. That is missing if
+    /// WolfLite can't have one, and then others find it by its port, if there is one.
+    Runs(port::Served, Option<(Lock, Listener)>),
     /// A WolfLite runs already and has done what this one was started for.
     HandedOver,
 }
@@ -48,11 +47,23 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             eprintln!("WolfLite: no channel for other windows: {e}");
             None
         }
+        // Two would get in each other's way in the same data folder. Elsewhere the port shows
+        // whether it is really there.
+        #[cfg(target_os = "linux")]
+        Entered::Unreachable(why) => return Err(io::Error::other(why)),
+        #[cfg(not(target_os = "linux"))]
+        Entered::Unreachable(why) => {
+            eprintln!("WolfLite: is one running already? {why}");
+            None
+        }
         Entered::Unknown(why) => {
             eprintln!("WolfLite: is one running already? {why}");
             None
         }
     };
+    #[cfg(target_os = "linux")]
+    return Ok(if port::older::takes_over(|p| hand_over(p, asked)) { Start::HandedOver } else { Start::Runs(port::Served, channel) });
+    #[cfg(not(target_os = "linux"))]
     Ok(match port::claim(|p| hand_over(p, asked))? {
         port::Claim::HandedOver => Start::HandedOver,
         port::Claim::Ours(l) => Start::Runs(l, channel),

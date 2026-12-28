@@ -90,9 +90,10 @@
   <div class="back">
     <a class="btn secondary" href="/start"><svg class="icon" aria-hidden="true"><use href="/icons.svg#home"/></svg>Back to start</a>
   </div>
+<script src="/api.js"></script>
 <script>
 (async () => {
-  const s = await fetch('http://127.0.0.1:' + window.WL_PORT + '/api/stats').then(r => r.json());
+  const s = await wlAsk('/api/stats').then(r => r.json());
   document.getElementById('version').textContent = 'Version ' + s.version;
   document.getElementById('stats').innerHTML = [
     ['Ad and tracking networks blocked', s.networks],

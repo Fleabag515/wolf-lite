@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+soup = { package = "soup3", version = "0.5" }
 # (the versions wry uses)
 webkit2gtk = { version = "2.0.1", features = ["v2_40"] }
 webkit2gtk-sys = { version = "2.0.1", features = ["v2_24"] }

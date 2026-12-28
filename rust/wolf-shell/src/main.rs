@@ -43,6 +43,8 @@ mod find_linux;
 mod downloads_linux;
 #[cfg(target_os = "linux")]
 mod drag_linux;
+#[cfg(target_os = "linux")]
+mod scheme_linux;
 mod popup_guard;
 mod shortcuts;
 mod toolbar;
@@ -62,9 +64,23 @@ use wry::WebViewBuilder;
 
 /// WolfLite's own pages and settings are served on this port of this computer only.
 /// A private window runs next to the others, on any port that is free.
+/// (Linux: there is no port. See scheme_linux.rs.)
 const PORT: port::Port = port::Port;
+/// For Tor.
+#[cfg(not(target_os = "linux"))]
 fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("no free port").port()
+}
+/// The same, without anything ever listening there.
+#[cfg(target_os = "linux")]
+fn free_port() -> u16 {
+    use gtk::{gio, prelude::*};
+    let any = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
+    let given = gio::Socket::new(gio::SocketFamily::Ipv4, gio::SocketType::Stream, gio::SocketProtocol::Tcp).and_then(|s| {
+        s.bind(&any, false)?;
+        s.local_address()
+    });
+    given.ok().and_then(|a| a.downcast::<gio::InetSocketAddress>().ok()).expect("no free port").port()
 }
 /// A copy started for testing leaves the Start menu entry of the installed one alone.
 fn is_test_copy() -> bool {
@@ -109,7 +125,7 @@ fn make_container(_window: &tao::window::Window) -> Container {}
 
 /// Linux page-to-app bridge. WebKit blocks http://127.0.0.1 calls from https pages,
 /// so injected scripts post {i, p} over wry's IPC channel instead. The server answers them
-/// right here, without its port, and only the page-facing endpoints; the reply goes back by
+/// right here, without a port, and only the page-facing endpoints; the reply goes back by
 /// evaluating `window.__wlReply(i, text)` in the page. What it refuses gets `null`.
 #[cfg(target_os = "linux")]
 fn with_bridge<'a>(
@@ -415,7 +431,7 @@ fn main() {
             // (left to the window that isn't private, if there will be one)
             Ok(launch::Start::Runs(l, channel)) if asked.private => {
                 private = true;
-                opened_from = l.local_addr().map_or(0, |a| a.port());
+                opened_from = port::of(&l);
                 opener_channel = channel.map(|_| launch::which().name);
             }
             Ok(launch::Start::Runs(l, channel)) => mine = Some((l, channel)),
@@ -451,13 +467,17 @@ fn main() {
         }
     }
     if after_update && !private {
+        #[cfg(target_os = "linux")]
+        use port::older::has_ended as its_port_is_free;
+        #[cfg(not(target_os = "linux"))]
+        use port::first_choice_is_free as its_port_is_free;
         // The old WolfLite is still closing. Its lock (an older version has none) and its port
         // come free when it has ended, its web engine a moment later: until then the engine
         // refuses to start in the same data folder if the new version starts it any differently.
         let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
         let old = launch::which();
         for _ in 0..60 {
-            if old.has_ended() && port::first_choice_is_free() && !engine.exists() {
+            if old.has_ended() && its_port_is_free() && !engine.exists() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -466,7 +486,7 @@ fn main() {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
     let mine = match mine {
         Some(m) => Ok(m),
-        None if private => std::net::TcpListener::bind(("127.0.0.1", 0)).map(|l| (l, None)),
+        None if private => port::any().map(|l| (l, None)),
         // After an update. (WolfLite may have been started by hand in the meantime.)
         None => match launch::start(&asked) {
             Ok(launch::Start::HandedOver) => return,
@@ -475,12 +495,8 @@ fn main() {
         },
     };
     let (mut server, channel) = mine
-        .and_then(|(l, channel)| {
-            port::serve_on(&l, !private)?;
-            Ok((wl_demo::serve(l, Some(cmd_tx), after_update)?, channel))
-        })
+        .and_then(|(l, channel)| Ok((port::serve(l, private, cmd_tx, after_update)?, channel)))
         .unwrap_or_else(|e| port::give_up(&e));
-    println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
     // Where other WolfLite processes find this one.
     let serving = if private {
         let ours = launch::which().name.of_a_private_window();
@@ -905,18 +921,28 @@ impl Win {
 /// The toolbar: a page like any other, in a webview above the tabs.
 fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
     let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port().is_some());
+    let (context, url) = (state.web_context.clone(), port::own_base() + "/chrome");
+    let mut context = context.borrow_mut();
+    let builder = engine(WebViewBuilder::with_web_context(&mut context));
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.with_url(&url);
     let chrome = attach(
-        engine(WebViewBuilder::with_web_context(&mut state.web_context.clone().borrow_mut()))
-            .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
+        builder
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
-            .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", state.id, state.server.marks_bar())),
+            .with_initialization_script(&format!("{}window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", port_for_scripts(), state.id, state.server.marks_bar())),
         window,
         &state.container,
     )?;
     set_theme(wl_demo::Settings::load().theme, window, &chrome);
     #[cfg(target_os = "linux")]
-    drag_linux::install(&chrome);
+    {
+        drag_linux::install(&chrome);
+        // (The scheme can only be registered once there is a webview, and has to be before
+        // the first one loads anything.)
+        scheme_linux::install(&chrome, &url, &state.server);
+        chrome.load_url(&url)?;
+    }
     #[cfg(windows)]
     {
         toolbar::say_when_gone(&chrome, state.proxy.clone());
@@ -933,13 +959,18 @@ fn page_script(unblocked: &[String]) -> String {
     packed!("defense.js").text().replace("/*OFF*/", &sites.join(","))
 }
 
+/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `with_bridge`.)
+fn port_for_scripts() -> String {
+    if cfg!(target_os = "linux") { String::new() } else { format!("window.WL_PORT={PORT};") }
+}
+
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
 fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<(wry::WebView, std::rc::Rc<popup_guard::Guard>)> {
     let server = state.server.clone();
     let guard = std::rc::Rc::new(popup_guard::Guard::new(id, state.id, state.server.clone(), state.proxy.clone()));
     let init = format!(
-        "window.WL_PORT={PORT};window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
-        js_str(token), state.dim, state.dim_media, ipc_flag()
+        "{}window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
+        port_for_scripts(), js_str(token), state.dim, state.dim_media, ipc_flag()
     );
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
@@ -975,6 +1006,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     #[cfg(target_os = "linux")]
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
+        scheme_linux::install(&webview, url, &state.server);
         tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
     }
@@ -1042,6 +1074,9 @@ impl Backdrop {
 
 /// The path of one of WolfLite's own pages.
 fn own_page(url: &str) -> Option<&str> {
+    if cfg!(target_os = "linux") {
+        return wl_demo::own::path(url);
+    }
     let path = url.strip_prefix("http://127.0.0.1:")?.strip_prefix(&PORT.to_string())?;
     path.starts_with('/').then(|| path.split(['?', '#']).next().unwrap_or(path))
 }
@@ -1085,7 +1120,7 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
     }
     state.spare_due = Instant::now() + Duration::from_secs(30); // (not again and again if it fails)
     let (id, token) = state.server.name_a_tab();
-    if let Ok(made) = open_tab(id, &format!("http://127.0.0.1:{PORT}/start"), &token, false, window, state) {
+    if let Ok(made) = open_tab(id, &(port::own_base() + "/start"), &token, false, window, state) {
         let mut ready = TabEntry::new(id, made);
         ready.show(false);
         ready.rest(true);
@@ -1445,6 +1480,12 @@ fn handle_command(
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 entry.guard.expect(&url);
+                // (a website may not send itself there, and a script would do it in its name)
+                #[cfg(target_os = "linux")]
+                if own_page(&url).is_some() {
+                    scheme_linux::send_to(&entry.webview, &url);
+                    return;
+                }
                 let js = format!("location.href = {};", js_str(&url));
                 let _ = entry.webview.evaluate_script(&js);
             }

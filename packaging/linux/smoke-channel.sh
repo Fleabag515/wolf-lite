@@ -3,12 +3,13 @@
 # start, private windows, one that takes the place of another, and a WolfLite that was killed.
 # Run under `xvfb-run` (and a session bus), like smoke.sh:
 #   smoke-channel.sh <path-to-wolf-shell> [<path-to-an-older-wolf-shell>]
-# Needs curl, python3, strace and ss. Uses a throwaway data folder.
+# Needs curl, python3, strace and ss. Uses a throwaway data folder. What each of them does is
+# looked at over HTTP, which is only there because of WOLFLITE_TEST_HTTP.
 set -u
 BIN=$1; OLD=${2:-}
 export WEBKIT_DISABLE_SANDBOX_THISISSAFE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11
 unset WOLFLITE_PORT WOLFLITE_HIDDEN
-T=$(mktemp -d); export WOLFLITE_DATA_DIR=$T/data XDG_RUNTIME_DIR=$T/run
+T=$(mktemp -d); export WOLFLITE_DATA_DIR=$T/data XDG_RUNTIME_DIR=$T/run WOLFLITE_TEST_HTTP=8090
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 SOCKETS=$XDG_RUNTIME_DIR/wolflite
 FAILS=0; PID=; OTHER=
@@ -88,27 +89,30 @@ all_on() {
   check "$W: nothing is left of it" sockets 0
 }
 
-start; all_on 8090 "8090 free"
+start; all_on 8090 "alone"
 
 if [ -n "$OLD" ]; then
-  # An older WolfLite, which only knows ports, runs when this one is started, and the other way
-  "$OLD" > "$T/log" 2>&1 & PID=$!
+  # An older WolfLite, which has a port and no channel, runs when this one is started. (The other
+  # way the older one finds nothing, and runs next to it: see docs/HANDOFF.md.)
+  WOLFLITE_TEST_HTTP=8391
+  "$OLD" > "$T/log" 2>&1 & PID=$!; OLDER=$PID
   until_ok 80 wolflite_on 8090 || bad "the older one does not start"
   timeout 30 "$BIN" https://new-to-old.invalid/ > "$T/second.log" 2>&1
   check "older one runs: a start of this one ends well" [ $? = 0 ]
   check "older one runs: it opens the address" until_ok 10 has 8090 /api/tabs new-to-old.invalid
-  stop
-  start; until_ok 80 wolflite_on 8090
-  timeout 30 "$OLD" https://old-to-new.invalid/ > "$T/second.log" 2>&1
-  check "this one runs: a start of the older one ends well" [ $? = 0 ]
-  check "this one runs: it opens the address" until_ok 10 has 8090 /api/tabs old-to-new.invalid
-  close 8090
+  # Updating from it: it is closing when this one starts
+  start --after-update
+  sleep 3; check "after an update: it waits for the older one to end" bash -c "! curl -s -o /dev/null http://127.0.0.1:8391/"
+  kill -9 $OLDER; wait $OLDER 2>/dev/null
+  check "after an update: and then runs" until_ok 40 wolflite_on 8391
+  check "it closes" close 8391
 fi
 
 # Another program on all addresses, as llama-swap does it.
 python3 -u -m http.server 8090 --bind 0.0.0.0 --directory "$T/run" > "$T/other.log" 2>&1 & OTHER=$!
 until_ok 20 curl -s -o /dev/null http://127.0.0.1:8090/ || bad "the other program did not start"
+WOLFLITE_TEST_HTTP=18090
 start; all_on 18090 "8090 taken"
-check "the other program was told nothing" bash -c "! grep -q invalid '$T/other.log'"
+check "the other program was told nothing" bash -c "! grep -q 'invalid\|/api/' '$T/other.log'"
 
 [ "$FAILS" -eq 0 ] && echo "CHANNEL TEST OK" || { echo "CHANNEL TEST FAILED ($FAILS)"; exit 1; }

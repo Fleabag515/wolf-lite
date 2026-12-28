@@ -362,7 +362,7 @@ mod tests {
 
     #[test]
     fn bookmarks_count_and_are_marked_and_local_pages_never_show() {
-        let history = vec![h("http://127.0.0.1:8090/settings", "Settings", 0), h("https://docs.example/a", "Docs A", 50)];
+        let history = vec![h("http://127.0.0.1:8090/settings", "Settings", 0), h("wolf://localhost/settings", "Settings", 0), h("https://docs.example/a", "Docs A", 50)];
         let marks = Bookmark { title: "Docs B".into(), url: "https://docs.example/b".into(), ..Default::default() };
         let marks = vec![&marks];
         let r = local("docs", &history, &marks, &[], NOW);
@@ -377,6 +377,7 @@ mod tests {
             tab(1, "https://www.youtube.com/watch?v=x", "Space video - YouTube", false),
             tab(2, "https://www.youtube.com/", "YouTube", true),
             tab(3, "http://127.0.0.1:8090/start", "New Tab", false),
+            tab(4, "wolf://localhost/history", "History of YouTube", false),
         ];
         let history = vec![h("https://www.youtube.com/watch?v=x", "Space video - YouTube", 1), h("https://www.youtube.com/feed", "Feed - YouTube", 1)];
         let r = local("youtube", &history, &[], &tabs, NOW);

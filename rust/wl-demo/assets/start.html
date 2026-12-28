@@ -210,10 +210,10 @@
       </div>
     </div>
   </main>
+<script src="/api.js"></script>
 <script src="/suggest.js"></script>
 <script>
-const PORT = window.WL_PORT;
-const api = (p) => fetch('http://127.0.0.1:' + PORT + p).then(r => r.json());
+const api = (p) => wlAsk(p).then(r => r.json());
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const safeUrl = (u) => /^https?:\/\//i.test(String(u)) ? String(u) : '#';
 const $ = (id) => document.getElementById(id);

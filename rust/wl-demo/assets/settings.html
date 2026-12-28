@@ -334,8 +334,9 @@
     <span id="save-status" class="save-status"><svg class="icon icon-sm"><use href="/icons.svg#check"/></svg>Saved</span>
   </div>
 
+<script src="/api.js"></script>
 <script>
-const api = (p, opts) => fetch('http://127.0.0.1:' + window.WL_PORT + p, opts).then(r => r.json());
+const api = (p, opts) => wlAsk(p, opts).then(r => r.json());
 const $ = (id) => document.getElementById(id);
 
 const CATEGORY_INFO = [

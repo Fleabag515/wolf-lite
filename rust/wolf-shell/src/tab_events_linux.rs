@@ -9,6 +9,7 @@ use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionEx
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
+use crate::scheme_linux;
 
 /// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
 /// page changes its own address (`visit` as in [`crate::address_change`]).
@@ -32,11 +33,13 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
     // The address of the page that is there.
     let shown = Rc::new(RefCell::new(String::new()));
     let (said, now, g) = (next.clone(), shown.clone(), guard.clone());
-    page.connect_decide_policy(move |_, decision, kind| {
+    page.connect_decide_policy(move |page, decision, kind| {
         // An answer came. Here it is known whether it is for the page itself.
         if let Some(d) = decision.dynamic_cast_ref::<ResponsePolicyDecision>().filter(|d| d.is_main_frame_main_resource()) {
             let to = d.request().and_then(|r| r.uri()).unwrap_or_default();
-            if g.may_leave(&now.borrow(), &to, 0, true, false) {
+            // (a website's address may lead on to anywhere)
+            let not_there = scheme_linux::is_scheme(&to) && !scheme_linux::may_go(page, &to, false);
+            if !not_there && g.may_leave(&now.borrow(), &to, 0, true, false) {
                 return false;
             }
             decision.ignore();
@@ -47,8 +50,10 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let again = matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload);
         let aside = action.mouse_button() == 2 || action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
-        if action.navigation_type() == NavigationType::LinkClicked && aside && url.starts_with("http") {
+        if action.navigation_type() == NavigationType::LinkClicked && aside && (url.starts_with("http") || scheme_linux::shows_own(page) && wl_demo::own::path(&url).is_some()) {
             open(url);
+        } else if scheme_linux::is_scheme(&url) && !scheme_linux::may_go(page, &url, again) {
+            // (refused below)
         } else if allowed(url.clone()) {
             let mut said = said.borrow_mut();
             said.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
@@ -104,6 +109,10 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
     page.connect_create(move |page, action| {
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let (from, clicked, link) = (page.uri().unwrap_or_default(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
+        // No website opens one of WolfLite's own pages. (WebKit doesn't let it get this far.)
+        if scheme_linux::is_scheme(&url) && !scheme_linux::shows_own(page) {
+            return None;
+        }
         // (whether a script's window is a small one isn't known yet)
         if link || guard.never(&from, &url, clicked) {
             if guard.may_open(&from, &url, clicked, !link) {

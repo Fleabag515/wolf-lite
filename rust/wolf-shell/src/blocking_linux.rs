@@ -19,11 +19,12 @@ thread_local! {
     static TABS: RefCell<Vec<glib::WeakRef<UserContentManager>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Everything but WolfLite's own pages goes to Tor, which also looks up the names of sites.
+/// Everything goes to Tor, which also looks up the names of sites. (WolfLite's own pages don't
+/// come over the network: see scheme_linux.rs.)
 /// To be called before the first tab is made.
 pub fn go_through(toolbar: &wry::WebView, tor: u16) {
     let data = toolbar.webview().website_data_manager().expect("no way to set a proxy");
-    let mut proxy = NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{tor}")), &["127.0.0.1"]);
+    let mut proxy = NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{tor}")), &[]);
     data.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
 }
 

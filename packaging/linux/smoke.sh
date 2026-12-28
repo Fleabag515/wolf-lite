@@ -1,12 +1,16 @@
 #!/bin/bash
 # Headless smoke test for CI: run under `xvfb-run` (and a session bus).
 #   smoke.sh <path-to-wolf-shell> <screenshot.png>
-# Starts the shell, drives it through its local API and reports every check
+# Starts the shell, drives it through its API (which only answers over HTTP because of
+# WOLFLITE_TEST_HTTP) and reports every check
 # (it does not stop at the first failure, so one run shows the whole picture).
 # CI-only env tweaks are set here, not in the shipped binary.
 set -u
 BIN=$1; SHOT=$2; API=http://127.0.0.1:8090
 export WEBKIT_DISABLE_SANDBOX_THISISSAFE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11
+unset WOLFLITE_PORT WOLFLITE_HIDDEN
+T=$(mktemp -d); export WOLFLITE_DATA_DIR=$T/data WOLFLITE_TEST_HTTP=8090
+trap 'rm -rf "$T"' EXIT
 FAILS=0
 ok()   { echo "PASS: $*"; }
 bad()  { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
@@ -17,19 +21,20 @@ wait_for() { # wait_for <seconds> <grep-pattern>: poll /api/tabs
 "$BIN" > shell.log 2>&1 &
 PID=$!
 for i in $(seq 1 40); do curl -sf $API/api/tabs >/dev/null && break; sleep 0.5; done
-curl -sf $API/api/tabs >/dev/null && ok "component server up" || { bad "component server never came up"; cat shell.log; exit 1; }
+curl -sf $API/api/tabs >/dev/null && ok "answers" || { bad "never answers"; cat shell.log; exit 1; }
 
-# 1. A WolfLite page (script in page -> local server, same origin as the server)
-curl -sf "$API/api/tabs/new?url=http://127.0.0.1:8090/about" >/dev/null
-wait_for 20 "WolfLite — about" && ok "local page title reported (page script -> server)" || bad "local page title not reported"
+# 1. A WolfLite page
+curl -sf "$API/api/tabs/new?url=wolf://localhost/about" >/dev/null
+wait_for 20 "WolfLite — about" && ok "own page there" || bad "own page not there"
 
 # 2. An external https page: did it load at all (native load handler reports the URL)?
 curl -sf "$API/api/tabs/new?url=https://example.com" >/dev/null
 wait_for 25 '"url":"https://example.com' && ok "external page URL reported by the native load handler" || bad "external page never reported as loaded"
-# 3. ...and does the in-page script reach the local server from an https page?
-wait_for 10 "Example Domain" && ok "external page title reported (https page -> local server)" || bad "external page title missing: https page cannot reach http://127.0.0.1 (mixed content?)"
+# 3. ...and its title?
+wait_for 10 "Example Domain" && ok "external page title reported" || bad "external page title missing"
 
-# 4. Web-page protections (wave 1): a "web page" (cross-site headers) must be refused
+# 4. Web-page protections (wave 1): a "web page" (cross-site headers) must be refused here too.
+#    (What a real website can do is in smoke-scheme.py.)
 X='-H Origin:https://evil.example -H Sec-Fetch-Site:cross-site'
 [ "$(curl -s -o /dev/null -w '%{http_code}' $X $API/api/history)" = 403 ] && ok "cross-site page cannot read history" || bad "cross-site history readable"
 [ "$(curl -s -o /dev/null -w '%{http_code}' $X $API/api/next-nav)" = 403 ] && ok "navigation queue closed to pages" || bad "next-nav open"
@@ -44,5 +49,5 @@ kill -0 $PID 2>/dev/null && ok "shell still running" || bad "shell exited early"
 
 echo "--- tabs:"; tabs; echo
 import -window root "$SHOT" && ok "screenshot saved" || bad "screenshot"
-kill $PID 2>/dev/null
+kill $PID 2>/dev/null; wait $PID 2>/dev/null
 [ "$FAILS" -eq 0 ] && echo "SMOKE OK" || { echo "SMOKE FAILED ($FAILS)"; exit 1; }
