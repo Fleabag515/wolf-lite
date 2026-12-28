@@ -43,6 +43,8 @@ mod find_linux;
 mod downloads_linux;
 #[cfg(target_os = "linux")]
 mod drag_linux;
+#[cfg(target_os = "linux")]
+mod scheme_linux;
 mod popup_guard;
 mod shortcuts;
 mod toolbar;
@@ -905,9 +907,18 @@ impl Win {
 /// The toolbar: a page like any other, in a webview above the tabs.
 fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
     let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port().is_some());
+    let url = state.server.own_url("/chrome");
+    let context = state.web_context.clone();
+    let mut context = context.borrow_mut();
+    let builder = engine(WebViewBuilder::with_web_context(&mut context));
+    // (the scheme can only be registered once there is a webview, and has to be before this
+    // one loads anything)
+    #[cfg(target_os = "linux")]
+    let builder = if scheme_linux::by_hand() { builder } else { scheme_linux::the_wry_way(builder, &state.server).with_url(&url) };
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.with_url(&url);
     let chrome = attach(
-        engine(WebViewBuilder::with_web_context(&mut state.web_context.clone().borrow_mut()))
-            .with_url(format!("http://127.0.0.1:{PORT}/chrome"))
+        builder
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
             .with_initialization_script(&format!("window.WL_PORT={PORT};window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", state.id, state.server.marks_bar())),
@@ -916,7 +927,13 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     )?;
     set_theme(wl_demo::Settings::load().theme, window, &chrome);
     #[cfg(target_os = "linux")]
-    drag_linux::install(&chrome);
+    {
+        drag_linux::install(&chrome);
+        scheme_linux::install(&chrome, &state.server);
+        if scheme_linux::by_hand() {
+            chrome.load_url(&url)?;
+        }
+    }
     #[cfg(windows)]
     {
         toolbar::say_when_gone(&chrome, state.proxy.clone());
@@ -945,6 +962,8 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
     let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
+    #[cfg(target_os = "linux")]
+    let builder = scheme_linux::the_wry_way(builder, &server);
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
     let builder = builder.with_navigation_handler(allowed);
     let webview = attach(
@@ -974,6 +993,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     }
     #[cfg(target_os = "linux")]
     {
+        scheme_linux::install(&webview, &state.server);
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
@@ -1042,6 +1062,9 @@ impl Backdrop {
 
 /// The path of one of WolfLite's own pages.
 fn own_page(url: &str) -> Option<&str> {
+    if let Some(path) = wl_demo::scheme_page(url) {
+        return Some(path);
+    }
     let path = url.strip_prefix("http://127.0.0.1:")?.strip_prefix(&PORT.to_string())?;
     path.starts_with('/').then(|| path.split(['?', '#']).next().unwrap_or(path))
 }
@@ -1085,7 +1108,7 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
     }
     state.spare_due = Instant::now() + Duration::from_secs(30); // (not again and again if it fails)
     let (id, token) = state.server.name_a_tab();
-    if let Ok(made) = open_tab(id, &format!("http://127.0.0.1:{PORT}/start"), &token, false, window, state) {
+    if let Ok(made) = open_tab(id, &state.server.own_url("/start"), &token, false, window, state) {
         let mut ready = TabEntry::new(id, made);
         ready.show(false);
         ready.rest(true);
@@ -1445,6 +1468,11 @@ fn handle_command(
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 entry.guard.expect(&url);
+                // (the page that is there may not go to the scheme by itself)
+                if wl_demo::scheme_page(&url).is_some() {
+                    let _ = entry.webview.load_url(&url);
+                    return;
+                }
                 let js = format!("location.href = {};", js_str(&url));
                 let _ = entry.webview.evaluate_script(&js);
             }

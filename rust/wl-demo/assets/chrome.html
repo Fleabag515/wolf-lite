@@ -336,7 +336,7 @@
 <div class="sg" id="sg" role="listbox" aria-label="Suggestions" hidden></div>
 <script src="/suggest.js"></script>
 <script>
-const PORT = window.WL_PORT, ORIGIN = 'http://127.0.0.1:' + PORT, START = ORIGIN + '/start';
+const PORT = window.WL_PORT, ORIGIN = location.origin, START = ORIGIN + '/start';
 // (a toolbar speaks for its own window)
 const api = (p, o) => fetch(ORIGIN + p + (p.includes('?') ? '&' : '?') + 'win=' + (window.WL_WIN || 1), o).then(r => r.json());
 const $ = (id) => document.getElementById(id);

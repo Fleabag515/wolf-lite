@@ -15,8 +15,13 @@ wl-channel = { path = "../wl-channel" }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 
+[features]
+# (experiment: bodies of requests by way of wry; see scheme_linux.rs)
+wry-body = ["wry/linux-body"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+soup = { package = "soup3", version = "0.5" } # (experiment: see scheme_linux.rs)
 # (the versions wry uses)
 webkit2gtk = { version = "2.0.1", features = ["v2_40"] }
 webkit2gtk-sys = { version = "2.0.1", features = ["v2_24"] }

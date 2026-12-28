@@ -50,6 +50,58 @@ macro_rules! packed {
     };
 }
 
+// --- EXPERIMENT (no-port stage 4, not for merging): WolfLite's own pages come from the
+// in-process scheme wolf:// instead of the port, if WOLFLITE_SCHEME says so. ---
+
+/// (With "localhost" for a host, wry's Windows form of it would be http://wolf.localhost.)
+pub const SCHEME: &str = "wolf";
+const SCHEME_BASE: &str = "wolf://localhost";
+/// The header in which WolfLite's own pages send [`page_key`].
+pub const KEY_HEADER: &str = "x-wolf-key";
+
+/// `WOLFLITE_SCHEME=1`: registered once, by hand. `=wry`: with wry's own way, on every webview.
+pub fn scheme_mode() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("WOLFLITE_SCHEME").as_deref() {
+        Ok("1") if cfg!(target_os = "linux") => Some("direct"),
+        Ok("wry") if cfg!(target_os = "linux") => Some("wry"),
+        _ => None,
+    })
+}
+
+/// What WolfLite's own addresses start with.
+pub fn own_base(port: u16) -> String {
+    if scheme_mode().is_some() { SCHEME_BASE.into() } else { format!("http://127.0.0.1:{port}") }
+}
+
+/// The path of a page of WolfLite's own that comes from the scheme (never of an /api/ route).
+pub fn scheme_page(url: &str) -> Option<&str> {
+    let path = url.strip_prefix(SCHEME_BASE).filter(|p| scheme_mode().is_some() && p.starts_with('/') && !p.starts_with("/api/"))?;
+    Some(path.split(['?', '#']).next().unwrap_or(path))
+}
+
+/// What only WolfLite's own pages know: it is in them, and no website can read them. New with
+/// every start.
+pub fn page_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(random_name)
+}
+
+/// Has the page send the key with every request to WolfLite.
+fn with_key(html: &str) -> String {
+    let script = format!(
+        "<script>(()=>{{const f=window.fetch;window.fetch=(u,o)=>{{const a=new URL(u,location.href);if(a.protocol!==location.protocol||a.host!==location.host)return f(u,o);const h=new Headers(o&&o.headers);h.set('{KEY_HEADER}','{}');return f(u,{{...o,headers:h}})}};document.currentScript.remove()}})()</script>",
+        page_key()
+    );
+    html.replacen("<head>", &format!("<head>{script}"), 1)
+}
+
+/// For trying things out: a script to run in WolfLite's own pages (also those from the port).
+fn probe() -> Option<String> {
+    let js = std::fs::read_to_string(std::env::var_os("WOLFLITE_SCHEME_PROBE")?).ok()?;
+    Some(format!("<script>{js}</script>"))
+}
+
 /// WolfLite's own pages, and what they are made with.
 fn page(route: &str) -> Option<(&'static str, Packed)> {
     const HTML: &str = "text/html; charset=utf-8";
@@ -1278,6 +1330,9 @@ pub enum Via {
     /// A script of WolfLite's in a web page, by way of the shell and not of the port. The
     /// shell says what page it is (`origin`), which the page can't forge.
     Page,
+    /// The scheme (see [`scheme_mode`]). `own`: the shell says that the webview it comes from
+    /// is WolfLite's and shows one of WolfLite's own pages. `key`: it came with [`page_key`].
+    Scheme { own: bool, key: bool },
 }
 
 /// A request, however it came: over the port, or from the shell in the same process.
@@ -1304,6 +1359,12 @@ impl Request {
     /// From a script of WolfLite's in the page at `origin` (see [`Via::Page`]).
     pub fn from_page(path: impl Into<String>, origin: impl Into<String>) -> Self {
         Request { via: Via::Page, origin: Some(origin.into()), ..Self::new(path) }
+    }
+
+    /// From the scheme: `key` is what [`KEY_HEADER`] said.
+    pub fn from_scheme(path: impl Into<String>, own: bool, key: Option<&str>, body: String) -> Self {
+        let key = key.is_some_and(|k| ct_eq(k.as_bytes(), page_key().as_bytes()));
+        Request { via: Via::Scheme { own, key }, body, ..Self::new(path) }
     }
 
     fn route(&self) -> &str {
@@ -1421,6 +1482,13 @@ const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
 fn gate(via: Via, pages_use_http: bool, route: &str, host: Option<&str>, origin: Option<&str>, site: Option<&str>) -> Result<bool, &'static str> {
     if via == Via::Page {
         return if is_page_api(route) { Ok(false) } else { Err("not for web pages") };
+    }
+    // Nothing here is let in because it lacks something: a request to do anything has to come
+    // from a page of WolfLite's own (says the shell) AND bring the key (says the page).
+    // An <img> can't send a header, so the pictures of add-ons go without the key.
+    if let Via::Scheme { own, key } = via {
+        let open = !route.starts_with("/api/") || own && (key || route == "/api/addons/icon");
+        return if open { Ok(false) } else { Err("only for WolfLite's own pages") };
     }
     if host.is_some_and(|h| !is_local_host(h)) {
         return Err("bad host");
@@ -1898,6 +1966,11 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
     if let Some((kind, page)) = page(route) {
+        let (scheme, probe) = (matches!(req.via, Via::Scheme { .. }), probe());
+        if kind.starts_with("text/html") && (scheme || probe.is_some()) {
+            let html = if scheme { with_key(&page.text()) } else { page.text() };
+            return Response::text(200, kind, &(html + &probe.unwrap_or_default()));
+        }
         return Response::packed(kind, page, req.gzip);
     }
     if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
@@ -1982,7 +2055,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/tabs/new" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
             // The engine refuses anything else (e.g. "https //x"), so don't make a tab for it.
-            if !is_openable_url(&url) && !comps.is_addon_page(&url) {
+            if !is_openable_url(&url) && !comps.is_addon_page(&url) && scheme_page(&url).is_none() {
                 return json_err("not a web address");
             }
             let tab_id = comps.open_tab(win, url);
@@ -2869,6 +2942,11 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    /// The address of one of WolfLite's own pages.
+    pub fn own_url(&self, path: &str) -> String {
+        own_base(self.port) + path
+    }
+
     /// Answers a request without the port. This waits for the answer, which can take 25 s
     /// (/api/state): on the thread that runs the window, use [`Self::answer_later`].
     pub fn answer(&self, req: &Request) -> Response {
@@ -2988,7 +3066,8 @@ impl ServerHandle {
     }
     /// A link that opens a new window.
     pub fn open_in_new_tab(&self, win: u64, url: String) {
-        if is_openable_url(&url) || self.comps.is_addon_page(&url) {
+        // (a website that asks for a page from the scheme isn't passed on by the shell)
+        if is_openable_url(&url) || self.comps.is_addon_page(&url) || scheme_page(&url).is_some() {
             self.comps.open_tab(win, url);
             self.comps.touch();
         }
@@ -3081,7 +3160,7 @@ pub fn spawn_with_commands(
 /// The same on a port that the shell has taken already.
 pub fn serve(listener: TcpListener, shell_tx: Option<Sender<ShellCommand>>, after_update: bool) -> std::io::Result<ServerHandle> {
     let port = listener.local_addr()?.port();
-    let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"), after_update);
+    let comps = Components::with_shell(shell_tx, &format!("{}/start", own_base(port)), after_update);
     let first = {
         let tabs = comps.tabs.lock().unwrap();
         tabs.iter().filter(|t| t.active).map(|t| (t.win, t.id, t.url.clone())).collect()
@@ -3129,6 +3208,23 @@ pub(crate) mod tests {
         assert_eq!(bookmarks::Bookmarks::load().tree().len(), 1);
         assert!(d.join("bookmarks.json").is_file());
         let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn the_scheme_lets_in_only_what_has_the_key_and_comes_from_an_own_page() {
+        let g = |own, key, route| gate(Via::Scheme { own, key }, true, route, None, None, None).is_ok();
+        for route in ["/api/history/clear", "/api/tabs", "/api/state", "/api/report-title", "/api/youtube"] {
+            assert!(g(true, true, route));
+            assert!(!g(false, true, route) && !g(true, false, route) && !g(false, false, route), "{route}");
+        }
+        assert!(g(true, false, "/api/addons/icon") && !g(false, false, "/api/addons/icon"));
+        assert!(g(false, false, "/start") && g(false, false, "/icons.svg"));
+        assert!(matches!(Request::from_scheme("/api/tabs", true, Some(page_key()), String::new()).via, Via::Scheme { own: true, key: true }));
+        assert!(matches!(Request::from_scheme("/api/tabs", true, Some(""), String::new()).via, Via::Scheme { key: false, .. }));
+        for kind in ["start", "chrome", "settings", "history", "about", "import", "bookmarks", "addons"] {
+            let (_, p) = page(&format!("/{kind}")).unwrap();
+            assert!(with_key(&p.text()).contains(page_key()), "{kind}: the key isn't in it");
+        }
     }
 
     #[test]

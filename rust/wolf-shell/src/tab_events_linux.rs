@@ -24,6 +24,14 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
     if let Some(m) = page.user_content_manager() {
         m.add_script(&UserScript::new(&guard.script(), UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
     }
+    // Only a page of WolfLite's own opens another one of those.
+    let from = page.downgrade();
+    let open_tab = move |url: String| {
+        let own = from.upgrade().and_then(|p| p.uri()).is_some_and(|u| crate::own_page(&u).is_some());
+        if own || wl_demo::scheme_page(&url).is_none() {
+            open_tab(url);
+        }
+    };
     // Ctrl+click and the middle button open a link in a new tab.
     let open = open_tab.clone();
     // Where the page, or a frame in it, was about to go (it isn't said which of them), and
@@ -47,7 +55,7 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let again = matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload);
         let aside = action.mouse_button() == 2 || action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
-        if action.navigation_type() == NavigationType::LinkClicked && aside && url.starts_with("http") {
+        if action.navigation_type() == NavigationType::LinkClicked && aside && (url.starts_with("http") || crate::own_page(&now.borrow()).is_some() && crate::own_page(&url).is_some()) {
             open(url);
         } else if allowed(url.clone()) {
             let mut said = said.borrow_mut();
