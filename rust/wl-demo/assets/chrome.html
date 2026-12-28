@@ -11,7 +11,7 @@
   img { -webkit-user-drag: none; }
 
   /* ---------------------------------------------------------- tab strip */
-  #strip { height: var(--strip-h); display: flex; align-items: flex-end; background: var(--chrome-strip); padding-left: 10px; }
+  #strip { position: relative; height: var(--strip-h); display: flex; align-items: flex-end; background: var(--chrome-strip); padding-left: 10px; }
   .mark { width: 18px; height: 18px; margin: 0 8px 8px 2px; flex: 0 0 auto; border-radius: 5px; }
   #tabs { display: flex; align-items: flex-end; height: var(--tab-h); flex: 0 1 auto; min-width: 0; padding: 0 8px; }
   .tab {
@@ -59,6 +59,11 @@
   .tab.narrow:not(.active) .tab-close { display: none; }
   .tab.narrow .tab-title { display: none; }
   .tab.narrow .tab-in { justify-content: center; padding: 0 4px; }
+
+  /* a tab that is dragged, and where it would go */
+  .tab.dragging { opacity: .4; }
+  #dropmark { position: absolute; bottom: 7px; width: 2px; height: 20px; margin-left: -1px; z-index: 2; border-radius: 1px;
+              background: var(--accent); pointer-events: none; transition: left var(--dur-fast) var(--ease); }
 
   #newtab { width: 28px; height: 28px; margin: 0 0 3px 2px; flex: 0 0 auto; border-radius: var(--radius-md); color: var(--text-2); }
   #dragzone { flex: 1; align-self: stretch; min-width: 24px; }
@@ -233,6 +238,7 @@
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
     <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)&#10;Right-click for a new window" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
     <div id="dragzone"></div>
+    <div id="dropmark" hidden></div>
     <span id="privately"><svg class="icon"><use href="/icons.svg#private"/></svg><span>Private</span></span>
     <div class="winbtns">
       <button id="wmin" title="Minimize" aria-label="Minimize"><svg class="icon"><use href="/icons.svg#win-min"/></svg></button>
@@ -342,6 +348,7 @@ function makeTab(t) {
   const el = document.createElement('div');
   el.className = 'tab enter';
   el.dataset.id = t.id;
+  el.draggable = true;
   el.setAttribute('role', 'tab');
   el.tabIndex = 0;
   el.innerHTML = `<div class="tab-in"><span class="tab-fav"></span><span class="tab-title"></span>
@@ -422,6 +429,75 @@ $('tabs').addEventListener('keydown', (e) => {
   if (tab && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); api('/api/tabs/activate?id=' + tab.dataset.id); }
 });
 
+/* Dragging a tab: to another place, into another window, or out of all of them, which gives it
+   a window of its own. While it is on its way only the names of what it carries can be read,
+   so one of them says which WolfLite it is from: a private window is another one. */
+const TAB_TYPE = 'application/x-wolflite-tab', runType = () => TAB_TYPE + '-' + (state && state.run);
+let tabDrag = null;   // the one from this window: { id, x, y } (its place under the mouse)
+const isOurs = (e) => !!state && e.dataTransfer.types.includes(runType());
+// Its place among the other tabs, and where the mark for that goes (null: it is there already).
+function tabSlot(x) {
+  const own = tabDrag ? tabs.findIndex(t => t.id === tabDrag.id) : -1;
+  const boxes = tabs.filter((t, i) => i !== own).map(t => tabEls.get(t.id).getBoundingClientRect());
+  let i = boxes.findIndex(b => x < b.left + b.width / 2);
+  if (i < 0) i = boxes.length;
+  const mark = i === own ? null : boxes[i] ? boxes[i].left : boxes.length ? boxes[boxes.length - 1].right : $('tabs').getBoundingClientRect().left + 8;
+  return { index: i, mark };
+}
+const unmarkTab = () => { $('dropmark').hidden = true; };
+$('tabs').addEventListener('dragstart', (e) => {
+  const el = e.target.closest && e.target.closest('.tab');
+  if (!el || !state) return;
+  closeMenu();
+  const id = +el.dataset.id, d = e.dataTransfer;
+  tabDrag = { id, x: e.clientX - el.getBoundingClientRect().left, y: e.clientY };
+  d.setData(TAB_TYPE, JSON.stringify({ run: state.run, id }));
+  d.setData(runType(), '');
+  d.effectAllowed = 'move';
+  requestAnimationFrame(() => el.classList.add('dragging'));   // (after its picture was taken)
+});
+$('strip').addEventListener('dragenter', (e) => { if (isOurs(e)) e.preventDefault(); });
+$('strip').addEventListener('dragover', (e) => {
+  if (!isOurs(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  const { mark } = tabSlot(e.clientX), m = $('dropmark');
+  m.hidden = mark === null;
+  if (mark !== null) m.style.left = Math.round(mark) + 'px';
+});
+$('strip').addEventListener('dragleave', (e) => { if (!$('strip').contains(e.relatedTarget)) unmarkTab(); });
+$('strip').addEventListener('drop', (e) => {
+  unmarkTab();
+  if (!isOurs(e)) return;
+  e.preventDefault();
+  let d = null;
+  try { d = JSON.parse(e.dataTransfer.getData(TAB_TYPE)); } catch {}
+  if (!d || d.run !== state.run || !Number.isInteger(d.id)) return;
+  const { index, mark } = tabSlot(e.clientX), t = tabs.find(t => t.id === d.id);
+  if (t && mark === null) return;
+  if (t) {   // at once, not when the server has answered
+    tabs = tabs.filter(x => x !== t);
+    tabs.splice(index, 0, t);
+    renderTabs();
+  }
+  api(`/api/tabs/move?id=${d.id}&index=${index}`);
+});
+// (This doesn't come if the tab is gone by then, into another window.)
+$('tabs').addEventListener('dragend', (e) => {
+  const d = tabDrag, s = $('strip').getBoundingClientRect();
+  endTabDrag();
+  const outside = e.clientX < s.left || e.clientX >= s.right || e.clientY < s.top || e.clientY >= s.bottom;
+  if (!d || e.dataTransfer.dropEffect !== 'none' || !outside || tabs.length < 2 || window.WL_PRIVATE || !tabs.some(t => t.id === d.id)) return;
+  // The window goes where its first tab is under the mouse as this one was.
+  const first = tabEls.get(tabs[0].id).getBoundingClientRect().left;
+  api(`/api/window/new?move=${d.id}&x=${Math.round(e.clientX - d.x - first)}&y=${Math.round(e.clientY - d.y)}`);
+});
+function endTabDrag() {
+  tabDrag = null;
+  unmarkTab();
+  document.querySelectorAll('.tab.dragging').forEach(el => el.classList.remove('dragging'));
+}
+
 /* ---------------------------------------------------- what is going on */
 // The server answers as soon as something the toolbar shows is different from what it has.
 let state = null;
@@ -429,6 +505,7 @@ function show(d) {
   state = d;
   tabs = d.tabs || [];
   renderTabs();
+  if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
   if (a) { setAddress(a.url); setSecurity(a.url); updateStar(a.url, news); }
   const sp = tabs.some(t => t.split);
