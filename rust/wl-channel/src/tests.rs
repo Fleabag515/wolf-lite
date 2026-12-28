@@ -1,0 +1,301 @@
+//! These run on Linux and on Windows.
+
+use super::*;
+use serde_json::json;
+use std::process::{Child, Stdio};
+use std::sync::Mutex;
+
+const SOON: Duration = Duration::from_millis(300);
+const LONG: Duration = Duration::from_secs(20);
+
+/// A data folder of its own.
+struct Data(PathBuf);
+impl Data {
+    fn new() -> Data {
+        let mut r = [0; 8];
+        getrandom::getrandom(&mut r).unwrap();
+        let d = std::env::temp_dir().join(format!("wolflite-channel-{}", hex(&r)));
+        std::fs::create_dir_all(&d).unwrap();
+        Data(d)
+    }
+    fn which(&self) -> Which {
+        Which::new(&self.0, None)
+    }
+}
+impl Drop for Data {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open(url: &str) -> Command {
+    Command::Open { url: Some(url.into()), private: false }
+}
+fn first(e: Entered) -> (Lock, Listener) {
+    match e {
+        Entered::First(lock, l) => (lock, l.unwrap()),
+        Entered::Done(v) => panic!("handed over: {v}"),
+        Entered::Unknown(why) => panic!("{why}"),
+    }
+}
+type Heard = Arc<Mutex<Vec<Command>>>;
+/// Notes what it is told, and says yes.
+fn serve(l: Listener) -> (Serving, Heard) {
+    let heard = Heard::default();
+    let h = Arc::clone(&heard);
+    let s = l.serve(move |c| {
+        h.lock().unwrap().push(c);
+        Ok(json!({ "wolflite": "test" }))
+    });
+    (s, heard)
+}
+/// What comes back for these bytes; `None` if the connection just ends.
+fn say(name: &Name, bytes: &[u8]) -> Option<Value> {
+    let mut s = os::connect(name).unwrap();
+    let _ = s.write(bytes, LONG); // (it may have heard enough before the end)
+    read_line(&mut s, LONG).ok().map(|l| serde_json::from_slice(&l).unwrap())
+}
+
+#[test]
+fn the_first_one_runs_and_the_next_ones_hand_over() {
+    let d = Data::new();
+    let which = d.which();
+    assert!(which.has_ended());
+    let (_lock, l) = first(which.enter(&Command::Ping));
+    assert!(!which.has_ended());
+    // One that comes while it still starts is answered when it is ready.
+    let early = std::thread::spawn({
+        let w = d.which();
+        move || matches!(w.enter(&open("https://early.test/")), Entered::Done(_))
+    });
+    std::thread::sleep(SOON);
+    let (_s, heard) = serve(l);
+    assert!(early.join().unwrap());
+    for i in 0..30 {
+        let Entered::Done(v) = d.which().enter(&open(&format!("https://{i}.test/"))) else { panic!("{i}") };
+        assert_eq!(v, json!({ "wolflite": "test" }));
+    }
+    let heard = heard.lock().unwrap();
+    assert_eq!((heard.len(), &heard[0], &heard[30]), (31, &open("https://early.test/"), &open("https://29.test/")));
+}
+
+#[test]
+fn several_at_the_same_moment_are_all_heard_once() {
+    let d = Data::new();
+    let (_lock, l) = first(d.which().enter(&Command::Ping));
+    let (_s, heard) = serve(l);
+    let name = d.which().name;
+    let all: Vec<_> = (0..12)
+        .map(|i| {
+            let name = name.clone();
+            std::thread::spawn(move || ask(&name, &open(&format!("https://{i}.test/")), LONG).unwrap())
+        })
+        .collect();
+    all.into_iter().for_each(|t| drop(t.join().unwrap()));
+    let mut urls: Vec<String> = heard.lock().unwrap().iter().map(|c| format!("{c:?}")).collect();
+    urls.sort();
+    urls.dedup();
+    assert_eq!((urls.len(), heard.lock().unwrap().len()), (12, 12));
+}
+
+#[test]
+fn another_data_folder_or_a_port_that_was_asked_for_is_another_wolflite() {
+    let (a, b) = (Data::new(), Data::new());
+    let all = [Which::new(&a.0, None), Which::new(&b.0, None), Which::new(&a.0, Some(8190)), Which::new(&a.0, Some(8191))];
+    let mut keep = Vec::new();
+    for w in &all {
+        let (lock, l) = first(w.enter(&Command::Ping));
+        keep.push((lock, serve(l)));
+    }
+    ask(&all[1].name, &open("https://b.test/"), LONG).unwrap();
+    let heard: Vec<usize> = keep.iter().map(|(_, (_, h))| h.lock().unwrap().len()).collect();
+    assert_eq!(heard, [0, 1, 0, 0]);
+    // The same folder by another path is the same one.
+    assert_eq!(Which::new(&a.0.join("."), None).name, all[0].name);
+}
+
+#[test]
+fn when_one_closes_the_next_start_waits_for_that_and_runs() {
+    let d = Data::new();
+    let (lock, l) = first(d.which().enter(&Command::Ping));
+    let (serving, heard) = serve(l);
+    serving.stop();
+    let w = d.which();
+    let next = std::thread::spawn(move || drop(first(w.enter(&open("https://a.test/")))));
+    std::thread::sleep(SOON);
+    assert!(!next.is_finished(), "it still has the lock");
+    drop(lock);
+    next.join().unwrap();
+    assert!(heard.lock().unwrap().is_empty());
+}
+
+#[test]
+fn one_that_runs_and_does_not_answer_is_not_waited_for_forever() {
+    let d = Data::new();
+    let (_lock, l) = first(d.which().enter(&Command::Ping)); // (not served yet)
+    assert!(matches!(d.which().enter_within(&open("https://a.test/"), SOON, SOON), Entered::Unknown(_)));
+    // Once it does get to it, nobody waits for that any more: it was done in another way.
+    let (_s, heard) = serve(l);
+    ask(&d.which().name, &Command::Ping, LONG).unwrap();
+    std::thread::sleep(SOON);
+    assert_eq!(*heard.lock().unwrap(), [Command::Ping]);
+}
+
+#[test]
+fn only_what_is_on_the_list_is_understood() {
+    let d = Data::new();
+    let (_lock, l) = first(d.which().enter(&Command::Ping));
+    let (_s, heard) = serve(l);
+    let name = d.which().name;
+    for c in ["history", "settings", "/api/history", "update-apply", "import", "answer", "Open", ""] {
+        let v = say(&name, format!("{}\n", json!({ "v": 1, "cmd": c, "path": "/api/history", "url": "https://a.test/" })).as_bytes()).unwrap();
+        assert_eq!((v["ok"].as_bool(), v["error"].as_str()), (Some(false), Some("no such command")), "{c}");
+    }
+    for line in [
+        r#"{"v":1,"cmd":"bookmark","change":"clear"}"#,
+        r#"{"v":1,"cmd":"open","url":["x"]}"#,
+        r#"{"cmd":"open"}"#,
+        r#"{"v":2,"cmd":"open"}"#,
+        r#"{"v":"1","cmd":"ping"}"#,
+        r#"[1]"#,
+        "null",
+        "",
+        "GET /api/history HTTP/1.1\r",
+    ] {
+        assert_eq!(say(&name, format!("{line}\n").as_bytes()).unwrap()["ok"], false, "{line}");
+    }
+    assert!(heard.lock().unwrap().is_empty());
+    assert_eq!(say(&name, b"{\"v\":1,\"cmd\":\"open\",\"new\":\"later\"}\n").unwrap()["ok"], true);
+    assert_eq!(*heard.lock().unwrap(), [Command::Open { url: None, private: false }]);
+}
+
+#[test]
+fn garbage_and_too_much_of_it_is_refused_and_the_next_one_is_answered() {
+    let d = Data::new();
+    let (_lock, l) = first(d.which().enter(&Command::Ping));
+    let (_s, heard) = serve(l);
+    let name = d.which().name;
+    let refused = |v: Option<Value>| v.is_none_or(|v| v["ok"] == false);
+    assert!(refused(say(&name, b"\xFF\xFE\x00\x01{{{\n")));
+    assert!(refused(say(&name, format!("{}\n", "[".repeat(60_000)).as_bytes())));
+    assert!(refused(say(&name, &vec![b'a'; LONGEST])));
+    assert!(refused(say(&name, &vec![0; 4 * LONGEST])));
+    assert!(refused(say(&name, format!("{}\n", json!({ "v": 1, "cmd": "open", "url": "x".repeat(LONGEST) })).as_bytes())));
+    drop(os::connect(&name).unwrap()); // says nothing
+    os::connect(&name).unwrap().write(b"{\"v\":1,\"cmd\":\"op", LONG).unwrap(); // and half of it
+    assert!(heard.lock().unwrap().is_empty());
+    assert!(matches!(ask(&name, &open(&"x".repeat(LONGEST)), LONG), Err(Failed::Refused(_))));
+    // Long, and allowed (more than fits in what the system keeps for a pipe).
+    let long = open(&format!("https://a.test/{}", "x".repeat(50_000)));
+    ask(&name, &long, LONG).unwrap();
+    assert_eq!(*heard.lock().unwrap(), [long]);
+}
+
+#[test]
+fn what_it_says_no_to_is_told_and_a_panic_stops_nothing() {
+    let d = Data::new();
+    let (_lock, l) = first(d.which().enter(&Command::Ping));
+    let _s = l.serve(|c| match c {
+        Command::Ping => panic!("(this one is on purpose)"),
+        _ => Err("not here".into()),
+    });
+    let name = d.which().name;
+    for _ in 0..AT_ONCE + 4 {
+        assert!(matches!(ask(&name, &Command::Ping, LONG), Err(Failed::NotTold(_))));
+    }
+    // (the last of those threads may still be ending)
+    std::thread::sleep(SOON);
+    assert!(matches!(ask(&name, &Command::CloseReplaced, LONG), Err(Failed::Refused(e)) if e == "not here"));
+}
+
+#[test]
+fn a_private_window_has_a_name_of_its_own_and_no_path_is_one() {
+    let main = Data::new().which().name;
+    let (a, b) = (main.of_a_private_window().unwrap(), main.of_a_private_window().unwrap());
+    assert!(a != b && a != main);
+    for n in [&main, &a] {
+        assert_eq!(Name::parse(&n.to_string()).as_ref(), Some(n));
+    }
+    for bad in ["", "x", "wolflite", "wolflite-../../etc", "wolflite-a/b", "wolflite-a\\b", "wolflite-A", "https://a.test/", &format!("wolflite-{}", "a".repeat(100))] {
+        assert_eq!(Name::parse(bad), None, "{bad}");
+    }
+    assert!(matches!(ask(&a, &Command::Ping, LONG), Err(Failed::NotTold(_))));
+    let (s, heard) = serve(Listener::open(&a).unwrap());
+    ask(&a, &Command::CloseReplaced, LONG).unwrap();
+    assert_eq!(*heard.lock().unwrap(), [Command::CloseReplaced]);
+    s.stop();
+    std::thread::sleep(SOON);
+    assert!(matches!(ask(&a, &Command::Ping, LONG), Err(Failed::NotTold(_))));
+}
+
+/// Not a test of its own: what the other process does in the one below.
+#[test]
+fn in_another_process() {
+    let (Some(data), Some(say)) = (std::env::var_os("WL_TEST_DATA"), std::env::var_os("WL_TEST_SAYS")) else { return };
+    match Which::new(Path::new(&data), None).enter(&open("https://other.test/")) {
+        Entered::First(_lock, l) => {
+            let _s = serve(l.unwrap());
+            std::fs::write(say, "runs").unwrap();
+            std::thread::sleep(Duration::from_secs(120));
+        }
+        Entered::Done(_) => std::fs::write(say, "handed over").unwrap(),
+        Entered::Unknown(why) => std::fs::write(say, why).unwrap(),
+    }
+}
+
+#[test]
+fn one_that_was_killed_does_not_stop_the_next() {
+    let d = Data::new();
+    let start = |says: &str| -> (Child, String) {
+        let file = d.0.join(says);
+        let c = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::in_another_process"])
+            .env("WL_TEST_DATA", &d.0)
+            .env("WL_TEST_SAYS", &file)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            match std::fs::read_to_string(&file) {
+                Ok(s) if !s.is_empty() => return (c, s),
+                _ => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+        panic!("it says nothing");
+    };
+    let (mut a, says) = start("a");
+    assert_eq!(says, "runs");
+    let (mut b, says) = start("b");
+    assert_eq!(says, "handed over");
+    b.wait().unwrap();
+    assert!(!d.which().has_ended());
+    a.kill().unwrap(); // (kill -9, or TerminateProcess)
+    a.wait().unwrap();
+    let (_lock, l) = first(d.which().enter(&Command::Ping)); // (its socket is replaced)
+    let (_s, heard) = serve(l);
+    ask(&d.which().name, &Command::Ping, LONG).unwrap();
+    assert_eq!(heard.lock().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn nobody_else_can_get_to_the_socket() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Data::new();
+    let (_lock, l) = first(d.which().enter(&Command::Ping));
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let path = l.0.path().to_path_buf();
+    assert_eq!((mode(&path), mode(path.parent().unwrap())), (0o600, 0o700));
+    drop(l);
+    assert!(!path.exists(), "nothing is left behind");
+}
+
+#[cfg(windows)]
+#[test]
+fn the_name_of_a_pipe_can_only_be_taken_once() {
+    let name = Data::new().which().name;
+    let l = Listener::open(&name).unwrap();
+    assert!(Listener::open(&name).is_err());
+    drop(l);
+    Listener::open(&name).unwrap();
+}

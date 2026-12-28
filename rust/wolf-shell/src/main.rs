@@ -399,33 +399,37 @@ fn main() {
     }
     // `--private PORT URL`: opened from the WolfLite on PORT (URL may be empty). With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
+    // `--opener-channel NAME` and `--instead-channel NAME` say how to talk to those two; a
+    // version that has no channels leaves them out, and then it goes over the ports.
     let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
     let mut private = args.iter().any(|a| a == "--private");
     let asked = launch::asked(&args);
     let after_update = args.iter().any(|a| a == "--after-update");
-    let hand_over = |port| launch::hand_over(port, &asked);
+    let named = |flag: &str| after(flag, 1).and_then(|n| wl_channel::Name::parse(n));
     let mut opened_from: u16 = after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(0);
-    let mut listener = None;
+    let mut opener_channel = named("--opener-channel");
+    let mut mine = None;
     if !private && !after_update {
-        match port::claim(hand_over) {
-            Ok(port::Claim::HandedOver) => return,
+        match launch::start(&asked) {
+            Ok(launch::Start::HandedOver) => return,
             // (left to the window that isn't private, if there will be one)
-            Ok(port::Claim::Ours(l)) if asked.private => {
+            Ok(launch::Start::Runs(l, channel)) if asked.private => {
                 private = true;
                 opened_from = l.local_addr().map_or(0, |a| a.port());
+                opener_channel = channel.map(|_| launch::which().name);
             }
-            Ok(port::Claim::Ours(l)) => listener = Some(l),
+            Ok(launch::Start::Runs(l, channel)) => mine = Some((l, channel)),
             Err(e) => port::give_up(&e),
         }
     }
     if private {
-        wl_demo::go_private(opened_from);
+        wl_demo::go_private(opened_from, opener_channel);
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
         }
     }
     // Tidy up after a previous update, and if we were just relaunched by one,
-    // wait for the old instance to release the port before starting our server.
+    // wait for the old instance to end before starting our server.
     if let (Ok(exe), false) = (wl_update::running_binary(), private) {
         let data = wl_demo::data_dir();
         match wl_update::startup_check(&data, &exe) {
@@ -447,35 +451,52 @@ fn main() {
         }
     }
     if after_update && !private {
-        // The old WolfLite is still closing. Its port comes free when it has ended, its web
-        // engine a moment later: until then the engine refuses to start in the same data
-        // folder if the new version starts it any differently.
+        // The old WolfLite is still closing. Its lock (an older version has none) and its port
+        // come free when it has ended, its web engine a moment later: until then the engine
+        // refuses to start in the same data folder if the new version starts it any differently.
         let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
+        let old = launch::which();
         for _ in 0..60 {
-            if port::first_choice_is_free() && !engine.exists() {
+            if old.has_ended() && port::first_choice_is_free() && !engine.exists() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
-    let listener = match listener {
-        Some(l) => Ok(l),
-        None if private => std::net::TcpListener::bind(("127.0.0.1", 0)),
+    let mine = match mine {
+        Some(m) => Ok(m),
+        None if private => std::net::TcpListener::bind(("127.0.0.1", 0)).map(|l| (l, None)),
         // After an update. (WolfLite may have been started by hand in the meantime.)
-        None => match port::claim(hand_over) {
-            Ok(port::Claim::HandedOver) => return,
-            Ok(port::Claim::Ours(l)) => Ok(l),
+        None => match launch::start(&asked) {
+            Ok(launch::Start::HandedOver) => return,
+            Ok(launch::Start::Runs(l, channel)) => Ok((l, channel)),
             Err(e) => Err(e),
         },
     };
-    let mut server = listener
-        .and_then(|l| {
+    let (mut server, channel) = mine
+        .and_then(|(l, channel)| {
             port::serve_on(&l, !private)?;
-            wl_demo::serve(l, Some(cmd_tx), after_update)
+            Ok((wl_demo::serve(l, Some(cmd_tx), after_update)?, channel))
         })
         .unwrap_or_else(|e| port::give_up(&e));
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
+    // Where other WolfLite processes find this one.
+    let serving = if private {
+        let ours = launch::which().name.of_a_private_window();
+        match ours.and_then(|name| wl_channel::Listener::open(&name).map(|l| (name, l))) {
+            Ok((name, l)) => Some(launch::serve(name, l, server.clone())),
+            Err(e) => {
+                eprintln!("WolfLite: no channel for other windows: {e}");
+                None
+            }
+        }
+    } else {
+        channel.map(|(lock, l)| {
+            std::mem::forget(lock); // The system lets go of it when this process has ended.
+            launch::serve(launch::which().name, l, server.clone())
+        })
+    };
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);
         // What a private window that crashed left behind.
@@ -538,14 +559,21 @@ fn main() {
 
     toolbar::keep_checking(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
+    let instead_channel = named("--instead-channel");
     #[cfg(windows)]
     let mut addons_due = true;
 
     event_loop.run(move |event, target, control_flow| {
         use wl_demo::ShellCommand as C;
+        let ending = matches!(*control_flow, ControlFlow::ExitWithCode(_));
         *control_flow = ControlFlow::Wait;
 
         match event {
+            Event::UserEvent(C::Staying { reply }) => {
+                if !ending {
+                    let _ = reply.send(());
+                }
+            }
             Event::UserEvent(C::ToolbarCheck) => {
                 for w in &mut wins {
                     let there = w.check_toolbar(false);
@@ -559,7 +587,15 @@ fn main() {
                         addons::sync(&w.chrome, server.addons(), server.addon_renamer());
                     }
                     if let Some(old) = instead.take() {
-                        std::thread::spawn(move || wl_net::get(&format!("http://127.0.0.1:{old}/api/window/close")).call().map(drop));
+                        let channel = instead_channel.clone();
+                        std::thread::spawn(move || match channel {
+                            Some(c) => {
+                                if let Err(e) = wl_channel::ask(&c, &wl_channel::Command::CloseReplaced, Duration::from_secs(5)) {
+                                    eprintln!("WolfLite: the window this one replaces stays open: {e}");
+                                }
+                            }
+                            None => drop(wl_net::get(&format!("http://127.0.0.1:{old}/api/window/close")).call()),
+                        });
                     }
                     keep_ready(&w.window, &mut w.state);
                 }
@@ -631,6 +667,10 @@ fn main() {
                 }
             }
             Event::LoopDestroyed => {
+                // (a WolfLite that is started now waits until this one has ended)
+                if let Some(s) = &serving {
+                    s.stop();
+                }
                 if let Some(w) = wins.iter().max_by_key(|w| w.used) {
                     w.place().remember();
                 }
@@ -1505,7 +1545,7 @@ fn handle_command(
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
-        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
+        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {
@@ -1542,6 +1582,7 @@ fn handle_command(
             if tor {
                 args.push("--tor".into());
             }
+            args.extend(launch::channel_args(instead));
             if instead {
                 let (at, size) = (window.outer_position().unwrap_or_default(), place_size(window, &state.container));
                 let place = if window.is_maximized() { "max".into() } else { format!("{},{},{},{}", at.x, at.y, size.width, size.height) };

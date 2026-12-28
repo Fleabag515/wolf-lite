@@ -286,6 +286,8 @@ C: has ~7 GB — treat C: as tight).
   46b47ff2) in the repo; full 161 tree on E:.
 - Ports: wl-demo standalone 8080; wolf-shell's embedded server 8090
   (another one if that is taken, kept in `port.json`: see wolf-shell/src/port.rs).
+  WolfLite's own processes (a second start, private windows) ask each other over a
+  Unix socket or named pipe instead, one per data folder: see rust/wl-channel.
 - bsys6 env contract: `VERSION`, `TARGET`, `WORKDIR`, `SOURCE_URL` (tarball
   with top dir `librewolf-$VERSION/`), `SIGNING_KEY` (empty string ok),
   stage chain `source → build → package`.

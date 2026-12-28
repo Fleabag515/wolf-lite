@@ -21,6 +21,7 @@ getrandom = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wl-net = { path = "../wl-net" }
+wl-channel = { path = "../wl-channel" }
 # Add-ons: their packages (.zip), checksums and signatures.
 flate2 = "1"
 sha2 = "0.10"

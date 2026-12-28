@@ -308,6 +308,7 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
 | `rust/wl-net` | The one way out for WolfLite's own requests |
+| `rust/wl-channel` | How WolfLite's processes on one computer ask each other for something, without a network port |
 | `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |
 | `rust/wl-demo/src/addons/` | Add-ons: Mozilla's catalogue and the Chrome Web Store, unpacking, and adapting Firefox add-ons to the engine (with `assets/addon-shim.js`) |
 | `rust/wolf-shell/assets/*.js` | Scripts added to pages: empty ad boxes and sponsor segments (`defense.js`), dimming (`dim.js`), YouTube ad removal and features (`youtube.js`), "Add to WolfLite" on store pages (`stores.js`) |

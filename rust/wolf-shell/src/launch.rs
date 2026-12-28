@@ -4,7 +4,13 @@
 //!
 //!     wolf-shell [--new-window | --private-window] [ADDRESS]
 
+use std::io;
+use std::net::TcpListener;
+use std::sync::OnceLock;
 use std::time::Duration;
+use wl_channel::{Command, Entered, Listener, Lock, Name, Serving, Which};
+
+use crate::port;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Asked {
@@ -20,6 +26,67 @@ pub fn asked(args: &[String]) -> Asked {
     Asked { private: args.iter().any(|a| a == "--private-window"), url: args.iter().find(web).cloned() }
 }
 
+/// The WolfLite of this data folder, or of the port that was asked for.
+pub fn which() -> Which {
+    Which::new(&wl_demo::data_dir(), port::asked_for())
+}
+
+pub enum Start {
+    /// This one runs now: its port, and its channel. That is missing if WolfLite can't have
+    /// one, and then others find it by its port, as they did before there were channels.
+    Runs(TcpListener, Option<(Lock, Listener)>),
+    /// A WolfLite runs already and has done what this one was started for.
+    HandedOver,
+}
+
+pub fn start(asked: &Asked) -> io::Result<Start> {
+    let_it_come_to_the_front();
+    let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
+        Entered::Done(_) => return Ok(Start::HandedOver),
+        Entered::First(lock, Ok(l)) => Some((lock, l)),
+        Entered::First(_, Err(e)) => {
+            eprintln!("WolfLite: no channel for other windows: {e}");
+            None
+        }
+        Entered::Unknown(why) => {
+            eprintln!("WolfLite: is one running already? {why}");
+            None
+        }
+    };
+    Ok(match port::claim(|p| hand_over(p, asked))? {
+        port::Claim::HandedOver => Start::HandedOver,
+        port::Claim::Ours(l) => Start::Runs(l, channel),
+    })
+}
+
+/// The channel this process answers on.
+static OURS: OnceLock<Name> = OnceLock::new();
+pub fn channel() -> Option<&'static Name> {
+    OURS.get()
+}
+pub fn serve(name: Name, l: Listener, server: wl_demo::ServerHandle) -> Serving {
+    let _ = OURS.set(name);
+    l.serve(move |command| server.told(command))
+}
+
+/// What says to a private window where it was opened from, and what it takes the place of. An
+/// older version only knows the ports.
+pub fn channel_args(instead: bool) -> Vec<String> {
+    let opener = if wl_demo::is_private() { wl_demo::opener_channel() } else { channel() };
+    let instead = channel().filter(|_| instead);
+    let arg = |flag: &str, name: Option<&Name>| name.map(|n| [flag.to_string(), n.to_string()]);
+    [arg("--opener-channel", opener), arg("--instead-channel", instead)].into_iter().flatten().flatten().collect()
+}
+
+/// Only a program that was just started may come to the front, and may pass that on.
+fn let_it_come_to_the_front() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+}
+
 /// Is it a WolfLite that has this port? Asked in a way that every version understands, that
 /// changes nothing, and that tells another program nothing about you.
 fn is_wolflite(port: u16) -> bool {
@@ -28,16 +95,10 @@ fn is_wolflite(port: u16) -> bool {
     a["current"].is_string() && ["available", "checked_at", "progress"].iter().all(|k| a.get(k).is_some())
 }
 
-/// Has the WolfLite that runs on this port do it. False if it is another program's.
-pub fn hand_over(port: u16, asked: &Asked) -> bool {
+/// The same for a WolfLite from before there was a channel: has the one that runs on this port do it. False if it is another program's.
+fn hand_over(port: u16, asked: &Asked) -> bool {
     if !is_wolflite(port) {
         return false;
-    }
-    #[cfg(windows)]
-    {
-        // Only a program that was just started may come to the front, and may pass that on.
-        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
-        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     }
     let url: String = asked.url.iter().flat_map(|u| u.bytes()).map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/window/start?private={}&url={url}", asked.private as u8)).timeout(Duration::from_secs(5)).call();

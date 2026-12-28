@@ -135,10 +135,10 @@ function Test-WolfLiteWebView2 {
     $false
 }
 
-# WolfLite serves its own pages on 127.0.0.1:8090, so only one copy can be open at a time.
+# Is WolfLite running, from this folder or another? (Not by its port: another program can have
+# 8090, and then WolfLite uses another one.) A process of another user has no Path here.
 function Test-WolfLiteOpen {
-    $l = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 8090
-    try { $l.Start(); $false } catch { $true } finally { $l.Stop() }
+    [bool](Get-Process -Name WolfLite -ErrorAction SilentlyContinue | Where-Object { $_.Path })
 }
 
 function Get-WolfLiteUninstaller {

@@ -7,7 +7,8 @@
 //! [`ShellCommand`].
 //!
 //! Every [`Request`] becomes a [`Response`] in one function that knows nothing of connections
-//! (`answer`): the port is one way to it, [`ServerHandle::answer`] the other.
+//! (`answer`): the port is one way to it, [`ServerHandle::answer`] the other. What WolfLite's
+//! own processes ask each other for comes over neither, but over a channel (`told`).
 //!
 //! `spawn(port)` starts it on background threads and returns a handle.
 
@@ -381,6 +382,8 @@ pub enum ShellCommand {
     NewWindow { win: u64, tab_id: u64, url: String, token: String, at: Option<(u64, i32, i32)> },
     /// Was the drag that just ended cancelled with Escape? (Windows: a mouse button is still down.)
     MouseHeld { reply: Sender<bool> },
+    /// Is WolfLite staying? It isn't if the last window was closed: then there is no reply.
+    Staying { reply: Sender<()> },
     /// Bring the window to the front.
     WindowFront,
     WindowMinimize,
@@ -783,6 +786,43 @@ impl Components {
         let front = self.front.load(std::sync::atomic::Ordering::Relaxed);
         let there = |w: &u64| windows.iter().any(|(x, _)| x == w);
         named.filter(there).or(Some(front).filter(there)).or(windows.last().map(|(w, _)| *w)).unwrap_or(1)
+    }
+
+    /// WolfLite was started once more: with an address, that opens in a tab of the window
+    /// you used last; without one it gets another window.
+    fn started_again(&self, win: u64, url: Option<&str>, private: bool) -> serde_json::Value {
+        let url = url.filter(|u| is_openable_url(u));
+        match url {
+            _ if private => {
+                self.tell(win, ShellCommand::PrivateWindow { url: url.unwrap_or("").to_string(), tor: false, instead: false });
+            }
+            Some(url) => {
+                self.open_tab(win, url.to_string());
+                self.tell(win, ShellCommand::WindowFront);
+            }
+            None => {
+                self.open_window(None, None);
+            }
+        }
+        serde_json::json!({ "wolflite": APP_VERSION })
+    }
+
+    fn change_bookmark(&self, b: &wl_channel::Bookmark) -> serde_json::Value {
+        use wl_channel::Change;
+        let (title, url) = (b.title.as_deref(), b.url.as_deref());
+        let (id, folder) = (b.id.unwrap_or(0), b.folder.unwrap_or(0));
+        let mut bs = self.bookmarks.lock().unwrap();
+        let done = match b.change {
+            Change::Add => bs.add_at(title.unwrap_or(""), url.unwrap_or(""), folder, b.before),
+            Change::Folder => bs.add_folder(title.unwrap_or(""), folder),
+            Change::Edit => bs.edit(id, title, url),
+            Change::Move => bs.put(id, folder, b.before.unwrap_or(0)),
+            Change::Remove => bs.remove(id),
+        };
+        match done {
+            Ok(id) => serde_json::json!({ "ok": true, "id": id }),
+            Err(e) => serde_json::json!({ "error": e }),
+        }
     }
 
     /// Opens a new tab in front of a window.
@@ -1609,8 +1649,17 @@ fn quarantine(path: &std::path::Path, why: &str) {
 /// without your history, tabs and add-ons, and writes nothing down.
 static PRIVATE_OF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-pub fn go_private(opened_from: u16) {
+/// The channel of that WolfLite, if it has one (an older version only has the port).
+static OPENER: std::sync::OnceLock<wl_channel::Name> = std::sync::OnceLock::new();
+
+pub fn go_private(opened_from: u16, channel: Option<wl_channel::Name>) {
     PRIVATE_OF.store(opened_from.max(1).into(), std::sync::atomic::Ordering::Relaxed);
+    if let Some(c) = channel {
+        let _ = OPENER.set(c);
+    }
+}
+pub fn opener_channel() -> Option<&'static wl_channel::Name> {
+    OPENER.get()
 }
 pub fn is_private() -> bool {
     opened_from().is_some()
@@ -1618,10 +1667,15 @@ pub fn is_private() -> bool {
 pub fn opened_from() -> Option<u16> {
     u16::try_from(PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed)).ok().filter(|p| *p != 0)
 }
-/// Asks the window it was opened from, if that is still open.
-fn ask_opener(path: &str) -> Option<serde_json::Value> {
+/// Has the window it was opened from make this change, if that is still open. `path`: the same
+/// as a request, for one without a channel.
+fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Option<serde_json::Value> {
+    let patience = Duration::from_secs(3);
+    if let Some(channel) = OPENER.get() {
+        return wl_channel::ask(channel, &wl_channel::Command::Bookmark(change.clone()), patience).ok();
+    }
     let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(Duration::from_secs(3)).call().ok()?;
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().ok()?;
     serde_json::from_str(&answer.into_string().ok()?).ok()
 }
 
@@ -2256,25 +2310,8 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "ok": true, "win": new }))
         }
 
-        // WolfLite was started once more: with an address, that opens in a tab of the window
-        // you used last; without one it gets another window.
-        "/api/window/start" if query_get(&params, "private") == Some("1") => {
-            let url = query_get(&params, "url").filter(|u| is_openable_url(u)).unwrap_or("").to_string();
-            comps.tell(win, ShellCommand::PrivateWindow { url, tor: false, instead: false });
-            json_ok(serde_json::json!({ "wolflite": APP_VERSION }))
-        }
-        "/api/window/start" => {
-            match query_get(&params, "url").filter(|u| is_openable_url(u)) {
-                Some(url) => {
-                    comps.open_tab(win, url.to_string());
-                    comps.tell(win, ShellCommand::WindowFront);
-                }
-                None => {
-                    comps.open_window(None, None);
-                }
-            }
-            json_ok(serde_json::json!({ "wolflite": APP_VERSION }))
-        }
+        // WolfLite was started once more. (That uses the channel, see `told`; an older version this.)
+        "/api/window/start" => json_ok(comps.started_again(win, query_get(&params, "url"), query_get(&params, "private") == Some("1"))),
 
         // Another window that keeps nothing (?url= opens there).
         "/api/window/private" => {
@@ -2315,32 +2352,32 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // add ?url=&title=&in=FOLDER&before=ID (0: last; without it: first), folder ?title=&in=, edit ?id=&title=&url=,
         // move ?id=&in=&before=ID (0: last), remove ?id=
         "/api/bookmarks/add" | "/api/bookmarks/folder" | "/api/bookmarks/edit" | "/api/bookmarks/move" | "/api/bookmarks/remove" => {
+            use wl_channel::Change;
+            let text = |k| query_get(&params, k);
+            let num = |k| text(k).map(|v| v.parse::<u64>().unwrap_or(0));
+            let change = wl_channel::Bookmark {
+                change: match route.rsplit('/').next() {
+                    Some("add") => Change::Add,
+                    Some("folder") => Change::Folder,
+                    Some("edit") => Change::Edit,
+                    Some("move") => Change::Move,
+                    _ => Change::Remove,
+                },
+                id: num("id"),
+                title: text("title").map(str::to_string),
+                url: text("url").map(str::to_string),
+                folder: num("in"),
+                before: num("before"),
+            };
             // A bookmark is something to keep, from a private window too: the window it was
             // opened from makes the change. If that one is closed, it is made here.
             if is_private() {
-                if let Some(answer) = ask_opener(&req.path) {
+                if let Some(answer) = ask_opener(&change, &req.path) {
                     comps.bookmarks.lock().unwrap().reload();
                     return json_ok(answer);
                 }
             }
-            let text = |k| query_get(&params, k);
-            let num = |k| text(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let done = {
-                let mut bs = comps.bookmarks.lock().unwrap();
-                match route.rsplit('/').next() {
-                    Some("add") => bs.add_at(text("title").unwrap_or(""), text("url").unwrap_or(""), num("in"), text("before").map(|_| num("before"))),
-                    Some("folder") => bs.add_folder(text("title").unwrap_or(""), num("in")),
-                    Some("edit") => bs.edit(num("id"), text("title"), text("url")),
-                    Some("move") => bs.put(num("id"), num("in"), num("before")),
-                    _ => bs.remove(num("id")),
-                }
-            };
-            match done {
-                Ok(id) => {
-                    json_ok(serde_json::json!({ "ok": true, "id": id }))
-                }
-                Err(e) => json_err(&e),
-            }
+            json_ok(comps.change_bookmark(&change))
         }
 
         // The bookmarks bar under the toolbar: ?on=0|1
@@ -2844,6 +2881,37 @@ impl ServerHandle {
         std::thread::spawn(move || reply(answer(&req, &comps)));
     }
 
+    /// What another WolfLite process asks for over the channel (see wl-channel).
+    pub fn told(&self, command: wl_channel::Command) -> Result<serde_json::Value, String> {
+        // What opens in a WolfLite that is about to end is lost. Who asked is told nothing until
+        // that has happened, and then runs itself.
+        if let (wl_channel::Command::Open { .. }, Some(tx)) = (&command, &self.comps.shell_tx) {
+            let (reply, staying) = mpsc::channel();
+            let _ = tx.send(ShellCommand::Staying { reply });
+            if let Err(e) = staying.recv_timeout(Duration::from_secs(8)) {
+                if e == mpsc::RecvTimeoutError::Disconnected {
+                    std::thread::sleep(Duration::from_secs(8));
+                }
+                return Err("the window does not answer".into());
+            }
+        }
+        self.told_as(is_private(), command)
+    }
+    fn told_as(&self, private: bool, command: wl_channel::Command) -> Result<serde_json::Value, String> {
+        use wl_channel::Command as C;
+        let win = self.comps.window_of(&[]);
+        let answer = match command {
+            C::Ping => serde_json::json!({ "wolflite": APP_VERSION, "private": private }),
+            C::Open { url, private: p } if !private => self.comps.started_again(win, url.as_deref(), p),
+            C::Bookmark(b) if !private => self.comps.change_bookmark(&b),
+            // (only a private window is ever replaced)
+            C::CloseReplaced if private => serde_json::json!({ "ok": self.comps.tell(win, ShellCommand::WindowClose) }),
+            _ => return Err("not this window".into()),
+        };
+        self.comps.touch();
+        Ok(answer)
+    }
+
     /// For each window to start with, the tab to show first: its id, address and secret. A tab that was opened since the
     /// server started (requests are answered before the window is there) is not it: the
     /// window is told about that one separately, and would load it twice.
@@ -3169,6 +3237,62 @@ pub(crate) mod tests {
         for p in ["/api/history", "/api/tab-token?id=1", "/api/youtube/set", "/api/tabs/close?id=1", "/start"] {
             assert_eq!(say(p, "http://127.0.0.1:1").status, 403, "{p}");
         }
+    }
+
+    #[test]
+    fn another_process_can_have_a_window_opened_and_a_bookmark_kept_and_nothing_else() {
+        use wl_channel::{Bookmark, Change, Command as C};
+        let _turn = tabs::tests::turn();
+        let (tx, rx) = mpsc::channel();
+        let server = no_port(Some(tx));
+        let sent = || rx.try_iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(" ");
+        let open = |url: Option<&str>, private| server.told_as(false, C::Open { url: url.map(str::to_string), private }).unwrap();
+        assert_eq!(server.told_as(false, C::Ping).unwrap()["wolflite"], APP_VERSION);
+        assert_eq!(sent(), "");
+
+        assert_eq!(open(Some("https://a.test/"), false)["wolflite"], APP_VERSION);
+        let s = sent();
+        assert!(s.contains("https://a.test/") && s.contains("WindowFront"), "{s}");
+        open(None, false);
+        assert!(sent().contains("NewWindow"));
+        open(Some("https://b.test/"), true);
+        let s = sent();
+        assert!(s.contains("PrivateWindow") && s.contains("https://b.test/"), "{s}");
+        // An address that isn't one opens an empty window, as it does over the port.
+        open(Some("javascript:alert(1)"), false);
+        assert!(!sent().contains("javascript"));
+
+        let change = |change, id, title: &str, url: Option<&str>| Bookmark { change, id, title: Some(title.into()), url: url.map(str::to_string), folder: None, before: None };
+        let news = json_of(&server.answer(&Request::new("/api/state")))["mark"].clone();
+        let id = server.told_as(false, C::Bookmark(change(Change::Add, None, "Kept", Some("https://kept.test/")))).unwrap()["id"].as_u64().unwrap();
+        let check = || json_of(&server.answer(&Request::new("/api/bookmarks/check?url=https%3A%2F%2Fkept.test%2F")));
+        assert_eq!(check()["title"], "Kept");
+        assert_ne!(json_of(&server.answer(&Request::new("/api/state")))["mark"], news, "the toolbar hears of it");
+        server.told_as(false, C::Bookmark(change(Change::Edit, Some(id), "Other", None))).unwrap();
+        assert_eq!(check()["title"], "Other");
+        server.told_as(false, C::Bookmark(change(Change::Remove, Some(id), "", None))).unwrap();
+        assert_eq!(check()["bookmarked"], false);
+        assert!(server.told_as(false, C::Bookmark(change(Change::Remove, Some(id), "", None))).unwrap()["error"].is_string());
+
+        // Each only does what it is there for.
+        assert!(server.told_as(false, C::CloseReplaced).is_err());
+        sent();
+        assert!(server.told_as(true, C::Open { url: None, private: false }).is_err());
+        assert!(server.told_as(true, C::Bookmark(change(Change::Add, None, "x", Some("https://x.test/")))).is_err());
+        assert_eq!(sent(), "");
+        assert_eq!(server.told_as(true, C::CloseReplaced).unwrap()["ok"], true);
+        assert!(sent().contains("WindowClose"));
+
+        // It opens once the window has said that it stays.
+        let (s, asker) = (server.clone(), std::thread::spawn({
+            let s = server.clone();
+            move || s.told(C::Open { url: Some("https://late.test/".into()), private: false })
+        }));
+        let Ok(ShellCommand::Staying { reply }) = rx.recv_timeout(Duration::from_secs(5)) else { panic!("it does not ask") };
+        assert!(!s.comps.tabs.lock().unwrap().iter().any(|t| t.url.contains("late.test")));
+        reply.send(()).unwrap();
+        asker.join().unwrap().unwrap();
+        assert!(sent().contains("https://late.test/"));
     }
 
     #[test]

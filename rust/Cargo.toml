@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["wl-session", "wl-adblock", "wl-sponsorblock", "wl-search", "wl-import", "wl-update", "wl-net", "wl-demo", "wolf-shell"]
+members = ["wl-session", "wl-adblock", "wl-sponsorblock", "wl-search", "wl-import", "wl-update", "wl-net", "wl-channel", "wl-demo", "wolf-shell"]
 
 [workspace.package]
 edition = "2021"

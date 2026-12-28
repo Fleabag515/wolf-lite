@@ -3283,6 +3283,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wl-channel"
+version = "0.4.1"
+dependencies = [
+ "getrandom 0.2.17",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+]
+
+[[package]]
 name = "wl-demo"
 version = "0.4.1"
 dependencies = [
@@ -3292,6 +3304,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "wl-channel",
  "wl-import",
  "wl-net",
  "wl-sponsorblock",
@@ -3365,6 +3378,7 @@ dependencies = [
  "webkit2gtk-sys",
  "webview2-com",
  "windows",
+ "wl-channel",
  "wl-demo",
  "wl-net",
  "wl-update",
