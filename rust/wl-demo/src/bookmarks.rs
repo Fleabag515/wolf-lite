@@ -144,6 +144,11 @@ impl Bookmarks {
 
     /// Bookmarks a page, first in `folder`. One that is bookmarked already stays where it is.
     pub fn add(&mut self, title: &str, url: &str, folder: u64) -> Result<u64, String> {
+        self.add_at(title, url, folder, None)
+    }
+
+    /// The same, before the bookmark `before` (0: at the end; None: first).
+    pub fn add_at(&mut self, title: &str, url: &str, folder: u64, before: Option<u64>) -> Result<u64, String> {
         if let Some((b, _)) = self.of(url) {
             return Ok(b.id);
         }
@@ -153,7 +158,9 @@ impl Bookmarks {
         let title = Some(clean_text(title, 200)).filter(|t| !t.is_empty()).unwrap_or_else(|| url.to_string());
         self.change(|me| {
             let id = me.new_id();
-            me.folder(folder)?.insert(0, Bookmark { id, title, url: url.into(), ts: now_secs(), items: None });
+            let list = me.folder(folder)?;
+            let at = before.map_or(0, |b| list.iter().position(|x| x.id == b).unwrap_or(list.len()));
+            list.insert(at, Bookmark { id, title, url: url.into(), ts: now_secs(), items: None });
             Ok(id)
         })
     }
@@ -277,6 +284,13 @@ mod tests {
         assert_eq!((show(b.tree()).as_str(), b.of("https://a.test/2").is_some()), ("[play: b a [deep: c]]", true));
         b.remove(deep).unwrap();
         assert_eq!(show(Bookmarks::load().tree()), "[play: b a]");
+        // A new one in a place of its own.
+        b.add_at("last", "https://last.test/", 0, Some(0)).unwrap();
+        b.add_at("mid", "https://mid.test/", work, Some(a)).unwrap();
+        b.add_at("e", "https://e.test/", 0, Some(work)).unwrap();
+        assert_eq!(show(b.tree()), "e [play: b mid a] last");
+        b.add_at("again", "https://mid.test/", 0, Some(0)).unwrap();
+        assert_eq!(show(Bookmarks::load().tree()), "e [play: b mid a] last", "one that is there stays where it is");
     }
 
     #[test]

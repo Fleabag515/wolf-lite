@@ -64,7 +64,7 @@
   /* a tab that is dragged, and where it would go */
   .tab.dragging { opacity: .4; }
   .tab.pictured .tab-in { opacity: .5; }   /* the picture under the mouse: the mark is behind it */
-  #dropmark { position: absolute; bottom: 7px; width: 2px; height: 20px; margin-left: -1px; z-index: 2; border-radius: 1px;
+  #dropmark, #markdrop { position: absolute; bottom: 7px; width: 2px; height: 20px; margin-left: -1px; z-index: 2; border-radius: 1px;
               background: var(--accent); pointer-events: none; transition: left var(--dur-fast) var(--ease); }
 
   #newtab { width: 28px; height: 28px; margin: 0 0 3px 2px; flex: 0 0 auto; border-radius: var(--radius-md); color: var(--text-2); }
@@ -109,6 +109,7 @@
   .omni.has-view:not(:focus-within) .omni-view { display: flex; }
   #star { width: 28px; height: 28px; margin-right: 2px; border-radius: var(--radius-full); }
   #star.starred { color: var(--accent); }
+  #bar :is(#star, #marksbtn).drop { color: var(--accent); background: var(--accent-soft-2); }   /* a tab is over it */
 
   /* dim button + its options arrow read as one control */
   #bar #dimbtn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -127,7 +128,7 @@
   body.private :is(#historybtn, #setbtn), body.private:not(.with-addons) #extbtn { display: none; }
 
   /* ---------------------------------- bookmarks bar */
-  #marks { height: var(--marks-h); display: none; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--chrome-line); }
+  #marks { position: relative; height: var(--marks-h); display: none; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--chrome-line); }
   body.marks-open #marks { display: flex; }
   body.marks-open #bar { border-bottom-color: transparent; }
   #marklist { flex: 1; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
@@ -136,8 +137,8 @@
   .mk:hover, .mk.open { background: var(--hover); color: var(--text); }
   .mk span, .menu-row span { line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mk .icon, .menu-row .icon { width: 16px; height: 16px; flex: 0 0 auto; color: var(--text-3); }
-  .mk.before { box-shadow: -2px 0 0 var(--accent); border-radius: 0; }
-  .mk.into { background: var(--accent-soft); color: var(--accent); }
+  #markdrop { bottom: 6px; }
+  .mk.into, .mk.there { background: var(--accent-soft); color: var(--accent); }
   .tile { width: 16px; height: 16px; flex: 0 0 auto; border-radius: 4px; color: #fff; font: 600 10px/16px var(--font-sans); text-align: center; text-transform: uppercase; }
   #marks .hint { padding-left: 4px; color: var(--text-3); font-size: var(--fs-sm); line-height: 26px; }
   #marks .btn-icon { width: 26px; height: 26px; flex: 0 0 auto; color: var(--chrome-icon); }
@@ -274,6 +275,7 @@
 
   <div id="marks" role="toolbar" aria-label="Bookmarks">
     <div id="marklist"></div>
+    <div id="markdrop" hidden></div>
     <button class="btn-icon" id="marksmore" title="More" aria-label="More about bookmarks"><svg class="icon"><use href="/icons.svg#more"/></svg></button>
   </div>
 
@@ -435,9 +437,16 @@ $('tabs').addEventListener('keydown', (e) => {
    a window of its own. While it is on its way only the names of what it carries can be read,
    so one of them says which WolfLite it is from: a private window is another one. */
 const TAB_TYPE = 'application/x-wolflite-tab', runType = () => TAB_TYPE + '-' + (state && state.run);
+const NO_MARK = TAB_TYPE + '-no-mark';   // what is in it can't be bookmarked
 const GTK = !!window.webkit && !window.chrome;   // WebKitGTK
 let tabDrag = null;   // the one from this window: { id, x, y } (its place under the mouse)
 const isOurs = (e) => !!state && e.dataTransfer.types.includes(runType());
+// The id of the tab that was dropped.
+function droppedTab(e) {
+  let d = null;
+  try { d = JSON.parse(e.dataTransfer.getData(TAB_TYPE)); } catch {}
+  return d && d.run === state.run && Number.isInteger(d.id) ? d.id : null;
+}
 // Its place among the other tabs, and where the mark for that goes (null: it is there already).
 function tabSlot(x) {
   const own = tabDrag ? tabs.findIndex(t => t.id === tabDrag.id) : -1;
@@ -456,6 +465,7 @@ $('tabs').addEventListener('dragstart', (e) => {
   tabDrag = { id, x: e.clientX - el.getBoundingClientRect().left, y: e.clientY, since: performance.now() };
   d.setData(TAB_TYPE, JSON.stringify({ run: state.run, id }));
   d.setData(runType(), '');
+  if (!canMark((tabs.find(t => t.id === id) || {}).url)) d.setData(NO_MARK, '');
   d.effectAllowed = 'move';
   dragOver = null;
   if (GTK) el.classList.add('pictured');
@@ -479,17 +489,16 @@ $('strip').addEventListener('drop', (e) => {
   unmarkTab();
   if (!isOurs(e)) return;
   e.preventDefault();
-  let d = null;
-  try { d = JSON.parse(e.dataTransfer.getData(TAB_TYPE)); } catch {}
-  if (!d || d.run !== state.run || !Number.isInteger(d.id)) return;
-  const { index, mark } = tabSlot(e.clientX), t = tabs.find(t => t.id === d.id);
+  const id = droppedTab(e);
+  if (id === null) return;
+  const { index, mark } = tabSlot(e.clientX), t = tabs.find(t => t.id === id);
   if (t && mark === null) return;
   if (t) {   // at once, not when the server has answered
     tabs = tabs.filter(x => x !== t);
     tabs.splice(index, 0, t);
     renderTabs();
   }
-  api(`/api/tabs/move?id=${d.id}&index=${index}`);
+  api(`/api/tabs/move?id=${id}&index=${index}`);
 });
 // (This doesn't come if the tab is gone by then, into another window.)
 $('tabs').addEventListener('dragend', (e) => {
@@ -507,6 +516,7 @@ $('tabs').addEventListener('dragend', (e) => {
 function endTabDrag() {
   tabDrag = null;
   unmarkTab();
+  unmark();
   document.querySelectorAll('.tab.dragging').forEach(el => el.classList.remove('dragging'));
 }
 
@@ -1010,7 +1020,8 @@ function more() {
 }
 $('marksmore').onclick = () => menuOf === $('marksmore') ? closeMenu() : more();
 
-// Dragging one: onto a folder puts it in there, between two moves it there.
+// Dragging one: onto a folder puts it in there, between two moves it there. A tab that is
+// dragged here becomes a bookmark in that place; on the star or the button, in the usual one.
 let dragged = null;
 function dropAt(e) {
   const all = [...$('marklist').querySelectorAll('.mk')], over = e.target.closest('.mk');
@@ -1020,15 +1031,25 @@ function dropAt(e) {
   }
   return { before: all.find(m => { const r = m.getBoundingClientRect(); return e.clientX < r.left + r.width / 2; }) || null };
 }
-const unmark = () => document.querySelectorAll('.mk.before, .mk.into').forEach(m => m.classList.remove('before', 'into'));
+function unmark() {
+  $('markdrop').hidden = true;
+  document.querySelectorAll('.mk.into').forEach(m => m.classList.remove('into'));
+  for (const b of ['star', 'marksbtn']) $(b).classList.remove('drop');
+}
+function showDrop({ into, before }) {
+  unmark();
+  if (into) return into.classList.add('into');
+  const l = $('marklist').getBoundingClientRect(), last = $('marklist').querySelector('.mk:last-child');
+  const x = before ? before.getBoundingClientRect().left - 1 : last ? last.getBoundingClientRect().right + 1 : l.left;   // (between two, or at an end)
+  $('markdrop').style.left = Math.round(Math.max(l.left, Math.min(x, l.right)) - $('marks').getBoundingClientRect().left) + 'px';
+  $('markdrop').hidden = false;
+}
 $('marks').addEventListener('dragstart', (e) => { const m = e.target.closest('.mk'); closeMenu(); dragged = m && +m.dataset.id; e.dataTransfer.effectAllowed = 'move'; });
 $('marks').addEventListener('dragend', () => { dragged = null; unmark(); });
 $('marks').addEventListener('dragover', (e) => {
   if (!dragged) return;
   e.preventDefault();
-  const d = dropAt(e);
-  unmark();
-  if (d.into) d.into.classList.add('into'); else if (d.before) d.before.classList.add('before');
+  showDrop(dropAt(e));
 });
 $('marks').addEventListener('drop', (e) => {
   if (!dragged) return;
@@ -1036,8 +1057,57 @@ $('marks').addEventListener('drop', (e) => {
   const d = dropAt(e);
   mark('move', { id: dragged, in: d.into ? d.into.dataset.id : 0, before: !d.into && d.before ? d.before.dataset.id : 0 });
 });
+const markSpot = (e) => isOurs(e) && e.target.closest && e.target.closest('#marks, #star, #marksbtn');
+let markOver = null;   // what in one of them the tab is over
+function overMarks(e) {
+  const spot = markSpot(e);
+  if (!spot) return;
+  if (e.type === 'dragenter') markOver = e.target;
+  // Taken even if it can't be bookmarked: a tab nobody takes gets a window of its own.
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  if (e.dataTransfer.types.includes(NO_MARK)) return unmark();
+  if (spot.id === 'marks') return showDrop(dropAt(e));
+  unmark();
+  spot.classList.add('drop');
+}
+document.addEventListener('dragenter', overMarks);
+document.addEventListener('dragover', overMarks);
+document.addEventListener('dragleave', (e) => { if (e.target === markOver) { markOver = null; unmark(); } });   // (as in the strip)
+document.addEventListener('drop', async (e) => {
+  const spot = markSpot(e);
+  if (!spot) return;
+  e.preventDefault();
+  markOver = null;
+  unmark();
+  const id = droppedTab(e), at = spot.id === 'marks' && dropAt(e);
+  if (id === null) return;
+  // (one from another window is not in `tabs`)
+  const t = tabs.find(t => t.id === id) || ((await api('/api/tabs?id=' + id)).tabs || [])[0];
+  if (!t || !canMark(t.url)) return;
+  if (!at) return starTab(t, spot);
+  const page = pageOf(t), had = (await mark('check', { url: page.url })).id;
+  const made = had || (await mark('add', { ...page, ...(at.into ? { in: at.into.dataset.id } : { before: at.before ? at.before.dataset.id : 0 }) })).id;
+  await loadMarks();
+  if (had && made) showWhere(made);
+});
+// It is bookmarked already: the bar shows for a moment where.
+function showWhere(id) {
+  const top = marks.find(b => b.id === id || b.items && seek(id, b.items)), m = top && $('marklist').querySelector(`[data-id="${top.id}"]`);
+  if (!m) return;
+  m.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  m.classList.add('there');
+  setTimeout(() => m.classList.remove('there'), 900);
+}
 
 /* the star */
+// WolfLite's own pages can't be bookmarked, and only web pages can.
+const canMark = (url) => !isInternal(url) && /^https?:/i.test(url);
+// What is kept of the page in a tab.
+function pageOf(t) {
+  const url = videoOnly(t.url, false);
+  return { url, title: /youtube\.com\/watch/.test(url) ? t.title.replace(/^\(\d+\+?\)\s*/, '').replace(/ - YouTube$/, '') : t.title };
+}
 let starBusy = false, starUrl = null, starId = null;
 function paintStar(id) {
   starId = id || null;
@@ -1053,23 +1123,30 @@ async function updateStar(url, force) {
   const d = await api('/api/bookmarks/check?url=' + encodeURIComponent(videoOnly(url, false)));
   if (url === starUrl) paintStar(d.id);
 }
-$('star').onclick = async (e) => {
+$('star').onclick = (e) => {
   if (e) e.stopPropagation();
   const a = activeTab();
   if (!a || starBusy || isInternal(a.url)) return;
   if (menuOf === $('star')) return closeMenu();
+  return starTab(a, $('star'));
+};
+// Bookmarks the page in a tab, if it isn't yet, and opens the panel for it.
+async function starTab(t, anchor) {
+  if (starBusy) return;
   starBusy = true;
-  const added = !starId;
   try {
+    const page = pageOf(t);
+    let { id } = await mark('check', { url: page.url });
+    const added = !id;
     if (added) {
       const last = +localStorage.getItem('marks-in');   // the folder chosen last time
-      const url = videoOnly(a.url, false), title = /youtube\.com\/watch/.test(url) ? a.title.replace(/^\(\d+\+?\)\s*/, '').replace(/ - YouTube$/, '') : a.title;
-      paintStar((await mark('add', { url, title, in: last && seek(last) ? last : 0 })).id);
+      id = (await mark('add', { ...page, in: last && seek(last) ? last : 0 })).id;
     }
+    if (t.url === starUrl) paintStar(id);
     await loadMarks();
-    if (starId) editMark($('star'), starId, { added });
+    if (id) editMark(anchor, id, { added });
   } finally { starBusy = false; }
-};
+}
 
 /* shelves (extensions, dimming): one at a time, under the toolbar. They grow the
    chrome webview, since dropdowns cannot paint outside it. */

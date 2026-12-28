@@ -1763,8 +1763,13 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             json_ok(&mut stream, state);
         }
 
+        // The tabs of a window, or with ?id=TAB only that one, whatever window it is in.
         "/api/tabs" => {
-            json_ok(&mut stream, serde_json::json!({ "tabs": comps.tabs_in(win), "win": win }));
+            let tabs = match query_get(&params, "id") {
+                Some(id) => comps.tabs.lock().unwrap().iter().filter(|t| id.parse() == Ok(t.id)).map(TabInfo::shown).collect(),
+                None => comps.tabs_in(win),
+            };
+            json_ok(&mut stream, serde_json::json!({ "tabs": tabs, "win": win }));
         }
 
         "/api/tabs/new" => {
@@ -2154,7 +2159,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             json_ok(&mut stream, serde_json::json!({ "bookmarks": bs.tree(), "bar": on }));
         }
 
-        // add ?url=&title=&in=FOLDER, folder ?title=&in=, edit ?id=&title=&url=,
+        // add ?url=&title=&in=FOLDER&before=ID (0: last; without it: first), folder ?title=&in=, edit ?id=&title=&url=,
         // move ?id=&in=&before=ID (0: last), remove ?id=
         "/api/bookmarks/add" | "/api/bookmarks/folder" | "/api/bookmarks/edit" | "/api/bookmarks/move" | "/api/bookmarks/remove" => {
             // A bookmark is something to keep, from a private window too: the window it was
@@ -2170,7 +2175,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let done = {
                 let mut bs = comps.bookmarks.lock().unwrap();
                 match route.rsplit('/').next() {
-                    Some("add") => bs.add(text("title").unwrap_or(""), text("url").unwrap_or(""), num("in")),
+                    Some("add") => bs.add_at(text("title").unwrap_or(""), text("url").unwrap_or(""), num("in"), text("before").map(|_| num("before"))),
                     Some("folder") => bs.add_folder(text("title").unwrap_or(""), num("in")),
                     Some("edit") => bs.edit(num("id"), text("title"), text("url")),
                     Some("move") => bs.put(num("id"), num("in"), num("before")),
@@ -3058,6 +3063,14 @@ pub(crate) mod tests {
         for p in ["", "/add?url=https%3A%2F%2Fb.test%2F", "/remove?id=1", "/bar?on=1"] {
             assert!(raw(&format!("/api/bookmarks{p}"), "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"), "{p}");
         }
+        for (site, before) in [("last", 0), ("mid", page)] {
+            get(&format!("/api/bookmarks/add?url=https%3A%2F%2F{site}.test%2F&title={site}&in=0&before={before}"));
+        }
+        let titles = |v: serde_json::Value| v["bookmarks"].as_array().unwrap().iter().map(|b| b["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(titles(get("/api/bookmarks")), ["Work stuff", "mid", "Better", "last"]);
+        for b in get("/api/bookmarks")["bookmarks"].as_array().unwrap().iter().filter(|b| b["title"] == "mid" || b["title"] == "last") {
+            get(&format!("/api/bookmarks/remove?id={}", b["id"]));
+        }
         assert_eq!(get(&format!("/api/bookmarks/remove?id={folder}"))["ok"], true);
         assert_eq!(get(&format!("/api/bookmarks/remove?id={page}"))["ok"], true);
         assert_eq!(get("/api/bookmarks")["bookmarks"], serde_json::json!([]));
@@ -3226,6 +3239,11 @@ pub(crate) mod tests {
         }
         assert_eq!((strip(1), strip(2)), ("1abC".into(), "1dE".into()));
         sent();
+
+        // One tab, asked for from another window.
+        let one = get("/api/tabs?win=2&id=3");
+        assert_eq!((one["tabs"].as_array().unwrap().len(), &one["tabs"][0]["url"]), (1, &"https://b.test/".into()));
+        assert_eq!(get("/api/tabs?win=1&id=99")["tabs"], serde_json::json!([]));
 
         // In its own window: only the order is another one.
         assert_eq!(get("/api/tabs/move?win=1&id=4&index=1")["tab_id"], 4);
