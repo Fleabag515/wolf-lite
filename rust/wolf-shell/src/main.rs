@@ -108,42 +108,32 @@ fn make_container(window: &tao::window::Window) -> Container {
 fn make_container(_window: &tao::window::Window) -> Container {}
 
 /// Linux page-to-app bridge. WebKit blocks http://127.0.0.1 calls from https pages,
-/// so injected scripts post {i, p} over wry's IPC channel instead. We forward only
-/// the page-facing endpoints to the local server and send the reply back by
-/// evaluating `window.__wlReply(i, text)` in the page. Anything else gets `null`.
+/// so injected scripts post {i, p} over wry's IPC channel instead. The server answers them
+/// right here, without its port, and only the page-facing endpoints; the reply goes back by
+/// evaluating `window.__wlReply(i, text)` in the page. What it refuses gets `null`.
 #[cfg(target_os = "linux")]
 fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     tab_id: u64,
     proxy: Teller,
     guard: std::rc::Rc<popup_guard::Guard>,
+    server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
         if guard.heard(req.body()) {
             return;
         }
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
-        let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str().map(str::to_owned)) else { return };
+        let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str()) else { return };
         let proxy = proxy.clone();
         // The webview reports the real URL of the page that sent this message; the
-        // page cannot forge it. Pass it on as the Origin the server checks.
+        // page cannot forge it. It is the origin the server checks.
         let origin = {
             let u = req.uri().to_string();
             u.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default()
         };
-        std::thread::spawn(move || {
-            let route = path.split('?').next().unwrap_or("");
-            let body = if wl_demo::is_page_api(route) {
-                wl_net::get(&format!("http://127.0.0.1:{PORT}{path}"))
-                    .set("Origin", &origin)
-                    .timeout(std::time::Duration::from_secs(5))
-                    .call()
-                    .ok()
-                    .and_then(|r| r.into_string().ok())
-                    .unwrap_or_else(|| "null".into())
-            } else {
-                "null".into()
-            };
+        server.answer_later(wl_demo::Request::from_page(path, origin), move |r| {
+            let body = if r.status == 200 { String::from_utf8_lossy(&r.body) } else { "null".into() };
             let js = format!("window.__wlReply({i},{})", js_str(&body));
             let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
         });
@@ -155,6 +145,7 @@ fn with_bridge<'a>(
     _tab_id: u64,
     _proxy: Teller,
     _guard: std::rc::Rc<popup_guard::Guard>, // (see tab_events.rs)
+    _server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
     builder
 }
@@ -913,7 +904,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone());
+    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
     let builder = builder.with_navigation_handler(allowed);
     let webview = attach(
