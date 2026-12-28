@@ -17,6 +17,7 @@
   .tab {
     /* width: tabs share the strip evenly. Without it the strip sizes itself from the
        titles' text, so a title getting shorter shrank every tab. */
+    -webkit-user-select: none;   /* (WebKitGTK only knows it by this name) */
     position: relative; flex: 0 1 var(--tab-w); width: var(--tab-w); min-width: 44px; max-width: var(--tab-w); height: var(--tab-h);
     display: flex; align-items: flex-end; color: var(--text-2);
     transition: max-width var(--dur) var(--ease), min-width var(--dur) var(--ease), opacity var(--dur-fast) var(--ease);
@@ -62,6 +63,7 @@
 
   /* a tab that is dragged, and where it would go */
   .tab.dragging { opacity: .4; }
+  .tab.pictured .tab-in { opacity: .5; }   /* the picture under the mouse: the mark is behind it */
   #dropmark { position: absolute; bottom: 7px; width: 2px; height: 20px; margin-left: -1px; z-index: 2; border-radius: 1px;
               background: var(--accent); pointer-events: none; transition: left var(--dur-fast) var(--ease); }
 
@@ -433,6 +435,7 @@ $('tabs').addEventListener('keydown', (e) => {
    a window of its own. While it is on its way only the names of what it carries can be read,
    so one of them says which WolfLite it is from: a private window is another one. */
 const TAB_TYPE = 'application/x-wolflite-tab', runType = () => TAB_TYPE + '-' + (state && state.run);
+const GTK = !!window.webkit && !window.chrome;   // WebKitGTK
 let tabDrag = null;   // the one from this window: { id, x, y } (its place under the mouse)
 const isOurs = (e) => !!state && e.dataTransfer.types.includes(runType());
 // Its place among the other tabs, and where the mark for that goes (null: it is there already).
@@ -450,22 +453,28 @@ $('tabs').addEventListener('dragstart', (e) => {
   if (!el || !state) return;
   closeMenu();
   const id = +el.dataset.id, d = e.dataTransfer;
-  tabDrag = { id, x: e.clientX - el.getBoundingClientRect().left, y: e.clientY };
+  tabDrag = { id, x: e.clientX - el.getBoundingClientRect().left, y: e.clientY, since: performance.now() };
   d.setData(TAB_TYPE, JSON.stringify({ run: state.run, id }));
   d.setData(runType(), '');
   d.effectAllowed = 'move';
-  requestAnimationFrame(() => el.classList.add('dragging'));   // (after its picture was taken)
+  dragOver = null;
+  if (GTK) el.classList.add('pictured');
+  requestAnimationFrame(() => { el.classList.remove('pictured'); el.classList.add('dragging'); });   // (after its picture was taken)
 });
-$('strip').addEventListener('dragenter', (e) => { if (isOurs(e)) e.preventDefault(); });
-$('strip').addEventListener('dragover', (e) => {
+let dragOver = null;   // what in the strip it is over
+function overStrip(e) {
   if (!isOurs(e)) return;
+  if (e.type === 'dragenter') dragOver = e.target;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'move';
   const { mark } = tabSlot(e.clientX), m = $('dropmark');
   m.hidden = mark === null;
   if (mark !== null) m.style.left = Math.round(mark) + 'px';
-});
-$('strip').addEventListener('dragleave', (e) => { if (!$('strip').contains(e.relatedTarget)) unmarkTab(); });
+}
+$('strip').addEventListener('dragenter', overStrip);
+$('strip').addEventListener('dragover', overStrip);
+// (WebKitGTK doesn't say where it goes. If still in the strip, what it enters came first.)
+$('strip').addEventListener('dragleave', (e) => { if (e.target === dragOver) { dragOver = null; unmarkTab(); } });
 $('strip').addEventListener('drop', (e) => {
   unmarkTab();
   if (!isOurs(e)) return;
@@ -486,11 +495,14 @@ $('strip').addEventListener('drop', (e) => {
 $('tabs').addEventListener('dragend', (e) => {
   const d = tabDrag, s = $('strip').getBoundingClientRect();
   endTabDrag();
-  const outside = e.clientX < s.left || e.clientX >= s.right || e.clientY < s.top || e.clientY >= s.bottom;
+  // (WebKitGTK says a wrong place here. There it counts from the mouse, and the shell knows where that is.)
+  const at = GTK ? { x: 0, y: 0 } : { x: e.clientX, y: e.clientY };
+  // It is over the strip until it left it. (One that is over at once can end before it is said to have entered.)
+  const outside = GTK ? !dragOver && d && performance.now() - d.since > 200 : e.clientX < s.left || e.clientX >= s.right || e.clientY < s.top || e.clientY >= s.bottom;
   if (!d || e.dataTransfer.dropEffect !== 'none' || !outside || tabs.length < 2 || window.WL_PRIVATE || !tabs.some(t => t.id === d.id)) return;
   // The window goes where its first tab is under the mouse as this one was.
   const first = tabEls.get(tabs[0].id).getBoundingClientRect().left;
-  api(`/api/window/new?move=${d.id}&x=${Math.round(e.clientX - d.x - first)}&y=${Math.round(e.clientY - d.y)}`);
+  api(`/api/window/new?move=${d.id}&x=${Math.round(at.x - d.x - first)}&y=${Math.round(at.y - d.y)}`);
 });
 function endTabDrag() {
   tabDrag = null;

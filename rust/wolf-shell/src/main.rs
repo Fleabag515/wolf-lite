@@ -41,6 +41,8 @@ mod tab_events_linux;
 mod find_linux;
 #[cfg(target_os = "linux")]
 mod downloads_linux;
+#[cfg(target_os = "linux")]
+mod drag_linux;
 mod shortcuts;
 mod toolbar;
 mod launch;
@@ -540,11 +542,16 @@ fn main() {
                     e.rest(true);
                 }
             }
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(C::MouseHeld { reply }) => drag_linux::was_cancelled(reply),
+            #[cfg(not(target_os = "linux"))]
             Event::UserEvent(C::MouseHeld { reply }) => drop(reply.send(mouse_held())),
             Event::UserEvent(C::NewWindow { win, tab_id, url, token, at }) => {
                 let dropped = at.and_then(|(from, x, y)| {
                     let w = wins.iter().find(|w| w.id == from)?;
                     let (corner, scale) = (w.window.outer_position().ok()?, w.window.scale_factor());
+                    #[cfg(target_os = "linux")] // (there x and y count from the mouse)
+                    let corner = drag_linux::ended_at().map_or(corner, |p| p.to_physical(scale));
                     let px = |v: i32| (v as f64 * scale).round() as i32;
                     let screens: Vec<_> = target.available_monitors().map(|m| (m.position().into(), m.size().into())).collect();
                     w.place().dropped((corner.x + px(x), corner.y + px(y)), px(100), &screens)
@@ -614,7 +621,8 @@ fn main() {
     });
 }
 
-/// Is a mouse button down? A drag that Escape ended leaves it so. (Linux can't tell.)
+/// Is a mouse button down? A drag that Escape ended leaves it so. (Linux: see drag_linux.rs.)
+#[cfg(not(target_os = "linux"))]
 fn mouse_held() -> bool {
     #[cfg(windows)]
     {
@@ -778,6 +786,7 @@ impl Win {
                 blocking_linux::go_through(&chrome, tor);
             }
             shortcuts::install(window.gtk_window(), state.proxy.clone());
+            drag_linux::watch_keys(window.gtk_window());
             watch_size(&state.container, state.proxy.clone());
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
             ONCE.call_once(|| downloads_linux::install(&chrome));
@@ -841,6 +850,8 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         &state.container,
     )?;
     set_theme(wl_demo::Settings::load().theme, window, &chrome);
+    #[cfg(target_os = "linux")]
+    drag_linux::install(&chrome);
     #[cfg(windows)]
     {
         toolbar::say_when_gone(&chrome, state.proxy.clone());

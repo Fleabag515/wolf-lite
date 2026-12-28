@@ -367,7 +367,7 @@ pub enum ShellCommand {
     /// Open another window, with this tab in it. `at`: that far (logical px) from the corner
     /// of this window, where the tab was dropped.
     NewWindow { win: u64, tab_id: u64, url: String, token: String, at: Option<(u64, i32, i32)> },
-    /// Is a mouse button down? (After a drag it is if Escape ended it.)
+    /// Was the drag that just ended cancelled with Escape? (Windows: a mouse button is still down.)
     MouseHeld { reply: Sender<bool> },
     /// Bring the window to the front.
     WindowFront,
