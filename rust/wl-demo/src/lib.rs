@@ -1,9 +1,13 @@
 //! The local server behind WolfLite's own pages (toolbar, start page, settings and so on) and
 //! everything it remembers: tabs, history, bookmarks, settings, add-ons.
 //!
-//! It listens on 127.0.0.1 only and answers only its own pages; websites can reach the few
-//! routes in PAGE_API with the secret of their tab. What it wants done with the window goes to
-//! the shell as a [`ShellCommand`].
+//! It listens on 127.0.0.1 only and answers only its own pages; WolfLite's scripts in websites
+//! can reach the few routes in PAGE_API with the secret of their tab (on Linux by way of the
+//! shell, not of the port). What it wants done with the window goes to the shell as a
+//! [`ShellCommand`].
+//!
+//! Every [`Request`] becomes a [`Response`] in one function that knows nothing of connections
+//! (`answer`): the port is one way to it, [`ServerHandle::answer`] the other.
 //!
 //! `spawn(port)` starts it on background threads and returns a handle.
 
@@ -1188,14 +1192,6 @@ fn query_get<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-thread_local! {
-    /// Whether the response being written may be read cross-origin (only the few
-    /// endpoints that scripts injected into web pages use). Set per request.
-    static CORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether the connection stays open for another request.
-    static KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// Endpoints the scripts injected into *web pages* call. Everything else under
 /// /api/ is for WolfLite's own pages and the shell, and is never reachable from
 /// a web page.
@@ -1213,7 +1209,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-pub fn is_page_api(route: &str) -> bool {
+fn is_page_api(route: &str) -> bool {
     PAGE_API.contains(&route)
 }
 
@@ -1233,11 +1229,148 @@ fn is_local_origin(o: &str) -> bool {
     o.split_once("://").map(|(_, rest)| is_local_host(rest.split('/').next().unwrap_or(rest))).unwrap_or(false)
 }
 
+/// Who a request comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// Whoever can reach the port: WolfLite's own pages, scripts, other programs and, in a
+    /// browser, any website. The headers say which.
+    Port,
+    /// A script of WolfLite's in a web page, by way of the shell and not of the port. The
+    /// shell says what page it is (`origin`), which the page can't forge.
+    Page,
+}
+
+/// A request, however it came: over the port, or from the shell in the same process.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub via: Via,
+    /// The path with what follows the '?'.
+    pub path: String,
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    /// Sec-Fetch-Site.
+    pub site: Option<String>,
+    /// Can the answer be compressed?
+    pub gzip: bool,
+    pub body: String,
+}
+
+impl Request {
+    /// One that says nothing about who asks, as WolfLite itself does.
+    pub fn new(path: impl Into<String>) -> Self {
+        Request { via: Via::Port, path: path.into(), host: None, origin: None, site: None, gzip: false, body: String::new() }
+    }
+
+    /// From a script of WolfLite's in the page at `origin` (see [`Via::Page`]).
+    pub fn from_page(path: impl Into<String>, origin: impl Into<String>) -> Self {
+        Request { via: Via::Page, origin: Some(origin.into()), ..Self::new(path) }
+    }
+
+    fn route(&self) -> &str {
+        self.path.split('?').next().unwrap_or("")
+    }
+
+    /// May it be answered, with a body of this size? `Ok(cors)` as in [`gate`].
+    fn check(&self, body: usize) -> Result<bool, Response> {
+        const BODY_CAP: usize = 1024 * 1024;
+        const TEXT: &str = "text/plain; charset=utf-8";
+        let cors = gate(self.via, PAGES_USE_HTTP, self.route(), self.host.as_deref(), self.origin.as_deref(), self.site.as_deref()).map_err(|why| Response::text(403, TEXT, why))?;
+        if body > BODY_CAP {
+            return Err(Response::text(413, TEXT, "body too large").readable_by_all(cors));
+        }
+        Ok(cors)
+    }
+}
+
+/// The answer to a [`Request`]. (Its length, and whether the connection stays open, are for
+/// whoever passes it on to add.)
+#[must_use]
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(&'static str, &'static str)>,
+    pub body: Vec<u8>,
+    /// Happens when this is dropped: once the answer has been passed on.
+    pub then: Then,
+}
+
+/// Something to do afterwards.
+#[derive(Default)]
+pub struct Then(Option<Box<dyn FnOnce() + Send>>);
+impl Drop for Then {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
+impl Response {
+    fn new(status: u16, headers: &[(&'static str, &'static str)], body: Vec<u8>) -> Self {
+        Response { status, headers: headers.to_vec(), body, then: Then::default() }
+    }
+
+    fn text(status: u16, content_type: &'static str, body: &str) -> Self {
+        let mut r = Self::new(status, &[("Content-Type", content_type)], body.into());
+        r.headers.extend(HARDENING);
+        r
+    }
+
+    fn packed(content_type: &'static str, page: Packed, as_it_is: bool) -> Self {
+        if !as_it_is {
+            return Self::text(200, content_type, &page.text());
+        }
+        let mut r = Self::new(200, &[("Content-Type", content_type), ("Content-Encoding", "gzip")], page.0.to_vec());
+        r.headers.extend(HARDENING);
+        r
+    }
+
+    /// Any website may read it (only what the scripts in web pages ask for).
+    fn readable_by_all(mut self, yes: bool) -> Self {
+        if yes {
+            self.headers.push(("Access-Control-Allow-Origin", "*"));
+        }
+        self
+    }
+
+    fn then(mut self, f: impl FnOnce() + Send + 'static) -> Self {
+        self.then = Then(Some(Box::new(f)));
+        self
+    }
+
+    /// As it is sent over a connection.
+    fn to_http(&self, keep: bool) -> Vec<u8> {
+        let reason = match self.status {
+            200 => "OK",
+            403 => "Forbidden",
+            404 => "Not Found",
+            413 => "Payload Too Large",
+            414 => "URI Too Long",
+            431 => "Request Header Fields Too Large",
+            _ => "",
+        };
+        let mut out = format!("HTTP/1.1 {} {reason}\r\n", self.status);
+        for (name, value) in &self.headers {
+            out += &format!("{name}: {value}\r\n");
+        }
+        out += &format!("Content-Length: {}\r\nConnection: {}\r\n\r\n", self.body.len(), if keep { "keep-alive" } else { "close" });
+        let mut out = out.into_bytes();
+        out.extend_from_slice(&self.body);
+        out
+    }
+}
+
+/// Do WolfLite's scripts in web pages ask over the port? On Linux they go through the shell
+/// (`with_bridge` there), so nothing in a web page has any business with the port. Elsewhere
+/// they use fetch(), and a website that isn't local has to be let in for that.
+const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
+
 /// Decide whether a request may be served. `Ok(cors)` = serve it (and, if
 /// `cors`, let any origin read the reply); `Err` = reject with 403.
 ///
+/// - A script in a web page gets the page-facing endpoints from the shell, and nothing else.
 /// - A non-local Host header is refused (DNS-rebinding defence).
-/// - Page-facing endpoints are open cross-origin, nothing else is.
+/// - Over the port, page-facing endpoints are open cross-origin if `pages_use_http`
+///   (see [`PAGES_USE_HTTP`]); nothing else ever is.
 /// - Any other /api/ request that a browser marks cross-site (Sec-Fetch-Site),
 ///   or that carries a non-local Origin, is refused: this stops a web page from
 ///   reading your history or triggering actions via <img>, fetch or redirects.
@@ -1245,11 +1378,14 @@ fn is_local_origin(o: &str) -> bool {
 ///   does. The engine already keeps add-ons away from this address (see the shell's
 ///   ENGINE_ARGS); this is for when it doesn't.
 /// Requests with none of these headers (the shell, curl) are allowed.
-pub fn gate(route: &str, host: Option<&str>, origin: Option<&str>, site: Option<&str>) -> Result<bool, &'static str> {
+fn gate(via: Via, pages_use_http: bool, route: &str, host: Option<&str>, origin: Option<&str>, site: Option<&str>) -> Result<bool, &'static str> {
+    if via == Via::Page {
+        return if is_page_api(route) { Ok(false) } else { Err("not for web pages") };
+    }
     if host.is_some_and(|h| !is_local_host(h)) {
         return Err("bad host");
     }
-    if is_page_api(route) {
+    if pages_use_http && is_page_api(route) {
         return Ok(true);
     }
     if route.starts_with("/api/") {
@@ -1262,47 +1398,29 @@ pub fn gate(route: &str, host: Option<&str>, origin: Option<&str>, site: Option<
     Ok(false)
 }
 
-/// The answer in one piece: in two, the second waits for the first to be acknowledged.
-fn send(stream: &mut TcpStream, head: String, body: &[u8]) {
-    let keep = KEEP.with(|k| k.get());
-    let mut out = format!("{head}Content-Length: {}\r\nConnection: {}\r\n\r\n", body.len(), if keep { "keep-alive" } else { "close" }).into_bytes();
-    out.extend_from_slice(body);
-    if stream.write_all(&out).is_err() {
-        KEEP.with(|k| k.set(false));
-    }
-}
-
 /// No framing (clickjacking), no MIME sniffing, no referrer leakage.
-const HARDENING: &str = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
-
-fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
-    let cors = if CORS.with(|c| c.get()) { "Access-Control-Allow-Origin: *\r\n" } else { "" };
-    send(stream, format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{HARDENING}{cors}"), body.as_bytes());
-}
-
-fn respond_packed(stream: &mut TcpStream, content_type: &str, page: Packed, as_it_is: bool) {
-    if !as_it_is {
-        return respond(stream, "200 OK", content_type, &page.text());
-    }
-    send(stream, format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Encoding: gzip\r\n{HARDENING}"), page.0);
-}
+const HARDENING: [(&str, &str); 4] = [("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors 'none'"), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")];
 
 /// A picture that came with an add-on. An .svg can hold scripts: they never run, not even
 /// if the picture is opened by itself.
-fn respond_picture(stream: &mut TcpStream, picture: Option<(Vec<u8>, &'static str)>) {
-    let Some((bytes, kind)) = picture else { return respond(stream, "404 Not Found", "text/plain", "no picture") };
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
-    );
-    send(stream, head, &bytes);
+fn respond_picture(picture: Option<(Vec<u8>, &'static str)>) -> Response {
+    let Some((bytes, kind)) = picture else { return Response::text(404, "text/plain", "no picture") };
+    let head = [
+        ("Content-Type", kind),
+        ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'"),
+        ("X-Frame-Options", "DENY"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+    ];
+    Response::new(200, &head, bytes)
 }
 
-fn json_ok(stream: &mut TcpStream, value: serde_json::Value) {
-    respond(stream, "200 OK", "application/json", &value.to_string());
+fn json_ok(value: serde_json::Value) -> Response {
+    Response::text(200, "application/json", &value.to_string())
 }
 
-fn json_err(stream: &mut TcpStream, msg: &str) {
-    json_ok(stream, serde_json::json!({ "error": msg }));
+fn json_err(msg: &str) -> Response {
+    json_ok(serde_json::json!({ "error": msg }))
 }
 
 /// An address a new tab can open: http(s) or about:, with no spaces or control characters.
@@ -1619,9 +1737,15 @@ fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
     let Ok(incoming) = stream.try_clone() else { return };
     let mut reader = BufReader::new(incoming);
     loop {
-        KEEP.with(|k| k.set(false));
-        handle_request(&mut stream, &mut reader, comps);
-        if !KEEP.with(|k| k.get()) {
+        let keep = match read_request(&mut reader) {
+            Some((req, keep)) => {
+                let response = req.map_or_else(|refused| refused, |req| answer(&req, comps));
+                // (In one piece: in two, the second waits for the first to be acknowledged.)
+                stream.write_all(&response.to_http(keep)).is_ok() && keep
+            }
+            None => false,
+        };
+        if !keep {
             // Closing with something unread would take the answer back from the other side.
             let _ = stream.shutdown(std::net::Shutdown::Write);
             stream.set_read_timeout(Some(Duration::from_millis(200))).ok();
@@ -1641,91 +1765,89 @@ impl Drop for News<'_> {
     }
 }
 
-fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStream>, comps: &Arc<Components>) {
+/// Reads the next request of a connection, and whether that stays open afterwards. `Err`: the
+/// answer to one that isn't accepted. `None`: there is no more.
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(Result<Request, Response>, bool)> {
     // Read at most this much of the request line / each header, and 64 KiB of
     // headers in total, so a client cannot make us buffer without limit.
     const LINE_CAP: u64 = 16 * 1024;
     const HEADERS_CAP: usize = 64 * 1024;
-    const BODY_CAP: usize = 1024 * 1024;
     fn read_line_capped<R: BufRead>(r: &mut R, out: &mut String) -> Option<bool> {
         let n = r.by_ref().take(LINE_CAP).read_line(out).ok()?;
         Some(n == 0 || out.ends_with('\n'))
     }
+    let refuse = |status, why| Some((Err(Response::text(status, "text/plain; charset=utf-8", why)), false));
     let mut request_line = String::new();
-    match read_line_capped(&mut reader, &mut request_line) {
+    match read_line_capped(reader, &mut request_line) {
         Some(true) if !request_line.is_empty() => {}
-        Some(false) => return respond(&mut stream, "414 URI Too Long", "text/plain; charset=utf-8", "request too long"),
-        _ => return,
+        Some(false) => return refuse(414, "request too long"),
+        _ => return None,
     }
-    // Capture Content-Length (POST bodies) and the headers the gate needs.
+    // (No route cares about the method: a request with a body changes something.)
+    let mut req = Request::new(request_line.split_whitespace().nth(1).unwrap_or("/"));
     let mut content_length = 0usize;
-    let (mut host, mut origin, mut site) = (None::<String>, None::<String>, None::<String>);
-    let mut packed = false; // may the answer be?
     let mut keep = request_line.trim_end().ends_with("HTTP/1.1") && !request_line.starts_with("HEAD ");
     let mut line = String::new();
     let mut header_bytes = 0usize;
     loop {
         line.clear();
-        match read_line_capped(&mut reader, &mut line) {
+        match read_line_capped(reader, &mut line) {
             Some(true) => {}
-            Some(false) => return respond(&mut stream, "431 Request Header Fields Too Large", "text/plain; charset=utf-8", "header too long"),
-            None => return,
+            Some(false) => return refuse(431, "header too long"),
+            None => return None,
         }
         header_bytes += line.len();
         if line == "\r\n" || line == "\n" || line.is_empty() {
             break;
         }
         if header_bytes > HEADERS_CAP {
-            return respond(&mut stream, "431 Request Header Fields Too Large", "text/plain; charset=utf-8", "headers too large");
+            return refuse(431, "headers too large");
         }
         if let Some((k, v)) = line.split_once(':') {
             let v = v.trim().to_string();
             match k.trim().to_ascii_lowercase().as_str() {
                 "content-length" => content_length = v.parse().unwrap_or(0),
                 "connection" => keep &= !v.eq_ignore_ascii_case("close"),
-                "accept-encoding" => packed = v.contains("gzip"),
-                "host" => host = Some(v),
-                "origin" => origin = Some(v),
-                "sec-fetch-site" => site = Some(v),
+                "accept-encoding" => req.gzip = v.contains("gzip"),
+                "host" => req.host = Some(v),
+                "origin" => req.origin = Some(v),
+                "sec-fetch-site" => req.site = Some(v),
                 _ => {}
             }
         }
     }
-
-    let mut parts = request_line.split_whitespace();
-    let _method = parts.next().unwrap_or("GET");
-    let path = parts.next().unwrap_or("/");
-    let (route, query_raw) = path.split_once('?').unwrap_or((path, ""));
-    let params = parse_query(query_raw);
-
     // Decide BEFORE reading any body: a rejected request never gets to make us
     // buffer its payload.
-    match gate(route, host.as_deref(), origin.as_deref(), site.as_deref()) {
-        Ok(cors) => CORS.with(|c| c.set(cors)),
-        Err(why) => {
-            CORS.with(|c| c.set(false));
-            return respond(&mut stream, "403 Forbidden", "text/plain; charset=utf-8", why);
-        }
+    if let Err(refused) = req.check(content_length) {
+        return Some((Err(refused), false));
     }
-    if content_length > BODY_CAP {
-        return respond(&mut stream, "413 Payload Too Large", "text/plain; charset=utf-8", "body too large");
-    }
-    let mut body = String::new();
     if content_length > 0 {
-        reader
-            .by_ref()
-            .take(content_length as u64)
-            .read_to_string(&mut body)
-            .ok();
+        reader.by_ref().take(content_length as u64).read_to_string(&mut req.body).ok();
     }
-    KEEP.with(|k| k.set(keep && body.len() == content_length));
+    keep &= req.body.len() == content_length;
+    Some((Ok(req), keep))
+}
+
+/// The answer to a request, wherever it came from: everything WolfLite serves goes through
+/// here. It can take a while (/api/state waits up to 25 s for news, others ask the network),
+/// so never call it where the window is run: see [`ServerHandle::answer_later`].
+fn answer(req: &Request, comps: &Arc<Components>) -> Response {
+    match req.check(req.body.len()) {
+        Ok(cors) => route(req, comps).readable_by_all(cors),
+        Err(refused) => refused,
+    }
+}
+
+fn route(req: &Request, comps: &Arc<Components>) -> Response {
+    let (route, query_raw) = req.path.split_once('?').unwrap_or((&req.path, ""));
+    let params = parse_query(query_raw);
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
     if let Some((kind, page)) = page(route) {
-        return respond_packed(&mut stream, kind, page, packed);
+        return Response::packed(kind, page, req.gzip);
     }
     if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
-        return json_err(&mut stream, "add-ons are chosen in a normal window");
+        return json_err("add-ons are chosen in a normal window");
     }
 
     let win = comps.window_of(&params);
@@ -1734,12 +1856,12 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         "/api/tabs/action" => {
             let action = query_get(&params, "action").unwrap_or("");
             if !matches!(action, "back" | "fwd" | "reload") {
-                return json_err(&mut stream, "action must be back, fwd or reload");
+                return json_err("action must be back, fwd or reload");
             }
             if let Some(tab_id) = comps.active_in(win) {
                 comps.tell(win, ShellCommand::TabAction { tab_id, action: action.to_string() });
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         // The shell fetches a tab's secret to inject into that tab's page scripts.
@@ -1747,24 +1869,24 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         "/api/tab-token" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             if !comps.tabs.lock().unwrap().iter().any(|t| t.id == id) {
-                return json_err(&mut stream, "unknown tab");
+                return json_err("unknown tab");
             }
-            json_ok(&mut stream, serde_json::json!({ "token": comps.token_for(id) }));
+            json_ok(serde_json::json!({ "token": comps.token_for(id) }))
         }
 
         "/api/report-load" => {
             let tab_id = query_get(&params, "tab_id").and_then(|v| v.parse().ok()).unwrap_or(0);
             comps.page_loads(tab_id, query_get(&params, "url").unwrap_or(""), query_get(&params, "phase") == Some("start"));
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/report-title" => {
             let tab_id: u64 = query_get(&params, "tab_id").and_then(|v| v.parse().ok()).unwrap_or(0);
             if !comps.token_ok(tab_id, query_get(&params, "tok").unwrap_or("")) {
-                return respond(&mut stream, "403 Forbidden", "application/json", r#"{"error":"bad tab token"}"#);
+                return Response::text(403, "application/json", r#"{"error":"bad tab token"}"#);
             }
             comps.page_says(tab_id, query_get(&params, "title").unwrap_or(""), query_get(&params, "playing"));
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         // What the toolbar shows. ?seen=MARK, the mark of what you have: the answer comes when
@@ -1791,7 +1913,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 }
             };
             state["mark"] = mark.into();
-            json_ok(&mut stream, state);
+            json_ok(state)
         }
 
         // The tabs of a window, or with ?id=TAB only that one, whatever window it is in.
@@ -1800,23 +1922,23 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 Some(id) => comps.tabs.lock().unwrap().iter().filter(|t| id.parse() == Ok(t.id)).map(TabInfo::shown).collect(),
                 None => comps.tabs_in(win),
             };
-            json_ok(&mut stream, serde_json::json!({ "tabs": tabs, "win": win }));
+            json_ok(serde_json::json!({ "tabs": tabs, "win": win }))
         }
 
         "/api/tabs/new" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
             // The engine refuses anything else (e.g. "https //x"), so don't make a tab for it.
             if !is_openable_url(&url) && !comps.is_addon_page(&url) {
-                return json_err(&mut stream, "not a web address");
+                return json_err("not a web address");
             }
             let tab_id = comps.open_tab(win, url);
-            json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": tab_id }));
+            json_ok(serde_json::json!({ "ok": true, "tab_id": tab_id }))
         }
 
         // The mouse is on the button for a new tab: one is made already.
         "/api/tabs/soon" => {
             let sent = comps.tell(win, ShellCommand::NewTabSoon);
-            json_ok(&mut stream, serde_json::json!({ "ok": sent }));
+            json_ok(serde_json::json!({ "ok": sent }))
         }
 
         "/api/tabs/activate" => {
@@ -1830,7 +1952,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 // An unknown id (a tab that just closed, say) would leave no tab active and the window blank.
                 let Some(of) = tabs.iter().find(|t| t.id == id).map(|t| t.win) else {
                     drop(tabs);
-                    return json_err(&mut stream, "no such tab");
+                    return json_err("no such tab");
                 };
                 there = of;
                 let prev = tabs.iter().find(|t| t.win == of && t.active).map(|t| t.id);
@@ -1856,13 +1978,13 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             if there != win {
                 comps.tell(there, ShellCommand::WindowFront);
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/tabs/close" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             let activate = comps.close(id, true);
-            json_ok(&mut stream, serde_json::json!({ "ok": true, "activate": activate }));
+            json_ok(serde_json::json!({ "ok": true, "activate": activate }))
         }
 
         // ?id=TAB goes to window ?win=, to place ?index= there (see `move_tab`).
@@ -1870,48 +1992,48 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let num = |k| query_get(&params, k).and_then(|v| v.parse::<u64>().ok());
             // (not to the window used last if the one that is named has just closed)
             if num("win") != Some(win) {
-                return json_err(&mut stream, "no such window");
+                return json_err("no such window");
             }
             match comps.move_tab(num("id").unwrap_or(0), win, num("index").map_or(usize::MAX, |i| i as usize)) {
-                Some(id) => json_ok(&mut stream, serde_json::json!({ "ok": true, "tab_id": id })),
-                None => json_err(&mut stream, "no such tab"),
+                Some(id) => json_ok(serde_json::json!({ "ok": true, "tab_id": id })),
+                None => json_err("no such tab"),
             }
         }
 
         // Add-ons you have.
         "/api/addons" => {
             let list = comps.addons.list.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "supported": cfg!(windows) && !is_private(), "addons": list }));
+            json_ok(serde_json::json!({ "supported": cfg!(windows) && !is_private(), "addons": list }))
         }
 
         // Mozilla's catalogue: ?q=words, or without them some well-known ones.
         "/api/addons/search" => {
             let q = clean_text(query_get(&params, "q").unwrap_or(""), 100);
             match if q.is_empty() { addons::store::picks() } else { addons::store::search(&q) } {
-                Ok(found) => json_ok(&mut stream, serde_json::json!({ "q": q, "found": found })),
-                Err(e) => json_err(&mut stream, &e),
+                Ok(found) => json_ok(serde_json::json!({ "q": q, "found": found })),
+                Err(e) => json_err(&e),
             }
         }
 
         // Adding one takes two steps. ?id=firefox:name or chrome:letters gets it and says
         // what it is; /add?token= puts it to work once you agreed, /cancel?token= throws it away.
         "/api/addons/prepare" => match comps.addons.prepare(query_get(&params, "id").unwrap_or("")) {
-            Ok((token, addon)) => json_ok(&mut stream, serde_json::json!({ "token": token, "addon": addon })),
-            Err(e) => json_err(&mut stream, &e),
+            Ok((token, addon)) => json_ok(serde_json::json!({ "token": token, "addon": addon })),
+            Err(e) => json_err(&e),
         },
         "/api/addons/add" => match comps.addons.add(query_get(&params, "token").unwrap_or(""), |op| comps.engine(op)) {
-            Ok(addon) => json_ok(&mut stream, serde_json::json!({ "ok": true, "addon": addon })),
-            Err(e) => json_err(&mut stream, &e),
+            Ok(addon) => json_ok(serde_json::json!({ "ok": true, "addon": addon })),
+            Err(e) => json_err(&e),
         },
         "/api/addons/cancel" => {
             comps.addons.cancel(query_get(&params, "token").unwrap_or(""));
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         // May it run in private windows? (From the next one on.)
         "/api/addons/private" => match comps.addons.set_private(query_get(&params, "key").unwrap_or(""), query_get(&params, "on") == Some("1")) {
-            Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
-            Err(e) => json_err(&mut stream, &e),
+            Ok(()) => json_ok(serde_json::json!({ "ok": true })),
+            Err(e) => json_err(&e),
         },
 
         "/api/addons/set" | "/api/addons/remove" => {
@@ -1922,18 +2044,18 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 comps.addons.remove(key, |op| comps.engine(op))
             };
             match done {
-                Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
-                Err(e) => json_err(&mut stream, &e),
+                Ok(()) => json_ok(serde_json::json!({ "ok": true })),
+                Err(e) => json_err(&e),
             }
         }
 
         // ?key= opens its little window (&right= where), &page=options its settings in a tab.
         "/api/addons/open" => {
-            let Some(a) = comps.addons.get(query_get(&params, "key").unwrap_or("")) else { return json_err(&mut stream, "no such add-on") };
+            let Some(a) = comps.addons.get(query_get(&params, "key").unwrap_or("")) else { return json_err("no such add-on") };
             let options = query_get(&params, "page") == Some("options") || a.about.popup.is_empty();
             let page = if options { &a.about.options } else { &a.about.popup };
             if page.is_empty() || !a.on {
-                return json_err(&mut stream, "it has nothing to open");
+                return json_err("it has nothing to open");
             }
             let url = format!("chrome-extension://{}/{page}", a.engine_id);
             if options {
@@ -1942,19 +2064,19 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 let right = query_get(&params, "right").and_then(|v| v.parse().ok()).unwrap_or(0);
                 comps.tell(win, ShellCommand::AddonWindow { url: Some(url), right });
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/addons/icon" => {
             let get = |k| query_get(&params, k).unwrap_or("");
             let picture = comps.addons.icon(get("key")).or_else(|| comps.addons.waiting_icon(get("token")));
-            respond_picture(&mut stream, picture);
+            respond_picture(picture)
         }
 
         // Tabs you can get back: closed ones, and the ones from last time.
         "/api/tabs/closed" => {
             let m = comps.memory.lock().unwrap();
-            json_ok(&mut stream, serde_json::json!({ "last": m.last, "last_ts": m.last_ts, "closed": m.closed }));
+            json_ok(serde_json::json!({ "last": m.last, "last_ts": m.last_ts, "closed": m.closed }))
         }
 
         // ?id=N opens that one again (with &here=1 the page that asked goes there itself),
@@ -1969,7 +2091,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     Some(id) => match m.take(id) {
                         Some(t) if query_get(&params, "here") == Some("1") => {
                             drop(m);
-                            return json_ok(&mut stream, serde_json::json!({ "ok": true, "url": t.url }));
+                            return json_ok(serde_json::json!({ "ok": true, "url": t.url }));
                         }
                         t => tabs::Reopen { tabs: t.into_iter().collect(), active: Some(0) },
                     },
@@ -1987,7 +2109,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     comps.close(old, false);
                 }
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": opened > 0, "opened": opened }));
+            json_ok(serde_json::json!({ "ok": opened > 0, "opened": opened }))
         }
 
         // What happens to tabs when WolfLite closes: GET state, /set?remember=0|1 and/or
@@ -2016,7 +2138,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 HistoryFiles::forget_visits();
                 *comps.visits_saved.lock().unwrap() = (u64::MAX, 0); // all of it, once it is on again
             }
-            json_ok(&mut stream, serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }));
+            json_ok(serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }))
         }
 
         // Split view toggle (SearchBrowser parity): ?tab_id=N splits the
@@ -2052,7 +2174,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 }
                 comps.tell(there, cmd);
             }
-            json_ok(&mut stream, result);
+            json_ok(result)
         }
 
         "/api/tabs/navigate" => {
@@ -2065,27 +2187,27 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             if let Some(there) = there {
                 comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/window/minimize" => {
             comps.tell(win, ShellCommand::WindowMinimize);
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/window/maximize" => {
             comps.tell(win, ShellCommand::WindowMaximizeToggle);
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/window/close" => {
             comps.tell(win, ShellCommand::WindowClose);
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/window/drag" => {
             comps.tell(win, ShellCommand::WindowDrag);
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         // Chrome webview height in logical px (the extensions shelf grows it).
@@ -2098,7 +2220,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             comps.tell(win, ShellCommand::ChromeOverlay { rect });
             let height = comps.windows.lock().unwrap().iter().find(|(w, _)| *w == win).map_or(0, |(_, h)| *h);
             // (how tall the window is, for a panel that may not be taller)
-            json_ok(&mut stream, serde_json::json!({ "ok": true, "height": height }));
+            json_ok(serde_json::json!({ "ok": true, "height": height }))
         }
 
         // Another window, at ?url= if there is one. &move=TAB takes that tab along, and with
@@ -2109,14 +2231,14 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let mut at = None;
             if let Some(id) = moved {
                 let from = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(|t| t.win);
-                let Some(from) = from else { return json_err(&mut stream, "no such tab") };
+                let Some(from) = from else { return json_err("no such tab") };
                 if comps.tabs_in(from).len() == 1 {
-                    return json_err(&mut stream, "it has a window of its own");
+                    return json_err("it has a window of its own");
                 }
                 let n = |k| query_get(&params, k).and_then(|v| v.parse::<i32>().ok()).map(|n| n.clamp(-30_000, 30_000));
                 at = n("x").zip(n("y")).map(|(x, y)| (from, x, y));
                 if at.is_some() && comps.mouse_held() {
-                    return json_err(&mut stream, "the drag was cancelled");
+                    return json_err("the drag was cancelled");
                 }
             }
             let url = match moved {
@@ -2125,13 +2247,13 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             };
             if is_private() {
                 let sent = comps.tell(win, ShellCommand::PrivateWindow { url: url.unwrap_or_default(), tor: tor::port().is_some(), instead: false });
-                return json_ok(&mut stream, serde_json::json!({ "ok": sent }));
+                return json_ok(serde_json::json!({ "ok": sent }));
             }
             let new = comps.open_window(url, at);
             if let Some(id) = moved {
                 comps.close(id, false);
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true, "win": new }));
+            json_ok(serde_json::json!({ "ok": true, "win": new }))
         }
 
         // WolfLite was started once more: with an address, that opens in a tab of the window
@@ -2139,7 +2261,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
         "/api/window/start" if query_get(&params, "private") == Some("1") => {
             let url = query_get(&params, "url").filter(|u| is_openable_url(u)).unwrap_or("").to_string();
             comps.tell(win, ShellCommand::PrivateWindow { url, tor: false, instead: false });
-            json_ok(&mut stream, serde_json::json!({ "wolflite": APP_VERSION }));
+            json_ok(serde_json::json!({ "wolflite": APP_VERSION }))
         }
         "/api/window/start" => {
             match query_get(&params, "url").filter(|u| is_openable_url(u)) {
@@ -2151,7 +2273,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     comps.open_window(None, None);
                 }
             }
-            json_ok(&mut stream, serde_json::json!({ "wolflite": APP_VERSION }));
+            json_ok(serde_json::json!({ "wolflite": APP_VERSION }))
         }
 
         // Another window that keeps nothing (?url= opens there).
@@ -2162,32 +2284,32 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             // A window in which something else is open stays.
             let instead = is_private() && query_get(&params, "instead").is_some() && comps.tabs.lock().unwrap().len() == 1;
             let sent = comps.tell(win, ShellCommand::PrivateWindow { url, tor, instead });
-            json_ok(&mut stream, serde_json::json!({ "ok": sent, "instead": instead }));
+            json_ok(serde_json::json!({ "ok": sent, "instead": instead }))
         }
 
         // Hiding your address: how it stands, and getting what it needs (see tor.rs).
-        "/api/tor" => json_ok(&mut stream, tor::state()),
+        "/api/tor" => json_ok(tor::state()),
         "/api/tor/get" => {
             tor::fetch();
-            json_ok(&mut stream, tor::state());
+            json_ok(tor::state())
         }
         "/api/tor/start" => {
             if let Some(tx) = &comps.shell_tx {
                 let _ = tx.send(ShellCommand::StartTor);
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/window/chrome" => {
             let h: u32 = query_get(&params, "h").and_then(|v| v.parse().ok()).unwrap_or(84).clamp(40, 400);
             comps.tell(win, ShellCommand::ChromeHeight { height: h });
-            json_ok(&mut stream, serde_json::json!({ "ok": true, "h": h }));
+            json_ok(serde_json::json!({ "ok": true, "h": h }))
         }
 
         "/api/bookmarks" => {
             let on = comps.marks_bar();
             let bs = comps.bookmarks.lock().unwrap();
-            json_ok(&mut stream, serde_json::json!({ "bookmarks": bs.tree(), "bar": on }));
+            json_ok(serde_json::json!({ "bookmarks": bs.tree(), "bar": on }))
         }
 
         // add ?url=&title=&in=FOLDER&before=ID (0: last; without it: first), folder ?title=&in=, edit ?id=&title=&url=,
@@ -2196,9 +2318,9 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             // A bookmark is something to keep, from a private window too: the window it was
             // opened from makes the change. If that one is closed, it is made here.
             if is_private() {
-                if let Some(answer) = ask_opener(path) {
+                if let Some(answer) = ask_opener(&req.path) {
                     comps.bookmarks.lock().unwrap().reload();
-                    return json_ok(&mut stream, answer);
+                    return json_ok(answer);
                 }
             }
             let text = |k| query_get(&params, k);
@@ -2215,9 +2337,9 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             };
             match done {
                 Ok(id) => {
-                    json_ok(&mut stream, serde_json::json!({ "ok": true, "id": id }));
+                    json_ok(serde_json::json!({ "ok": true, "id": id }))
                 }
-                Err(e) => json_err(&mut stream, &e),
+                Err(e) => json_err(&e),
             }
         }
 
@@ -2229,21 +2351,21 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 st.save()
             };
             match saved {
-                Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
-                Err(e) => json_err(&mut stream, &format!("could not save settings: {e}")),
+                Ok(()) => json_ok(serde_json::json!({ "ok": true })),
+                Err(e) => json_err(&format!("could not save settings: {e}")),
             }
         }
 
         "/api/bookmarks/check" => {
             let bs = comps.bookmarks.lock().unwrap();
             let it = bs.of(query_get(&params, "url").unwrap_or(""));
-            json_ok(&mut stream, serde_json::json!({ "bookmarked": it.is_some(), "id": it.map(|b| b.0.id), "title": it.map(|b| &b.0.title), "in": it.map(|b| b.1) }));
+            json_ok(serde_json::json!({ "bookmarked": it.is_some(), "id": it.map(|b| b.0.id), "title": it.map(|b| &b.0.title), "in": it.map(|b| b.1) }))
         }
 
         "/api/sb/decision" => {
             let tab_id: u64 = query_get(&params, "tab_id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            if !comps.token_ok(tab_id, query_get(&params, "tok").unwrap_or("")) || !origin.as_deref().is_some_and(sb_origin_ok) {
-                return respond(&mut stream, "403 Forbidden", "application/json", r#"{"error":"not allowed"}"#);
+            if !comps.token_ok(tab_id, query_get(&params, "tok").unwrap_or("")) || !req.origin.as_deref().is_some_and(sb_origin_ok) {
+                return Response::text(403, "application/json", r#"{"error":"not allowed"}"#);
             }
             let video = query_get(&params, "video").unwrap_or("");
             let t: f64 = query_get(&params, "t")
@@ -2266,9 +2388,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 None => {
                     // Look it up now; the next poll (a fraction of a second later) uses it.
                     let fetching = comps.sb.lookup_soon(video);
-                    json_ok(
-                        &mut stream,
-                        serde_json::json!({ "action": "none", "reason": if fetching { "fetching" } else { "not cached" } }),
+                    json_ok(serde_json::json!({ "action": "none", "reason": if fetching { "fetching" } else { "not cached" } }),
                     )
                 }
                 Some(v) => {
@@ -2283,7 +2403,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     } else {
                         serde_json::json!({ "action": "none", "next_skip_in": upcoming.map(|s| s - t) })
                     };
-                    json_ok(&mut stream, action);
+                    json_ok(action)
                 }
             }
         }
@@ -2299,7 +2419,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 suggest::local(q, &history, &bookmarks.all(), &tabs, now_secs())
             };
             let web = comps.settings.lock().unwrap().search_suggestions && suggest::web::should_ask(q);
-            json_ok(&mut stream, serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web }));
+            json_ok(serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web }))
         }
 
         // Search predictions from DuckDuckGo, only while that setting is on.
@@ -2307,7 +2427,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let q = query_get(&params, "q").unwrap_or("").to_string();
             let on = comps.settings.lock().unwrap().search_suggestions;
             let items = if on { suggest::web::suggestions(&q) } else { Vec::new() };
-            json_ok(&mut stream, serde_json::json!({ "q": q, "items": items }));
+            json_ok(serde_json::json!({ "q": q, "items": items }))
         }
 
         // The search predictions setting: GET state, /set?on=0|1 to change.
@@ -2327,7 +2447,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 }
                 st.search_suggestions
             };
-            json_ok(&mut stream, serde_json::json!({ "on": on, "error": save_error }));
+            json_ok(serde_json::json!({ "on": on, "error": save_error }))
         }
 
         // Pop-up ads and forced redirects: GET state, /set?on=0|1 or ?remove=SITE to change.
@@ -2342,41 +2462,41 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 Ok(())
             };
             let st = comps.settings.lock().unwrap();
-            json_ok(&mut stream, serde_json::json!({ "on": st.block_popups, "sites": st.popup_sites, "error": done.err() }));
+            json_ok(serde_json::json!({ "on": st.block_popups, "sites": st.popup_sites, "error": done.err() }))
         }
 
         // About what was blocked on the page in front: open it after all, or let the site do
         // that from now on.
         "/api/popups/open" | "/api/popups/allow" => {
             let front = comps.active_in(win).unwrap_or(0);
-            let Some(b) = comps.blocked.lock().unwrap().remove(&front) else { return json_err(&mut stream, "nothing was blocked here") };
+            let Some(b) = comps.blocked.lock().unwrap().remove(&front) else { return json_err("nothing was blocked here") };
             if route == "/api/popups/allow" {
                 let done = comps.set_popups(|st| if !st.popup_sites.contains(&b.site) { st.popup_sites.push(b.site) });
                 return match done {
-                    Ok(()) => json_ok(&mut stream, serde_json::json!({ "ok": true })),
-                    Err(e) => json_err(&mut stream, &e),
+                    Ok(()) => json_ok(serde_json::json!({ "ok": true })),
+                    Err(e) => json_err(&e),
                 };
             }
             if !is_openable_url(&b.url) {
-                return json_err(&mut stream, "not a web address");
+                return json_err("not a web address");
             }
             if b.redirect {
                 comps.tell(win, ShellCommand::NavigateTab { tab_id: front, url: b.url });
             } else {
                 comps.open_tab(win, b.url);
             }
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/settings" => {
             // GET → current settings; POST → merge JSON body, persist, apply live.
-            if body.trim().is_empty() {
+            if req.body.trim().is_empty() {
                 let s = comps.settings.lock().unwrap().clone();
-                return json_ok(&mut stream, serde_json::to_value(&s).unwrap());
+                return json_ok(serde_json::to_value(&s).unwrap());
             }
-            let incoming: Settings = match serde_json::from_str(&body) {
+            let incoming: Settings = match serde_json::from_str(&req.body) {
                 Ok(s) => s,
-                Err(e) => return json_err(&mut stream, &format!("bad settings json: {e}")),
+                Err(e) => return json_err(&format!("bad settings json: {e}")),
             };
             // Apply SB categories live.
             let enabled: std::collections::HashSet<wl_sponsorblock::Category> = incoming
@@ -2396,31 +2516,31 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     if let (true, Some(tx)) = (others, &comps.shell_tx) {
                         let _ = tx.send(ShellCommand::Unblocked);
                     }
-                    json_ok(&mut stream, serde_json::json!({ "ok": true }));
+                    json_ok(serde_json::json!({ "ok": true }))
                 }
-                Err(e) => json_err(&mut stream, &format!("could not save settings: {e}")),
+                Err(e) => json_err(&format!("could not save settings: {e}")),
             };
         }
 
         // YouTube options. Read by youtube.js on YouTube pages (only YouTube's own
         // origin, WolfLite's pages and the shell may read them) and by Settings.
         "/api/youtube" => {
-            let allowed = match origin.as_deref() {
+            let allowed = match req.origin.as_deref() {
                 None => true,
                 Some(o) => is_local_origin(o) || sb_origin_ok(o),
             };
             if !allowed {
-                return respond(&mut stream, "403 Forbidden", "application/json", r#"{"error":"not allowed"}"#);
+                return Response::text(403, "application/json", r#"{"error":"not allowed"}"#);
             }
             let yt = comps.settings.lock().unwrap().youtube.clone();
-            json_ok(&mut stream, serde_json::to_value(&yt).unwrap());
+            json_ok(serde_json::to_value(&yt).unwrap())
         }
         // Change YouTube options (Settings page only: not a page-facing endpoint).
         // POST a JSON object with any subset of the fields; the rest are kept.
         "/api/youtube/set" => {
-            let patch: serde_json::Value = match serde_json::from_str(&body) {
+            let patch: serde_json::Value = match serde_json::from_str(&req.body) {
                 Ok(v @ serde_json::Value::Object(_)) => v,
-                _ => return json_err(&mut stream, "expected a JSON object"),
+                _ => return json_err("expected a JSON object"),
             };
             let (snapshot, save_error) = {
                 let mut st = comps.settings.lock().unwrap();
@@ -2434,7 +2554,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 }
                 let next: YouTubeSettings = match serde_json::from_value(merged) {
                     Ok(y) => y,
-                    Err(e) => return json_err(&mut stream, &format!("bad value: {e}")),
+                    Err(e) => return json_err(&format!("bad value: {e}")),
                 };
                 let previous = std::mem::replace(&mut st.youtube, next.sanitized());
                 let err = st.save().err().map(|e| format!("could not save settings: {e}"));
@@ -2450,7 +2570,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             }
             let mut v = serde_json::to_value(&snapshot).unwrap();
             v["error"] = serde_json::json!(save_error);
-            json_ok(&mut stream, v);
+            json_ok(v)
         }
 
         // Start menu shortcut (Windows): GET state, /set?on=0|1 to change.
@@ -2475,7 +2595,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                     let _ = tx.send(ShellCommand::StartMenu { on });
                 }
             }
-            json_ok(&mut stream, serde_json::json!({ "on": on, "supported": cfg!(windows), "error": save_error }));
+            json_ok(serde_json::json!({ "on": on, "supported": cfg!(windows), "error": save_error }))
         }
 
         // Page dimming: GET state, or ?on=0|1, ?strength=5..40 and/or ?media=0|1 to change.
@@ -2486,7 +2606,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             if route == "/api/theme/set" {
                 let Some(theme) = query_get(&params, "to").and_then(Theme::named) else {
                     drop(st);
-                    return json_err(&mut stream, "to must be system, light or dark");
+                    return json_err("to must be system, light or dark");
                 };
                 let previous = std::mem::replace(&mut st.theme, theme);
                 match st.save() {
@@ -2503,7 +2623,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             }
             let theme = st.theme;
             drop(st);
-            json_ok(&mut stream, serde_json::json!({ "theme": theme, "error": save_error }));
+            json_ok(serde_json::json!({ "theme": theme, "error": save_error }))
         }
 
         "/api/dim" | "/api/dim/set" => {
@@ -2534,7 +2654,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             }
             let mut state = comps.dim_state();
             state["error"] = save_error.into();
-            json_ok(&mut stream, state);
+            json_ok(state)
         }
 
         // Updates: GET state (no network), /check runs a check now,
@@ -2555,29 +2675,29 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             }
             if route == "/api/update/apply" {
                 let Some(tx) = comps.shell_tx.clone() else {
-                    return json_err(&mut stream, "updates are applied by the desktop app");
+                    return json_err("updates are applied by the desktop app");
                 };
                 let upd = {
                     let mut st = comps.update.lock().unwrap();
                     if st.busy {
-                        return json_err(&mut stream, "an update is already in progress");
+                        return json_err("an update is already in progress");
                     }
                     let u = st.available.clone();
                     st.busy = u.is_some();
                     st.progress = 0;
                     u
                 };
-                let Some(u) = upd else { return json_err(&mut stream, "no update available") };
+                let Some(u) = upd else { return json_err("no update available") };
                 return match apply_update(&u, |p| comps.update.lock().unwrap().progress = p) {
                     Ok(()) => {
                         comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
-                        json_ok(&mut stream, serde_json::json!({ "ok": true, "restarting": true }));
-                        let _ = tx.send(ShellCommand::Quit);
+                        // (whoever asked hears of it before WolfLite is gone)
+                        json_ok(serde_json::json!({ "ok": true, "restarting": true })).then(move || drop(tx.send(ShellCommand::Quit)))
                     }
                     Err(e) => {
                         comps.update.lock().unwrap().busy = false;
                         comps.update.lock().unwrap().error = Some(e.clone());
-                        json_err(&mut stream, &e);
+                        json_err(&e)
                     }
                 };
             }
@@ -2585,7 +2705,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             if let (true, Some(e)) = (state["error"].is_null(), update_save_error) {
                 state["error"] = e.into();
             }
-            json_ok(&mut stream, state);
+            json_ok(state)
         }
 
         "/api/history" => {
@@ -2594,16 +2714,14 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 .unwrap_or(100);
             let history = comps.history.lock().unwrap();
             let items: Vec<_> = history.iter().take(limit.min(2_000)).cloned().collect();
-            json_ok(
-                &mut stream,
-                serde_json::json!({ "items": items, "total": history.len() }),
-            );
+            json_ok(serde_json::json!({ "items": items, "total": history.len() }),
+            )
         }
 
         // Find other browsers on this machine (read-only, local).
         "/api/import/scan" => {
             let sources = wl_import::scan();
-            json_ok(&mut stream, serde_json::json!({ "sources": sources }));
+            json_ok(serde_json::json!({ "sources": sources }))
         }
 
         // ?id=chrome&profile=Default&bookmarks=1&history=1
@@ -2614,7 +2732,7 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             let want_h = query_get(&params, "history").map(|v| v == "1").unwrap_or(false);
             let data = match wl_import::load(&id, &profile, want_b, want_h, 5_000) {
                 Ok(d) => d,
-                Err(e) => return json_err(&mut stream, &e),
+                Err(e) => return json_err(&e),
             };
             let (b_seen, mut b_added, mut h_added) = (data.bookmarks.len(), 0usize, 0usize);
             let mut save_errors: Vec<String> = Vec::new();
@@ -2643,13 +2761,13 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 }
             }
             if !save_errors.is_empty() {
-                return json_err(&mut stream, &save_errors.join("; "));
+                return json_err(&save_errors.join("; "));
             }
-            json_ok(&mut stream, serde_json::json!({
+            json_ok(serde_json::json!({
                 "ok": true,
                 "bookmarks_seen": b_seen, "bookmarks_added": b_added,
                 "history_seen": data.history.len(), "history_added": h_added,
-            }));
+            }))
         }
 
         "/api/history/clear" => {
@@ -2658,23 +2776,21 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
             HistoryFiles::forget();
             comps.memory.lock().unwrap().clear();
             comps.save_tabs(true);
-            json_ok(&mut stream, serde_json::json!({ "ok": true }));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         "/api/stats" => {
             let sb_cache = comps.sb.cache.lock().unwrap().len();
             let history = comps.history.lock().unwrap().len();
             let exceptions = comps.settings.lock().unwrap().exceptions.len();
-            json_ok(
-                &mut stream,
-                serde_json::json!({
+            json_ok(serde_json::json!({
                     "networks": blocking::networks().count(),
                     "version": APP_VERSION,
                     "sb_cache_prefixes": sb_cache,
                     "history_entries": history,
                     "exceptions": exceptions,
                 }),
-            );
+            )
         }
 
         "/api/recents" => {
@@ -2693,16 +2809,16 @@ fn handle_request(mut stream: &mut TcpStream, mut reader: &mut BufReader<TcpStre
                 .take(limit)
                 .map(|h| serde_json::json!({ "title": h.title, "url": h.url, "ts": h.ts }))
                 .collect();
-            json_ok(&mut stream, serde_json::json!({ "recents": items }));
+            json_ok(serde_json::json!({ "recents": items }))
         }
 
         // Videos you watched, newest first (start page, app pages only).
         "/api/watching" => {
             let list = comps.watched.lock().unwrap().clone();
-            json_ok(&mut stream, serde_json::json!({ "videos": list }));
+            json_ok(serde_json::json!({ "videos": list }))
         }
 
-        _ => respond(&mut stream, "404 Not Found", "text/plain", "not found"),
+        _ => Response::text(404, "text/plain", "not found"),
     }
 }
 
@@ -2716,6 +2832,18 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    /// Answers a request without the port. This waits for the answer, which can take 25 s
+    /// (/api/state): on the thread that runs the window, use [`Self::answer_later`].
+    pub fn answer(&self, req: &Request) -> Response {
+        answer(req, &self.comps)
+    }
+
+    /// The same without waiting: `reply` gets the answer on a thread of its own.
+    pub fn answer_later(&self, req: Request, reply: impl FnOnce(Response) + Send + 'static) {
+        let comps = Arc::clone(&self.comps);
+        std::thread::spawn(move || reply(answer(&req, &comps)));
+    }
+
     /// For each window to start with, the tab to show first: its id, address and secret. A tab that was opened since the
     /// server started (requests are answered before the window is there) is not it: the
     /// window is told about that one separately, and would load it twice.
@@ -2833,8 +2961,8 @@ impl ServerHandle {
         }
     }
     pub fn close_tab(&self, tab_id: u64) {
-        let port = self.port;
-        std::thread::spawn(move || wl_net::get(&format!("http://127.0.0.1:{port}/api/tabs/close?id={tab_id}")).call().map(drop));
+        self.comps.close(tab_id, true);
+        self.comps.touch();
     }
     /// How much pages are dimmed, in percent, and whether pictures are too.
     pub fn dimming(&self) -> (u8, bool) {
@@ -2938,6 +3066,8 @@ pub(crate) mod tests {
     #[test]
     fn gate_rules() {
         let (h, local, site) = (Some("127.0.0.1:8090"), Some("http://127.0.0.1:8090"), Some("cross-site"));
+        // (as where pages use the port, whatever this computer runs)
+        let gate = |route: &str, host: Option<&str>, origin: Option<&str>, site: Option<&str>| super::gate(Via::Port, true, route, host, origin, site);
         // page-facing endpoints: open cross-origin
         assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
@@ -2959,6 +3089,116 @@ pub(crate) mod tests {
         assert!(gate("/start", Some("evil.example"), None, None).is_err());
         assert!(gate("/api/history", Some("localhost:8090"), None, None).is_ok());
         assert!(gate("/api/history", Some("[::1]:8090"), None, None).is_ok());
+
+        // Where they don't, those endpoints are like any other: for WolfLite's own pages.
+        let gate = |route: &str, origin: Option<&str>, site: Option<&str>| super::gate(Via::Port, false, route, h, origin, site);
+        for r in PAGE_API {
+            assert!(gate(r, Some("https://www.youtube.com"), site).is_err(), "{r}");
+            assert!(gate(r, None, site).is_err(), "{r} <img>, <script>");
+            assert!(gate(r, Some("null"), None).is_err(), "{r} opaque origin");
+            assert_eq!(gate(r, None, Some("same-origin")), Ok(false), "{r} Settings");
+            assert_eq!(gate(r, None, None), Ok(false), "{r} curl");
+        }
+        // By way of the shell a page gets them, and nothing else.
+        for pages_use_http in [true, false] {
+            let gate = |route: &str, origin| super::gate(Via::Page, pages_use_http, route, None, Some(origin), None);
+            for r in PAGE_API {
+                assert_eq!(gate(r, "https://www.youtube.com"), Ok(false), "{r}");
+            }
+            for r in ["/api/history", "/api/tab-token", "/api/youtube/set", "/api/state", "/start", "/", ""] {
+                assert!(gate(r, "https://www.youtube.com").is_err() && gate(r, "http://127.0.0.1:8090").is_err(), "{r}");
+            }
+        }
+    }
+
+    /// Without a port at all.
+    fn no_port(shell: Option<Sender<ShellCommand>>) -> ServerHandle {
+        isolate();
+        ServerHandle { port: 0, first: Vec::new(), comps: Components::with_shell(shell, "http://127.0.0.1:1/start", false) }
+    }
+
+    fn json_of(r: &Response) -> serde_json::Value {
+        serde_json::from_slice(&r.body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&r.body)))
+    }
+
+    #[test]
+    fn requests_are_answered_without_a_port() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let ask = |p: &str| server.answer(&Request::new(p));
+        let header = |r: &Response, name: &str| r.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
+
+        // a page, packed only for who can unpack it
+        let r = ask("/settings");
+        assert_eq!((r.status, header(&r, "Content-Type").as_deref()), (200, Some("text/html; charset=utf-8")));
+        assert!(r.body.starts_with(b"<!") && header(&r, "Content-Encoding").is_none());
+        assert_eq!(header(&r, "X-Frame-Options").as_deref(), Some("DENY"));
+        let r = server.answer(&Request { gzip: true, ..Request::new("/settings") });
+        assert!(r.body.starts_with(&[0x1f, 0x8b]) && header(&r, "Content-Encoding").as_deref() == Some("gzip"));
+        assert_eq!(ask("/nowhere").status, 404);
+
+        // the API, with a query and with a body
+        let id = json_of(&ask("/api/tabs/new?url=https%3A%2F%2Fa.test%2F"))["tab_id"].as_u64().unwrap();
+        assert_eq!(json_of(&ask(&format!("/api/tabs?id={id}")))["tabs"][0]["url"], "https://a.test/");
+        let set = |body: &str| server.answer(&Request { body: body.into(), ..Request::new("/api/youtube/set") });
+        assert_eq!(json_of(&set(r#"{"click":"popout"}"#))["click"], "popout");
+        assert_eq!(json_of(&set(r#"{"click":"video"}"#))["click"], "video");
+        assert_eq!(set(&"x".repeat(1024 * 1024 + 1)).status, 413);
+
+        // the gate is part of it
+        let from = |origin: &str, site: &str| Request { origin: Some(origin.into()), site: Some(site.into()), ..Request::new("/api/history") };
+        assert_eq!(server.answer(&from("https://evil.example", "cross-site")).status, 403);
+        assert_eq!(server.answer(&from("http://127.0.0.1:1", "same-origin")).status, 200);
+        assert_eq!(server.answer(&Request { host: Some("evil.example".into()), ..Request::new("/start") }).status, 403);
+    }
+
+    #[test]
+    fn a_script_in_a_page_reaches_its_own_tab_without_a_port_and_nothing_else() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let tok = server.comps.token_for(1);
+        let say = |path: &str, origin: &str| server.answer(&Request::from_page(path, origin));
+        let title = || json_of(&server.answer(&Request::new("/api/tabs")))["tabs"][0]["title"].as_str().unwrap().to_string();
+        let r = say(&format!("/api/report-title?tab_id=1&tok={tok}&title=Hello"), "https://a.test");
+        assert_eq!((r.status, title().as_str()), (200, "Hello"));
+        assert!(r.headers.iter().all(|(n, _)| *n != "Access-Control-Allow-Origin"));
+        assert_eq!((say("/api/report-title?tab_id=1&tok=wrong&title=No", "https://a.test").status, title().as_str()), (403, "Hello"));
+        let sb = format!("/api/sb/decision?video=x&t=1&tab_id=1&tok={tok}");
+        assert_eq!((say(&sb, "https://www.youtube.com").status, say(&sb, "https://a.test").status), (200, 403));
+        assert_eq!((say("/api/youtube", "https://www.youtube.com").status, say("/api/youtube", "https://a.test").status, say("/api/youtube", "").status), (200, 403, 403));
+        for p in ["/api/history", "/api/tab-token?id=1", "/api/youtube/set", "/api/tabs/close?id=1", "/start"] {
+            assert_eq!(say(p, "http://127.0.0.1:1").status, 403, "{p}");
+        }
+    }
+
+    #[test]
+    fn waiting_for_news_keeps_nobody_else_waiting() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let mark = json_of(&server.answer(&Request::new("/api/state")))["mark"].as_str().unwrap().to_string();
+        let (tx, rx) = mpsc::channel();
+        let asked = std::time::Instant::now();
+        server.answer_later(Request::new(format!("/api/state?seen={mark}")), move |r| tx.send(r).unwrap());
+        assert!(asked.elapsed() < Duration::from_millis(200), "back at once");
+        assert!(rx.recv_timeout(Duration::from_millis(700)).is_err(), "nothing new: no answer yet");
+        // Closing a tab as the shell does it when the engine refuses one is news.
+        let id = json_of(&server.answer(&Request::new("/api/tabs/new?url=https%3A%2F%2Fa.test%2F")))["tab_id"].as_u64().unwrap();
+        let v = json_of(&rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        assert_eq!(v["tabs"].as_array().unwrap().len(), 2);
+        let (tx, rx) = mpsc::channel();
+        server.answer_later(Request::new(format!("/api/state?seen={}", v["mark"].as_str().unwrap())), move |r| tx.send(r).unwrap());
+        server.close_tab(id);
+        assert_eq!(json_of(&rx.recv_timeout(Duration::from_secs(3)).unwrap())["tabs"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_comes_after_an_answer_waits_until_that_was_passed_on() {
+        let (tx, rx) = mpsc::channel();
+        let r = json_ok(serde_json::json!({ "ok": true })).then(move || tx.send(()).unwrap());
+        assert!(r.to_http(false).starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(rx.try_recv().is_err());
+        drop(r);
+        assert!(rx.try_recv().is_ok());
     }
 
     fn get(port: u16, path: &str, headers: &str) -> String {
@@ -2988,10 +3228,10 @@ pub(crate) mod tests {
         let r = get(port, "/api/history", &format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n"));
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(!r.to_lowercase().contains("access-control-allow-origin"), "{r}");
-        // injected page scripts still work cross-origin on the page-facing endpoint
+        // injected page scripts work cross-origin on the page-facing endpoint, where they use it
         let r = get(port, "/api/youtube", "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n");
-        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
-        assert!(r.to_lowercase().contains("access-control-allow-origin: *"), "{r}");
+        assert!(r.starts_with(if PAGES_USE_HTTP { "HTTP/1.1 200" } else { "HTTP/1.1 403" }), "{r}");
+        assert_eq!(r.to_lowercase().contains("access-control-allow-origin: *"), PAGES_USE_HTTP, "{r}");
         // DNS rebinding
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "GET /start HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n").unwrap();
@@ -3191,10 +3431,20 @@ pub(crate) mod tests {
     }
 
     fn start_server() -> u16 {
+        start().port
+    }
+
+    fn start() -> ServerHandle {
         isolate();
-        let port = free_port();
-        spawn_with_commands(port, None, false).unwrap();
-        port
+        spawn_with_commands(free_port(), None, false).unwrap()
+    }
+
+    /// What WolfLite's script in a page at `origin` asks for, the way it does on this system.
+    fn by_page(server: &ServerHandle, path: &str, origin: &str) -> String {
+        if PAGES_USE_HTTP {
+            return request(server.port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {origin}\r\nSec-Fetch-Site: cross-site\r\n\r\n", server.port));
+        }
+        String::from_utf8(server.answer(&Request::from_page(path, origin)).to_http(false)).unwrap()
     }
 
     fn body_of(resp: &str) -> &str {
@@ -3204,17 +3454,18 @@ pub(crate) mod tests {
     #[test]
     fn youtube_settings_readable_by_youtube_only_and_changed_by_the_app_only() {
         let _turn = tabs::tests::turn();
-        let port = start_server();
+        let server = start();
+        let port = server.port;
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
         // YouTube's own pages (where youtube.js runs) can read them...
-        let r = get("/api/youtube", "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n");
+        let r = by_page(&server, "/api/youtube", "https://www.youtube.com");
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
         assert_eq!(v["click"], "video");
         assert_eq!(v["thumb_width"], 320);
         assert_eq!(v["block_ads"], true, "ads are removed unless the user turns it off");
         // ...other sites cannot, and no page can change them
-        assert!(get("/api/youtube", "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n").starts_with("HTTP/1.1 403"));
+        assert!(by_page(&server, "/api/youtube", "https://evil.example").starts_with("HTTP/1.1 403"));
         let post = |hdr: &str, body: &str| request(port, &format!(
             "POST /api/youtube/set HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
         let r = post("Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n", r#"{"click":"popout"}"#);
@@ -3779,7 +4030,8 @@ Sec-Fetch-Site: cross-site
     #[test]
     fn web_pages_cannot_use_the_old_navigation_queue_or_rename_tabs_without_the_secret() {
         let _turn = tabs::tests::turn();
-        let port = start_server();
+        let server = start();
+        let port = server.port;
         let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
         // the global navigation queue is gone for pages
@@ -3794,34 +4046,35 @@ Sec-Fetch-Site: cross-site
         let tok = v["token"].as_str().unwrap().to_string();
         assert_eq!(tok.len(), 32);
         // rename without / with a wrong secret is refused and changes nothing
-        let r = get("/api/report-title?tab_id=1&title=PAYPAL", page);
+        let r = by_page(&server, "/api/report-title?tab_id=1&title=PAYPAL", "https://evil.example");
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
-        let r = get("/api/report-title?tab_id=1&tok=deadbeefdeadbeefdeadbeefdeadbeef&title=PAYPAL", page);
+        let r = by_page(&server, "/api/report-title?tab_id=1&tok=deadbeefdeadbeefdeadbeefdeadbeef&title=PAYPAL", "https://evil.example");
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
         assert!(!body_of(&get("/api/tabs", "")).contains("PAYPAL"));
         // a tab's own secret works; titles are capped and stripped of control characters
         let long = "x".repeat(500);
-        let r = get(&format!("/api/report-title?tab_id=1&tok={tok}&title=Hello%0A{long}"), page);
+        let r = by_page(&server, &format!("/api/report-title?tab_id=1&tok={tok}&title=Hello%0A{long}"), "https://evil.example");
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         let tabs: serde_json::Value = serde_json::from_str(body_of(&get("/api/tabs", ""))).unwrap();
         let title = tabs["tabs"][0]["title"].as_str().unwrap();
         assert_eq!(title.chars().count(), 200);
         assert!(title.starts_with("Hellox"), "newline removed: {title}");
         // and the secret for tab 1 does not unlock another tab id
-        let r = get(&format!("/api/report-title?tab_id=2&tok={tok}&title=Nope"), page);
+        let r = by_page(&server, &format!("/api/report-title?tab_id=2&tok={tok}&title=Nope"), "https://evil.example");
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
     }
 
     #[test]
     fn sponsorblock_answers_only_a_youtube_page_with_its_own_secret() {
         let _turn = tabs::tests::turn();
-        let port = start_server();
+        let server = start();
+        let port = server.port;
         let tok = {
             let r = request(port, &format!("GET /api/tab-token?id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
             serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["token"].as_str().unwrap().to_string()
         };
         let ask = |origin: &str, tok: &str| {
-            request(port, &format!("GET /api/sb/decision?video=abcdefghijk&t=1&tab_id=1&tok={tok} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nSec-Fetch-Site: cross-site\r\n\r\n"))
+            by_page(&server, &format!("/api/sb/decision?video=abcdefghijk&t=1&tab_id=1&tok={tok}"), origin)
         };
         // another site probing the cache is refused, even holding a valid secret
         assert!(ask("https://evil.example", &tok).starts_with("HTTP/1.1 403"));
@@ -3843,10 +4096,11 @@ Sec-Fetch-Site: cross-site
     #[test]
     fn sponsorblock_looks_up_a_new_video_once_instead_of_waiting_for_a_cache_nobody_fills() {
         let _turn = tabs::tests::turn();
-        let port = start_server();
+        let server = start();
+        let port = server.port;
         let tok = tab1_token(port);
         let ask = |video: &str| {
-            let r = request(port, &format!("GET /api/sb/decision?video={video}&t=5&tab_id=1&tok={tok} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
+            let r = by_page(&server, &format!("/api/sb/decision?video={video}&t=5&tab_id=1&tok={tok}"), "https://www.youtube.com");
             serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()
         };
         assert_eq!(ask("lookupVid01")["reason"], "fetching", "a playing video that isn't cached is looked up");
@@ -3857,10 +4111,11 @@ Sec-Fetch-Site: cross-site
     #[test]
     fn videos_you_play_are_remembered_for_the_start_page_and_only_it_can_read_them() {
         let _turn = tabs::tests::turn();
-        let port = start_server();
+        let server = start();
+        let port = server.port;
         let tok = tab1_token(port);
         let play = |q: &str| {
-            let r = request(port, &format!("GET /api/sb/decision?tab_id=1&tok={tok}&{q} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
+            let r = by_page(&server, &format!("/api/sb/decision?tab_id=1&tok={tok}&{q}"), "https://www.youtube.com");
             assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         };
         play("video=firstVideo1&t=30&d=600&title=First%20one&ch=Chan%20A");
@@ -3890,14 +4145,14 @@ Sec-Fetch-Site: cross-site
     #[test]
     fn recent_pages_have_real_titles_appear_once_and_leave_out_wolflites_own_pages() {
         let _turn = tabs::tests::turn();
-        let port = start_server();
+        let server = start();
+        let port = server.port;
         let tok = tab1_token(port);
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
         for u in ["https://example.com/a", "http://127.0.0.1:8090/start", "https://example.com/a", "https://example.org/b"] {
             assert!(get(&format!("/api/report-load?tab_id=1&url={}", u.replace(':', "%3A").replace('/', "%2F")), "").starts_with("HTTP/1.1 200"));
         }
-        let page = "Origin: https://example.org\r\nSec-Fetch-Site: cross-site\r\n";
-        assert!(get(&format!("/api/report-title?tab_id=1&tok={tok}&title=Example%20B"), page).starts_with("HTTP/1.1 200"));
+        assert!(by_page(&server, &format!("/api/report-title?tab_id=1&tok={tok}&title=Example%20B"), "https://example.org").starts_with("HTTP/1.1 200"));
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/recents", ""))).unwrap();
         let urls: Vec<&str> = v["recents"].as_array().unwrap().iter().map(|r| r["url"].as_str().unwrap()).collect();
         assert_eq!(urls, ["https://example.org/b", "https://example.com/a"]);
@@ -3907,7 +4162,7 @@ Sec-Fetch-Site: cross-site
         assert!(get("/api/report-load?tab_id=1&phase=start&url=https%3A%2F%2Fexample.net%2Fc", "").starts_with("HTTP/1.1 200"));
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/recents", ""))).unwrap();
         assert_eq!(v["recents"][0]["url"], "https://example.org/b", "starting to load is not a visit yet");
-        assert!(get(&format!("/api/report-title?tab_id=1&tok={tok}&title=Example%20C"), page).starts_with("HTTP/1.1 200"));
+        assert!(by_page(&server, &format!("/api/report-title?tab_id=1&tok={tok}&title=Example%20C"), "https://example.org").starts_with("HTTP/1.1 200"));
         assert_eq!(v["recents"][1]["title"], "https://example.com/a", "an earlier page keeps its own entry");
         assert!(get("/api/report-load?tab_id=1&url=https%3A%2F%2Fexample.net%2Fc", "").starts_with("HTTP/1.1 200"));
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/recents", ""))).unwrap();
@@ -3919,13 +4174,13 @@ Sec-Fetch-Site: cross-site
     #[test]
     fn a_video_in_the_small_player_is_its_tabs_address_everywhere() {
         let _turn = tabs::tests::turn();
-        let port = start_server();
+        let server = start();
+        let port = server.port;
         let tok = tab1_token(port);
         let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
         let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(p, ""))).unwrap();
         let load = |u: &str| get(&format!("/api/report-load?tab_id=1&url={}", u.replace(':', "%3A").replace('/', "%2F")), "");
-        let page = "Origin: https://www.youtube.com\r\nSec-Fetch-Site: cross-site\r\n";
-        let say = |tok: &str, title: &str, playing: &str| get(&format!("/api/report-title?tab_id=1&tok={tok}&title={title}&playing={playing}"), page);
+        let say = |tok: &str, title: &str, playing: &str| by_page(&server, &format!("/api/report-title?tab_id=1&tok={tok}&title={title}&playing={playing}"), "https://www.youtube.com");
         let address = || json("/api/tabs")["tabs"][0]["url"].as_str().unwrap().to_string();
         let video = "https://www.youtube.com/watch?v=abc_DEF-123";
         load("https://www.youtube.com/");
