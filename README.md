@@ -39,6 +39,7 @@
 - **Quick.** Ads and trackers are stopped before they are asked for, so pages full of them load sooner. A new tab is there at once, and tabs you aren't looking at take up less memory.
 - **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer. A [private window](#private-windows) keeps nothing at all, and can hide your address from the sites you visit.
 - **Blocking built in.** WolfLite stops requests to about 120 ad and tracking networks before they are made (Google Analytics and Tag Manager, DoubleClick, Criteo, Taboola, Outbrain and others), with no extension to find and trust. It's a short list of the big ones, kept by hand. If you want more, [add uBlock Origin](#add-ons-the-ones-made-for-firefox-included) on Windows. YouTube's ads are removed separately ([see below](#youtube-without-ads)).
+- **No pop-up ads, no forced redirects.** A click that a page misuses to open an ad, or a page that sends your tab to an ad network by itself, is stopped. The toolbar says what was blocked, with **Open it** if you did want it and **Always allow on this site** for an exception. Sign-in windows, payment pages and ordinary links work as usual. The switch and the list of exceptions are in Settings.
 - **Easy on the eyes.** Bright pages can be dimmed, at the strength you choose, without breaking their images or colors.
 - **A calmer YouTube.** No video ads or sponsored videos, an even grid at the thumbnail size you choose, Shorts and clutter gone, and sponsor segments skipped.
 
@@ -115,6 +116,7 @@ Only addresses, titles and how far each video got are kept, on your computer. Cl
 The **star** in the address bar (<kbd>Ctrl</kbd>+<kbd>D</kbd>) saves the page, in the folder you choose. The **bookmarks bar** under the toolbar holds the ones you want at hand:
 
 - **Folders** open as menus, with folders in them if you like. One click opens everything in a folder as tabs.
+- **Drag a tab onto the bookmarks** to save its page: between two of them, into a folder, or onto the star or the bookmark button. The tab stays open.
 - **Drag** bookmarks to sort them or to put them in a folder. A right-click edits or removes one, or opens it in a private window.
 - **Hide the bar** or show it with the bookmark button in the toolbar, or with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>.
 
@@ -186,7 +188,7 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
 - **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> next tab, <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd> that tab, <kbd>Ctrl</kbd>+<kbd>N</kbd> new window, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>F</kbd> find in page, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are.
 - **On Linux, WolfLite can be your default browser:** choose it in the system's settings under Default Apps, and links from other programs open in it.
-- **Links that open a new window open as tabs**, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups a site opens without you clicking are blocked.
+- **Links that open a new window open as tabs**, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups you didn't ask for are blocked.
 - **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. The address bar follows you from video to video, and shows the video's address while it plays in the small player.
 
 ## What leaves your computer
