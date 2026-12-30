@@ -339,7 +339,18 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke.sh` | Starts, loads pages, screenshot |
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
-| `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
+| `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't; muting tabs |
+
+## 8b. Muting tabs
+
+`TabInfo.sound` and `.muted` (in memory only), `/api/tabs/mute?id=&on=`, `ShellCommand::MuteTab`
+and `wolf-shell/src/sound.rs`. WebKitGTK says that media a page muted itself plays, and is one
+change behind with the volume, so on Linux `assets/sound.js` in each page sets it right; it leans
+towards showing a speaker too many. Don't ask the page with a script instead: that counts as a
+click for the pop-up blocker. On Windows it is WebView2's own event (version 97 or newer; without
+it the toolbar offers nothing). **Windows has only been compiled.** To check there: that the mute
+survives going to another site, a reload and a crash (if not, call `sound::mute` again from the
+page-load handler), that a video the page muted shows no speaker, and Ctrl+M in both split panes.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
