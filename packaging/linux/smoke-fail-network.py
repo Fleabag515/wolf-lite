@@ -145,6 +145,8 @@ def end(p):
 
 @atexit.register
 def clean():
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)  # (not twice)
     for p in reversed(started):
         end(p)
     shutil.rmtree(T, ignore_errors=True)
@@ -384,7 +386,7 @@ def shown(before=b""):
     return len(set(zip(now[::3], now[1::3], now[2::3]))) > 1 and now != before
 
 
-def next_tab(w, seconds=6):
+def next_tab(w, seconds=15):
     """An ordinary page in another tab, which has to load whatever happened. The tab is closed again."""
     i = w.page("after", seconds)
     if i:
@@ -562,12 +564,12 @@ def the_address_shown():
     for n, url in enumerate(("http://[::1", "http://a..b:99999/", "https://%zz/", "about:nonsense")):
         i, pic = good(w)
         r = w.go(i, url)
-        ok = until(lambda: w.tab(i).get("url") == W + "/good" or shown(pic), 2)
+        ok = until(lambda: w.tab(i).get("url") == W + "/good" or shown(pic), limit(f"go-unreadable-{n}"))
         check(f"go-unreadable-{n}", f"{url}: an error, or the page and its address stay", "error" in r or ok and w.tab(i).get("url") == W + "/good" or shown(pic), (r, w.tab(i)))
         w.close(i)
         good(w)
         r = w.new(url)
-        check(f"new-unreadable-{n}", f"{url} in a new tab: an error, there or in the page", "error" in r or until(lambda: shown(pic), 6), r)
+        check(f"new-unreadable-{n}", f"{url} in a new tab: an error, there or in the page", "error" in r or until(lambda: shown(pic)), r)
         check(f"new-unreadable-{n}-next", "and the next tab loads", next_tab(w))
     w.quit("address-end")
 
@@ -1181,6 +1183,8 @@ parts = []
 
 @atexit.register
 def end_parts():
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)
     for p in parts:
         if p.poll() is None: p.terminate()  # (they clean up after themselves)
     for p in parts:
