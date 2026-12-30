@@ -16,7 +16,7 @@ function findBrowser() {
   return places.find((p) => fs.existsSync(p));
 }
 
-async function launch() {
+async function launch(flags = []) {
   const exe = findBrowser();
   if (!exe) throw new Error("No Edge or Chrome found. Set WL_BROWSER to the browser's path.");
   if (typeof WebSocket !== "function") throw new Error("Node 22 or newer is needed (for its built-in WebSocket).");
@@ -25,8 +25,8 @@ async function launch() {
   // the snap view as empty windows until Windows Explorer is restarted, even if it closes properly.
   // (--do-not-de-elevate: started with administrator rights, Edge would start itself again without
   // them, and `child` would be an empty shell that says nothing when it is ended.)
-  const child = spawn(exe, ["--headless=new", "--disable-features=msWindowTabManagerPublic", "--do-not-de-elevate", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
-    "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--window-size=1440,900", "about:blank"], { stdio: "ignore" });
+  const child = spawn(exe, ["--headless=new", "--disable-features=msWindowTabManagerPublic", "--do-not-de-elevate", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", ...(process.getuid && process.getuid() === 0 ? ["--no-sandbox"] : []), "--no-default-browser-check",
+    "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--window-size=1440,900", ...flags, "about:blank"], { stdio: "ignore" });
   let gone = false;
   child.once("exit", () => { gone = true; });
   // The browser and its helper processes. Also runs if this script is stopped half-way.
