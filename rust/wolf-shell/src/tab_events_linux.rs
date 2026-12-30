@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
-use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItemExt, HitTestResultExt, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
@@ -105,12 +105,26 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             moved(&now, visit);
         }
     });
+    // One of WolfLite's own pages can't be downloaded, so the menu of a link to it doesn't offer it.
+    page.connect_context_menu(|_, menu, _, on| {
+        if on.link_uri().is_some_and(|u| scheme_linux::is_scheme(&u)) {
+            for item in menu.items().iter().filter(|i| i.stock_action() == ContextMenuAction::DownloadLinkToDisk) {
+                menu.remove(item);
+            }
+        }
+        false
+    });
     // A window nobody clicked for isn't opened, and a link's new window is a tab.
     page.connect_create(move |page, action| {
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let (from, clicked, link) = (page.uri().unwrap_or_default(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
         // No website opens one of WolfLite's own pages. (WebKit doesn't let it get this far.)
-        if scheme_linux::is_scheme(&url) && !scheme_linux::shows_own(page) {
+        // From one of them to another it is a tab, also by "Open Link in New Window" in the menu:
+        // the small window below isn't one that they are shown in.
+        if scheme_linux::is_scheme(&url) {
+            if scheme_linux::shows_own(page) {
+                open_tab(url);
+            }
             return None;
         }
         // (whether a script's window is a small one isn't known yet)
