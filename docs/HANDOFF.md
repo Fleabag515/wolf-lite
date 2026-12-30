@@ -313,7 +313,7 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   with `wlAsk()` (`assets/api.js`): use that, a plain `fetch` is refused. The only exception
   is `/api/addons/icon`, for `<img>`. WebKit does not enforce `X-Frame-Options` or
   `frame-ancestors` on a custom scheme.
-- **Page scripts in websites** use wry's IPC (`with_bridge`) and get the routes in `PAGE_API`.
+- **Page scripts in websites** use WebKit's message handler `ipc` (`install_bridge`) and get the routes in `PAGE_API`.
 - **What earlier versions saved**: bookmarks of own pages get the new address when they are
   read (`own::old_page`), and the history leaves them out. The file changes with the next change
   you make. What own pages kept in localStorage starts anew once. `port.json` is only read.

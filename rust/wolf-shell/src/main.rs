@@ -124,28 +124,36 @@ fn make_container(window: &tao::window::Window) -> Container {
 fn make_container(_window: &tao::window::Window) -> Container {}
 
 /// Linux page-to-app bridge. WebKit blocks http://127.0.0.1 calls from https pages,
-/// so injected scripts post {i, p} over wry's IPC channel instead. The server answers them
-/// right here, without a port, and only the page-facing endpoints; the reply goes back by
+/// so injected scripts post {i, p} to WebKit's message handler `ipc` instead. The server answers
+/// them right here, without a port, and only the page-facing endpoints; the reply goes back by
 /// evaluating `window.__wlReply(i, text)` in the page. What it refuses gets `null`.
+///
+/// wry registers that handler, but isn't given a function to call: it would first turn the
+/// page's address into an `http::Uri`, and any page can have one that isn't accepted there (one of
+/// more than 64 KB, say), which ended all of WolfLite.
 #[cfg(target_os = "linux")]
-fn with_bridge<'a>(
-    builder: WebViewBuilder<'a>,
-    tab_id: u64,
-    proxy: Teller,
-    guard: std::rc::Rc<popup_guard::Guard>,
-    server: wl_demo::ServerHandle,
-) -> WebViewBuilder<'a> {
-    builder.with_ipc_handler(move |req: wry::http::Request<String>| {
-        if guard.heard(req.body()) {
+fn install_bridge(webview: &wry::WebView, tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>, server: wl_demo::ServerHandle) {
+    use gtk::prelude::*;
+    use javascriptcore::ValueExt;
+    use webkit2gtk::{UserContentManagerExt, WebViewExt};
+    use wry::WebViewExtUnix;
+    let page = webview.webview();
+    let Some(manager) = page.user_content_manager() else { return };
+    let page = page.downgrade();
+    manager.connect_script_message_received(Some("ipc"), move |_, message| {
+        // (Only a string: what a page made of something else may have no text at all.)
+        let (Some(page), Some(message)) = (page.upgrade(), message.js_value().filter(ValueExt::is_string)) else { return };
+        let message = message.to_string();
+        if guard.heard(&message) {
             return;
         }
-        let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(&message) else { return };
         let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str()) else { return };
         let proxy = proxy.clone();
         // The webview reports the real URL of the page that sent this message; the
         // page cannot forge it. It is the origin the server checks.
         let origin = {
-            let u = req.uri().to_string();
+            let u = page.uri().unwrap_or_default();
             u.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default()
         };
         server.answer_later(wl_demo::Request::from_page(path, origin), move |r| {
@@ -153,17 +161,7 @@ fn with_bridge<'a>(
             let js = format!("window.__wlReply({i},{})", js_str(&body));
             let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
         });
-    })
-}
-#[cfg(not(target_os = "linux"))]
-fn with_bridge<'a>(
-    builder: WebViewBuilder<'a>,
-    _tab_id: u64,
-    _proxy: Teller,
-    _guard: std::rc::Rc<popup_guard::Guard>, // (see tab_events.rs)
-    _server: wl_demo::ServerHandle,
-) -> WebViewBuilder<'a> {
-    builder
+    });
 }
 
 /// Init-script flag telling defense.js to use the bridge.
@@ -1002,7 +1000,7 @@ fn page_script(unblocked: &[String]) -> String {
     packed!("defense.js").text().replace("/*OFF*/", &sites.join(","))
 }
 
-/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `with_bridge`.)
+/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `install_bridge`.)
 fn port_for_scripts() -> String {
     if cfg!(target_os = "linux") { String::new() } else { format!("window.WL_PORT={PORT};") }
 }
@@ -1018,7 +1016,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
+    let builder = engine(WebViewBuilder::with_web_context(&mut context));
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
     let builder = builder.with_navigation_handler(allowed);
     let webview = attach(
@@ -1050,6 +1048,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
+        install_bridge(&webview, id, state.proxy.clone(), guard.clone(), state.server.clone());
         tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
     }

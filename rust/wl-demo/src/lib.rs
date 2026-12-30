@@ -1425,7 +1425,7 @@ impl Response {
 }
 
 /// Do WolfLite's scripts in web pages ask over the port? On Linux they go through the shell
-/// (`with_bridge` there), so nothing in a web page has any business with the port. Elsewhere
+/// (`install_bridge` there), so nothing in a web page has any business with the port. Elsewhere
 /// they use fetch(), and a website that isn't local has to be let in for that.
 const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
 
