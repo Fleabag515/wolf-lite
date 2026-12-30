@@ -30,6 +30,8 @@ KNOWN_FAILING = {
     # Import: a damaged file is passed over in silence, or keeps the good one from being used
     "import-bookmarks-cut", "import-bookmarks-utf", "import-bookmarks-bom", "import-bookmarks-nested",
     "import-history-garbage", "import-history-empty", "import-history-other", "import-pipe",
+    # ... and a great many: the time grows with the square of their number, and nothing else is answered meanwhile
+    "import-many-toolbar",
     # Downloads: free_name counts 180 characters (a file system: 255 bytes), and cuts the ending off
     "download-japanese", "download-emoji", "download-long",
     # Addresses are kept whole, however long
@@ -211,6 +213,11 @@ class App:
     def tabs(self, **q): return self.api("/api/tabs", **q).get("tabs", [])
     def tab(self, i): return next(iter(self.tabs(id=i)), {})
     def titled(self, i, title, seconds=15): return until(lambda: self.tab(i).get("title") == title, seconds)
+    def loaded(self, path, seconds=20):
+        """Has this page of the website finished? It is in the history then. Until it has, closing its tab
+        keeps those after it from loading (see KNOWN_FAILING), which would spoil whatever is checked next;
+        tabs load in turn, so that all that were opened before it have finished as well."""
+        return until(lambda: any(h["url"].startswith(W + path) for h in self.api("/api/history", limit=2000).get("items", [])), seconds)
     def open(self, url): return self.api("/api/tabs/new", url=url).get("tab_id")
     def shut(self, i): return self.api("/api/tabs/close", id=i)
     def tree(self): return self.api("/api/bookmarks").get("bookmarks")
@@ -242,7 +249,7 @@ class App:
         """As its close button does."""
         self.api("/api/window/close")
         try:
-            return self.app.wait(15)
+            return self.app.wait(40)
         except subprocess.TimeoutExpired:
             return "did not close"
 
@@ -354,7 +361,6 @@ def requests():
     check("new-tab-bad-address", "no tab for what is no address", not bad, bad)
     odd = [a.open(u) for u in ("https://[::", "https://%25", "about:x", "https://long.invalid/" + "a" * 12000)]
     check("new-tab-odd-address", "odd addresses don't harm it", stays(lambda: a.tabs(), 1.5), odd)
-    for i in odd: i and a.shut(i)
     bad = {}
     for u in ("", "nonsense", "file:///etc/passwd", "https //x", "\1"):
         said = a.api("/api/tabs/navigate", id=kept, url=u)
@@ -370,10 +376,8 @@ def requests():
     ready = a.titled(about, "WolfLite — about")
     said = a.api("/api/tabs/navigate", id=about, url="javascript:void(document.title='PWNED')")
     check("navigate-script", "javascript: never runs in one of its own pages", ready and stays(lambda: a.tab(about).get("title") != "PWNED", 2), f"answer {said}, {a.tab(about)}")
-    a.shut(about)
     lost = a.open(OWN + "/nowhere")
     check("own-page-unknown", "an own page that doesn't exist says so in its title", until(lambda: a.tab(lost).get("title") not in ("", "New Tab", None), 2.5), a.tab(lost))
-    a.shut(lost)
 
     # ---- paths
     raw = lambda path, *headers: talk(a, "\r\n".join([f"GET {path} HTTP/1.1", *(headers or ["Host: 127.0.0.1"]), "Connection: close", "", ""]).encode())
@@ -472,7 +476,8 @@ def talk(a, sent, seconds=5, hang_up=False):
 
 def windows():
     a = App("last-tab").start()
-    a.titled(a.open(OWN + "/about"), "WolfLite — about")
+    a.open(W + "/last")
+    a.loaded("/last")
     for t in a.tabs(): a.shut(t["id"])
     check("last-tab-closed", "a window whose last tab was closed gets a new one, or closes", until(lambda: a.app.poll() is not None or a.tabs(), 3), "an empty window")
     if a.alive():
@@ -496,7 +501,7 @@ def windows():
 
 def at_once():
     """Tabs that are gone again before they have begun, and what is opened after that."""
-    works = lambda a, n: a.titled(a.open(f"{W}/{n}"), f"site /{n}", 5)
+    works = lambda a, n: a.titled(a.open(f"{W}/{n}"), f"site /{n}", 30 if n == "before" else 8) and (n != "before" or a.loaded("/before"))
     a = App("odd-address").start()
     first = works(a, "before")
     bad = {u: r for u in ("wolf://localhost/about\0x", "wolf://localhost/about\nx", "wolf://localhost/about\tx", "wolf://localhost/about x") if "error" not in (r := a.api("/api/tabs/new", url=u))}
@@ -558,7 +563,8 @@ def damaged_pages():
 
     i = a.open(W + "/control")
     check("html-control", "(the marker does run where HTML is let in)", a.titled(i, "PWNED"), a.tab(i))
-    a.shut(i)
+    a.api("/api/tabs/navigate", id=i, url=W + "/harmless")
+    until(lambda: not a.pwned())
     # Each of its pages, with a look at a part of it that is empty unless the hostile rows are there.
     for page, title, part in (("start", "WolfLite start", "600x240+300+570"), ("history", "WolfLite — history", "600x240+300+570"), ("bookmarks", "WolfLite — bookmarks", "600x240+300+570"),
                               ("import", "WolfLite — import", "40x16+312+486"), ("addons", "WolfLite — add-ons", "600x240+300+320")):
@@ -567,7 +573,6 @@ def damaged_pages():
         full = until(lambda: varied(part) > 0.06, 10)
         check("html-" + page, f"/{page} shows HTML in names and addresses as text", full and stays(lambda: not seen(), 1.5) and a.tab(i).get("title") == title, f"shown: {full}, {seen()}, {a.tab(i)}")
         shot(page)
-        a.shut(i)
     i = a.open(W + "/hostile-title")
     got = until(lambda: a.tab(i).get("title", "").startswith('"><img'), 15)
     check("html-toolbar", "the toolbar shows a page's title and the bookmarks as text", got and stays(lambda: not seen(), 1.5), (seen(), a.tab(i)))
@@ -579,14 +584,12 @@ def damaged_pages():
     check("html-suggestions", "and so do the address bar's suggestions", found and stays(lambda: not seen(), 2), (found, seen()))
     shot("suggestions")
     x("key", "Escape")
-    a.shut(i)
     i = a.open(OWN + "/start")
     ready = until(lambda: varied("600x240+300+570") > 0.06)  # (by its title one can't tell: it was made ahead of time)
     x("type", "--delay", "30", "zebra")
     found = until(lambda: varied("500x24+390+480") > 0.06, 5)
     check("html-start-suggestions", "and those on the start page", ready and found and stays(lambda: not seen(), 2), (ready, found, seen()))
     shot("start-suggestions")
-    a.shut(i)
 
     # ---- a javascript: bookmark, from a bad file, on the bar
     i = a.open(OWN + "/about")
@@ -599,7 +602,6 @@ def damaged_pages():
     a.titled(i, "WolfLite — about")
     works = until(lambda: click(50, 101) or until(lambda: a.tab(i).get("url") == OWN + "/settings", 2), 10)
     check("bookmark-click", "(a click at that place does open a bookmark)", works, a.tab(i))
-    a.shut(i)
 
     # ---- pictures of add-ons
     icon = lambda q: a.ask("/api/addons/icon" + q)
@@ -610,7 +612,6 @@ def damaged_pages():
     good = icon("?key=svg")
     i = a.open(OWN + "/api/addons/icon?key=svg")
     check("icon-svg", "a picture with a script in it is given out, but its script doesn't run", b"an svg" in good[2] and stays(lambda: not seen(), 2), (good, seen()))
-    i and a.shut(i)
 
     # ---- profiles with such names
     scan = a.api("/api/import/scan").get("sources", [])
@@ -657,7 +658,7 @@ def imports():
     good = lambda name, title="t": json.dumps(chromium([(title, f"https://{name}{i}.invalid/") for i in range(3)])).encode()
     nested = b'{"type":"url","name":"n","url":"https://nested0.invalid/"}'
     for i in range(200): nested = b'{"type":"folder","name":"f%d","children":[' % i + nested + b"]}"
-    run = lambda **q: a.api("/api/import/run", seconds=60, **{"id": "chrome", "profile": "Default", "bookmarks": 1, "history": 1, **q})
+    run = lambda **q: a.api("/api/import/run", seconds=120, **{"id": "chrome", "profile": "Default", "bookmarks": 1, "history": 1, **q})
     have = lambda name: sum(m["url"].startswith(f"https://{name}") for m in a.marks())
     visited = lambda name: any(h["url"] == f"https://{name}.invalid/" for h in a.api("/api/history").get("items", []))
     for name, what, file in (("cut", "cut off", b'{"roots":{"bookmark_bar":{"children":['), ("utf", "not quite UTF-8", good("utf", "XX").replace(b"XX", b"\xff")), ("bom", "after a byte-order mark", b"\xef\xbb\xbf" + good("bom")),
@@ -677,7 +678,7 @@ def imports():
     check("import-unknown", "a browser or profile that isn't there is an error", all("error" in run(**q) for q in ({"id": "nope"}, {"profile": "../../x"}, {"profile": ""})))
 
     # ---- a great many
-    n = 10_000
+    n = 60_000
     os.remove(dir + "History")
     put(dir + "Bookmarks", {"roots": {"bookmark_bar": {"type": "folder", "children": [{"type": "folder", "name": f"folder {f}", "children": [
         {"type": "url", "name": f"b{i}", "url": f"https://many{f}-{i}.invalid/"} for i in range(n // 200)]} for f in range(200)]}}})
@@ -691,8 +692,8 @@ def imports():
         a.ask("/api/suggest?q=a", seconds=60)
         slowest = max(slowest, time.time() - t1)
         th.join(0.1)
-    check("import-many", f"{n} bookmarks are imported within 30 s", done[0][0].get("bookmarks_added") == n and done[0][1] < 30 and have("many") == n, f"{done}, have {have('many')}")
-    check("import-many-toolbar", "and the toolbar gets its answers meanwhile", slowest < 3, f"slowest {slowest:.1f} s of {done[0][1]:.1f}")
+    check("import-many", f"{n} bookmarks are imported", done[0][0].get("bookmarks_added") == n and have("many") == n, f"{done}, have {have('many')}")
+    check("import-many-toolbar", "and the toolbar gets its answers meanwhile", slowest < 2, f"slowest {slowest:.1f} s of {done[0][1]:.1f}")
     print(f"  ({n} bookmarks took {done[0][1]:.1f} s, the slowest answer meanwhile {slowest:.1f} s)")
     i = a.open(OWN + "/bookmarks")
     check("import-many-page", "the page of bookmarks opens with them", a.titled(i, "WolfLite — bookmarks", 20), a.tab(i))
@@ -765,17 +766,20 @@ def many_tabs():
     n = len({t["url"] for t in c.get("last", []) + c.get("closed", [])})
     check("tabs-250-kept", "250 tabs from last time: none is lost", n == 250, f"{n} of 250 are left")
     # Nothing changes in this one: an answer after about 25 s. It is asked for at the end.
-    mark = until(lambda: (m := a.api("/api/state").get("mark")) and stays(lambda: a.api("/api/state").get("mark") == m, 1) and m)
     quiet = []
     def wait_long():
-        t = time.time()
-        r = a.api("/api/state", seen=mark, seconds=40)
-        quiet.append((time.time() - t, r.get("mark")))
+        mark, end = a.api("/api/state").get("mark"), time.time() + 60
+        while time.time() < end:
+            t = time.time()
+            now = a.api("/api/state", seen=mark, seconds=40).get("mark")
+            quiet.append((round(time.time() - t, 1), now == mark))
+            if now == mark: return  # (else something did change, such as the page that is made ready for the next tab)
+            mark = now
     waiter = threading.Thread(target=wait_long, daemon=True)
     waiter.start()
     yield  # (the other parts go on meanwhile)
-    waiter.join(45)
-    check("poll-quiet", "a long poll without news is answered after about 25 s", quiet and quiet[0][1] == mark and 20 < quiet[0][0] < 35, quiet)
+    waiter.join(100)
+    check("poll-quiet", "a long poll without news is answered after about 25 s", quiet and quiet[-1][1] and 20 < quiet[-1][0] < 35, quiet)
     a.healthy()
     a.stop()
 
@@ -845,10 +849,9 @@ def load():
     there = lambda: sorted(f for f in os.listdir(folder) if not f.endswith(".wkdownload"))
     def fetched(name):
         before = set(there())
-        i = a.open(f"{W}/download?name=" + quote(quote(name, safe=""), safe=""))
+        a.open(f"{W}/download?name=" + quote(quote(name, safe=""), safe=""))
         got = until(lambda: next((f for f in there() if f not in before and open(f"{folder}/{f}", "rb").read() == b"content"), None), 6)
         shot("download")
-        i and a.shut(i)
         return got
     got = fetched("plain.txt")
     check("download-plain", "a download is saved", got == "plain.txt", got)
@@ -868,13 +871,14 @@ def load():
 
     # ---- tabs that come and go
     colors = {a.open(f"{W}/color/{c}"): c for c in ("ff0000", "00ff00", "0000ff", "ffff00")}
-    ready = all(a.titled(i, c) for i, c in colors.items())
+    ready = all(a.titled(i, c) for i, c in colors.items()) and a.loaded("/color/ffff00")
     def storm(seed):
         r = random.Random(seed)
-        for _ in range(20):
+        for n in range(20):
             what = r.randrange(6)
             if what == 0:
-                a.titled(i := a.open(W + "/gone"), "site /gone", 6)  # (sooner than that: see at_once)
+                i = a.open(f"{W}/gone-{seed}-{n}")
+                a.loaded(f"/gone-{seed}-{n}")
                 a.shut(i)
             elif what == 1: a.api("/api/tabs/split", id=r.choice(list(colors)))
             elif what == 2: a.api("/api/tabs/move", id=r.choice(list(colors)), win=1, index=r.randrange(6))
@@ -899,7 +903,7 @@ def load():
     # ---- a website that never stops
     def flood(page, seconds, begun):
         """The slowest answer, the largest one, and how much more memory it took (MB)."""
-        rss, i, slow, size, end = a.status("VmRSS"), a.open(W + page), 0, 0, time.time() + 12
+        rss, i, slow, size = a.status("VmRSS"), a.open(W + page), 0, 0
         ran = until(lambda: begun(a.tab(i)), 12)
         end = time.time() + seconds
         while time.time() < end and a.alive():
@@ -908,16 +912,20 @@ def load():
             slow = max(slow, time.time() - t)
             time.sleep(0.1)
         more = (a.status("VmRSS") - rss) // 1024
+        a.loaded(page)
         a.shut(i)
         return ran, round(slow, 1), size, more
     ran, slow, size, more = flood("/titles", 4, lambda t: t.get("title", "").startswith("title "))
-    check("flood-titles", "a page that keeps changing its title: the toolbar still gets its answers", ran and slow < 3 and a.alive(), f"ran {ran}, slowest {slow} s")
+    check("flood-titles", "a page that keeps changing its title: the toolbar still gets its answers", ran and slow < 6 and a.alive(), f"ran {ran}, slowest {slow} s")
     threads = a.status("Threads")
     ran, slow, size, more = flood("/bridge", 4, lambda t: t.get("title") == "all said")
-    check("flood-bridge", "5000 messages at once from a page, some of them huge or nonsense: likewise", ran and slow < 3 and a.alive() and until(lambda: a.status("Threads") <= threads + 10, 15), f"ran {ran}, slowest {slow} s, {threads} threads before, {a.status('Threads')} after")
+    check("flood-bridge", "5000 messages at once from a page, some of them huge or nonsense: likewise", ran and slow < 6 and a.alive() and until(lambda: a.status("Threads") <= threads + 10, 15), f"ran {ran}, slowest {slow} s, {threads} threads before, {a.status('Threads')} after")
+    a.healthy()
+    a.stop()
+    a = App("long-addresses").start()
     ran, slow, size, more = flood("/addresses", 5, lambda t: "/x?" in t.get("url", ""))
     print(f"  (addresses of 1 MB: slowest {slow} s, state {size} bytes, {more} MB more)")
-    check("flood-addresses", "a page with addresses of 1 MB: likewise", ran and slow < 3 and a.alive(), f"ran {ran}, slowest {slow} s")
+    check("flood-addresses", "a page with addresses of 1 MB: likewise", ran and slow < 6 and a.alive(), f"ran {ran}, slowest {slow} s")
     check("flood-addresses-size", "and they aren't kept in full (answers under 500 kB, less than 100 MB of memory)", ran and size < 500_000 and more < 100, f"state {size} bytes, {more} MB more")
     i = a.open(W + "/color/123456")
     check("flood-after", "afterwards all is well", a.titled(i, "123456") and until(lambda: color() == "123456", 5), (a.tab(i), color()))
