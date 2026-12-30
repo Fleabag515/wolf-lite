@@ -7,8 +7,10 @@ Starts everything it needs itself (a session bus, Xvfb) and ends it again; also 
 `xvfb-run ... dbus-run-session --` like the others. Needs xvfb, dbus, xdotool, iproute2 (ss) and
 util-linux (unshare, setpriv). With weston and gtk-launch (libgtk-3-bin) it tests a little more.
 
-Full and read-only disks are small ones in memory, mounted where only this test sees them. That
-takes root or user namespaces; without either those checks are skipped, and it says so."""
+Full and read-only disks are small ones in memory, mounted where only this test sees them. It has
+a network of its own too, with nothing in it: a WolfLite that answers on port 8090 here (another
+test's) would be given what this one starts. Both take root or user namespaces; without either the
+checks that need a disk are skipped, and it says so."""
 import collections, hashlib, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import quote
@@ -91,8 +93,8 @@ if "WL_FAIL_INSIDE" not in os.environ:
         sys.exit("usage: smoke-fail-startup.py <path-to-wolf-shell> [<only these checks> ...]")
     place = tempfile.mkdtemp(prefix="wl-fs-")
     shutil.copy(sys.argv[1], place + "/wolf-shell")
-    alone = next((a for a in (["unshare", "-m"], ["unshare", "-rm"]) if subprocess.run(
-        a + ["mount", "-t", "tmpfs", "tmpfs", place], capture_output=True).returncode == 0), [])
+    alone = next((a for a in (["unshare", "-mn"], ["unshare", "-rmn"]) if subprocess.run(
+        a + ["sh", "-c", 'ip link set lo up && mount -t tmpfs tmpfs "$0"', place], capture_output=True).returncode == 0), [])
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     code = 1
     try:
@@ -858,9 +860,11 @@ if MOUNT:
     there.mkdir(mode=0o700, exist_ok=True)
     TMP_CHANNEL.mkdir(mode=0o700)
     subprocess.run(["mount", "--bind", TMP_CHANNEL, there], check=True)
+    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
 (T / "home").mkdir()
 r, w = os.pipe()
-xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1440x900x24", "-nolisten", "tcp"], pass_fds=[w], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+# (-noreset: otherwise it starts over when the last window closes, and turns away who comes then)
+xvfb = subprocess.Popen(["Xvfb", "-noreset", "-displayfd", str(w), "-screen", "0", "1440x900x24", "-nolisten", "tcp"], pass_fds=[w], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 os.close(w)
 DISPLAY = ":" + os.read(r, 20).decode().strip()
 if DISPLAY == ":":
@@ -875,6 +879,9 @@ for f, all_of, mount in sections:
         continue
     at = time.time()
     try:
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", 8090)) == 0:
+                raise NotReady("something listens on 127.0.0.1:8090; if that is a WolfLite, it gets what is started here")
         f()
         why = "it was not reported"
     except NotReady as e:
