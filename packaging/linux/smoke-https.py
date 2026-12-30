@@ -235,6 +235,7 @@ class App:
 
 
 def x(*a): subprocess.run(["xdotool", *map(str, a)], capture_output=True)
+def windows(): return len(subprocess.run(["xdotool", "search", "--onlyvisible", "--name", ""], capture_output=True, text=True).stdout.split())
 def click(): x("mousemove", 640, 600, "click", 1)
 
 
@@ -273,12 +274,14 @@ try:
         a.go(one, "https://good.example/redirect?to=" + quote("http://other.example/redirect?to=" + quote("http://third.example/end", safe=""), safe=""))
         check("and one over several sites", a.titled(one, "https third.example/end"), a.tab(one))
         n = len(a.tabs())
+        before = windows()
         for how in ("popup", "blank-popup"):
             a.go(one, f"https://good.example/{how}?to=" + quote(f"http://third.example/{how}ped", safe=""))
             a.titled(one, f"https good.example/{how}")
             time.sleep(0.7)
             click()
             check(f"a small window ({how}) becomes a tab, tried securely", until(lambda: [t for t in a.tabs() if t["title"] == f"https third.example/{how}ped"]), a.tabs())
+            check("and is gone", until(lambda: windows() == before, 5), (before, windows()))
             for t in a.tabs()[n:]: a.close_tab(t["id"])
         a.go(one, "http://good.example/file")
         time.sleep(2)
