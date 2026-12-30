@@ -10,11 +10,12 @@ use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
 use crate::scheme_linux;
+use crate::sound::Sound;
 
 /// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
 /// page changes its own address (`visit` as in [`crate::address_change`]).
 /// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, sound: Rc<Sound>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
     let page = webview.webview();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
@@ -120,15 +121,16 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             }
             return None;
         }
-        Some(script_window(page, url, guard.clone(), open_tab.clone()).upcast())
+        Some(script_window(page, url, guard.clone(), sound.clone(), open_tab.clone()).upcast())
     });
 }
 
 /// One that a script opens: with a size it is a small window of its own, such as those for
 /// signing in, which talk to the page they came from. Without, it is a tab as well.
-fn script_window(from: &WebView, url: String, guard: Rc<Guard>, open_tab: impl Fn(String) + 'static) -> WebView {
+fn script_window(from: &WebView, url: String, guard: Rc<Guard>, sound: Rc<Sound>, open_tab: impl Fn(String) + 'static) -> WebView {
     let opener = from.uri().unwrap_or_default();
     let page = WebView::with_related_view(from);
+    sound.small_window(from, &page);
     let same = from.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()).map(|w| w.size());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.add(&page);

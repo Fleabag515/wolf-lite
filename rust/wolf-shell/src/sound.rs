@@ -25,19 +25,31 @@ impl Sound {
 
 /// What the engine says, set right by what the page script saw (see assets/sound.js).
 #[cfg(any(target_os = "linux", test))]
-fn plays(engine: bool, said: char, frames: bool) -> bool {
-    said == 'L' || engine && (frames || said != 'S')
+fn plays(engine: bool, said: impl Iterator<Item = char>) -> bool {
+    let (mut loud, mut silent, mut doubt) = (false, false, false);
+    for s in said {
+        match s {
+            'L' => loud = true,
+            'S' => silent = true,
+            '-' => {}
+            _ => doubt = true,
+        }
+    }
+    loud || engine && (doubt || !silent)
 }
 
 #[cfg(target_os = "linux")]
 pub use linux::mute;
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::rc::Rc;
     use std::time::Duration;
 
-    use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebViewExt};
+    use gtk::glib::WeakRef;
+    use gtk::prelude::*;
+    use webkit2gtk::{LoadEvent, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt};
     use wry::WebViewExtUnix;
 
     use super::{plays, Sound};
@@ -46,22 +58,20 @@ mod linux {
     pub struct Page {
         /// Something no page can know.
         key: String,
-        /// The engine says that it plays something.
-        engine: Cell<bool>,
-        /// What the script in it said last, and whether something can be heard in a frame.
-        said: Cell<char>,
-        frames: Cell<bool>,
+        /// The tab's webview and those of the small windows that its page opened: they share
+        /// its scripts, and the way their messages take (tab_events_linux.rs).
+        views: RefCell<Vec<WeakRef<WebView>>>,
+        /// What the script said last in each page and frame, by the names they gave themselves,
+        /// with a number that is higher for those heard of later, and the next such number.
+        said: RefCell<HashMap<String, (u64, char)>>,
+        next: Cell<u64>,
         /// The toolbar is told in a moment.
         waits: Cell<bool>,
     }
 
     impl Page {
         pub fn new() -> Self {
-            Page { key: wl_demo::random_name(), engine: Cell::new(false), said: Cell::new('?'), frames: Cell::new(false), waits: Cell::new(false) }
-        }
-        fn another(&self) {
-            self.said.set('?');
-            self.frames.set(false);
+            Page { key: wl_demo::random_name(), views: RefCell::default(), said: RefCell::default(), next: Cell::new(0), waits: Cell::new(false) }
         }
     }
 
@@ -70,12 +80,13 @@ mod linux {
         pub fn heard(self: &Rc<Self>, message: &str) -> bool {
             let Some(rest) = message.strip_prefix("wlsound") else { return false };
             let Some(m) = rest.strip_prefix(self.page.key.as_str()) else { return true }; // (a page that tries)
-            match m {
-                "N" => self.page.another(),
-                "F" => self.page.frames.set(true),
-                "L" | "S" | "?" => self.page.said.set(m.chars().next().unwrap_or('?')),
-                _ => return true,
+            let (Some((who, s)), mut said) = (m.split_once(':'), self.page.said.borrow_mut()) else { return true };
+            match s.chars().next() {
+                Some('x') => drop(said.remove(who)),
+                Some(s) => said.entry(who.to_string()).or_insert_with(|| (self.page.next.replace(self.page.next.get() + 1), s)).1 = s,
+                None => return true,
             }
+            drop(said);
             self.settle();
             true
         }
@@ -91,7 +102,9 @@ mod linux {
             gtk::glib::timeout_add_local_once(Duration::from_millis(200), move || {
                 let p = &me.page;
                 p.waits.set(false);
-                me.server.tab_plays(me.tab_id, plays(p.engine.get(), p.said.get(), p.frames.get()));
+                p.views.borrow_mut().retain(|v| v.upgrade().is_some());
+                let engine = p.views.borrow().iter().filter_map(WeakRef::upgrade).any(|v| v.is_playing_audio());
+                me.server.tab_plays(me.tab_id, plays(engine, p.said.borrow().values().map(|s| s.1)));
             });
         }
 
@@ -103,18 +116,44 @@ mod linux {
                 let script = wl_demo::packed!("sound.js").text().replace("/*KEY*/", &self.page.key);
                 m.add_script(&UserScript::new(&script, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
             }
-            let me = self.clone();
-            page.connect_is_playing_audio_notify(move |p| {
-                me.page.engine.set(p.is_playing_audio());
-                me.settle();
-            });
-            let me = self.clone();
-            page.connect_web_process_terminated(move |_, _| {
-                me.page.engine.set(false);
-                me.page.another();
-                me.settle();
-            });
+            self.watch(&page, 0);
             true
+        }
+
+        /// `since`: the number of the first page in it that may be heard of.
+        fn watch(self: &Rc<Self>, view: &WebView, since: u64) {
+            self.page.views.borrow_mut().push(view.downgrade());
+            let me = self.clone();
+            view.connect_is_playing_audio_notify(move |_| me.settle());
+            // Another page is there. (The one before says that it goes, but if it had a process
+            // of its own that may come too late, or never.)
+            let me = self.clone();
+            view.connect_load_changed(move |_, e| {
+                if e == LoadEvent::Committed {
+                    me.forget(since);
+                }
+            });
+            let me = self.clone();
+            view.connect_web_process_terminated(move |_, _| me.forget(since));
+        }
+
+        /// The tab's page opens a small window: it counts as the tab's, also when that is muted.
+        pub fn small_window(self: &Rc<Self>, tab: &WebView, view: &WebView) {
+            let since = self.page.next.get();
+            self.watch(view, since);
+            tab.bind_property("is-muted", view, "is-muted").sync_create().build();
+            let me = self.clone();
+            view.connect_destroy(move |view| {
+                me.page.views.borrow_mut().retain(|v| v.upgrade().is_some_and(|v| v != *view));
+                me.forget(since);
+            });
+        }
+
+        /// Which window a page is in it can't say, only whether it was there before that window.
+        /// For one that is forgotten wrongly the engine's word counts, until it speaks up again.
+        fn forget(self: &Rc<Self>, since: u64) {
+            self.page.said.borrow_mut().retain(|_, (n, _)| *n < since);
+            self.settle();
         }
     }
 
@@ -191,13 +230,14 @@ mod tests {
 
     #[test]
     fn the_engine_is_set_right_by_the_page() {
-        for frames in [false, true] {
-            assert!(plays(false, 'L', frames), "the engine is one change behind");
-            assert!(plays(true, 'L', frames));
-            assert!(plays(true, '?', frames), "in doubt a speaker");
-            assert!(!plays(false, 'S', frames) && !plays(false, '?', frames), "nothing plays");
+        let plays = |engine, said: &str| plays(engine, said.chars());
+        for more in ["", "S", "?", "L"] {
+            assert!(plays(false, &format!("L{more}")), "the engine is one change behind");
+            assert!(plays(true, &format!("L{more}")) && plays(true, &format!("{more}L")));
+            assert!(plays(true, &format!("?{more}")) && plays(true, &format!("{more}?")), "in doubt a speaker");
         }
-        assert!(!plays(true, 'S', false), "all that plays was muted by the page");
-        assert!(plays(true, 'S', true), "but not what is in a frame");
+        assert!(plays(true, "") && plays(true, "--"), "nothing the script knows of");
+        assert!(!plays(false, "") && !plays(false, "S") && !plays(false, "S?"), "nothing plays");
+        assert!(!plays(true, "S") && !plays(true, "-S-S"), "all that plays was muted, in the page and in its frames");
     }
 }
