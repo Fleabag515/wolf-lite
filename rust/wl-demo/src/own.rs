@@ -26,6 +26,18 @@ pub fn key() -> &'static str {
     KEY.get_or_init(crate::random_name)
 }
 
+static KEY_ON_PORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// macOS: the pages come from a port, but what they ask for there has to bring the key all the
+/// same. WebKit does not say of every request which site it comes from, so its silence can't
+/// be taken for a yes (see `gate`). A website can't read the key: it is in no answer that it
+/// is let see.
+pub fn ask_for_key_on_port() {
+    KEY_ON_PORT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+pub(crate) fn key_on_port() -> bool {
+    KEY_ON_PORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The page, with the key in it for api.js.
 pub(crate) fn with_key(html: &str) -> String {
     html.replacen(r#"<script src="/api.js""#, &format!(r#"<script src="/api.js" data-key="{}""#, key()), 1)
