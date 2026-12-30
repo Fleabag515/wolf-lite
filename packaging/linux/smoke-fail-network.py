@@ -396,12 +396,14 @@ def click(): x("mousemove", 640, 500, "click", 1)
 
 
 def type_address(text):
+    bar = lambda: look("800x36+170+45", "rgb:-")
     click()
-    time.sleep(.2)
+    idle = still(bar)
     x("key", "ctrl+l")
-    time.sleep(.4)
-    x("type", "--delay", "15", text)
-    time.sleep(.3)
+    until(lambda: bar() != idle)
+    time.sleep(.4)  # (from here on the cursor blinks: there is nothing to compare)
+    x("type", "--delay", "15" if text.isascii() else "80", text)  # (a letter that no key has takes a while)
+    time.sleep(.5)
     x("key", "Return")
 
 
@@ -451,6 +453,8 @@ def a_server_that_never_answers():
     until(lambda: times("/hang") > n + 2)
     w.go(i, W + "/escape2")
     check("hang-leave-later", "and in one that showed a page before", w.titled(i, "page escape2"), w.tab(i))
+    still()  # (all that came before is over)
+    time.sleep(.5)
     i = w.open(H + "/stall")
     until(lambda: times("/stall"))
     check("stall-other-tab", "a page that stops halfway doesn't keep the next tab from loading", w.page("ok2", limit("stall-other-tab")), w.tabs())
@@ -604,19 +608,21 @@ def addresses_typed():
     PAGES["/dir/page"] = "<title>DIR</title>x"
     i = w.open(W + "/dir/page")
     w.titled(i, "DIR")
+    went = True
     for name, text, want in (("http-letters", "httpbin.org", r"https?://httpbin\.org(/|$)"), ("localhost", "localhost:3000", r"https?://localhost:3000(/|$)"), ("ipv6", "[::1]:8080", r"https?://\[::1\]:8080(/|$)"),
                              ("umlaut", "münchen.de", r"https?://(münchen|xn--mnchen-3ya)\.de(/|$)"), ("cyrillic", "пример.рф", r"https?://(пример\.рф|xn--e1afmkfd\.xn--p1ai)(/|$)"), ("capitals", "HTTP://EXAMPLE.COM/x", r"(?i)http://example\.com/x"),
                              ("question", "example.com?q=1", r"https?://example\.com/?\?q=1")):
-        was = w.tab(i).get("url")
+        was = w.tab(i).get("url", "")
         type_address(text)
         until(lambda: w.tab(i).get("url") != was, 5)
         now = w.tab(i).get("url", "")
+        went = went and now != was
         check("typed-" + name, f"{text}, typed as an address, opens that", re.match(want, now), now)
         w.close(i)
         i = w.open(W + "/dir/page")
         w.titled(i, "DIR")
     wrong = [p for h, p in asked if p.startswith("/dir/") and p != "/dir/page"]
-    check("typed-not-sent", "and is not asked of the site that was open", not wrong, wrong)
+    check("typed-not-sent", "and is not asked of the site that was open", went and not wrong, (went, wrong))
     type_address(f"{SITE}:{PORT}/local")
     check("typed-local-http", "an address in the local network without https opens by http", w.titled(i, "page local", limit("typed-local-http")), w.tab(i))
     w.quit("typed-end")
