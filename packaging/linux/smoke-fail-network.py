@@ -395,6 +395,13 @@ def next_tab(w, seconds=6):
 def click(): x("mousemove", 640, 500, "click", 1)
 
 
+def click_grey():
+    """On what is to be clicked in a page, once it is drawn (it is grey)."""
+    until(lambda: look("1x1+640+500", "-depth", "8", "rgb:-") == b"\xdd\xdd\xdd")
+    time.sleep(.3)
+    click()
+
+
 def type_address(text):
     bar = lambda: look("800x36+170+45", "rgb:-")
     click()
@@ -768,7 +775,7 @@ def downloads():
         "/d/dot": attachment('filename="."', b"dot"), "/d/hidden": attachment('filename="..%2f..%2fslash.txt"'), "/d/none": attachment("", b"\0\1\2none"), "/d/pack.zip": attachment("", b"PK\3\4none", "application/zip"), "/d/empty": attachment("filename=empty.txt", b""),
         "/d/tar": lambda r: (over.wait(.7), attachment("filename=a.tar.gz", r.path.encode())(r)),
         "/d/cut": lambda r: r.raw(BIG % b"cut", b"x" * 1000000, .5), "/d/reset": lambda r: (r.raw(BIG % b"reset", b"x" * 1000000, .5), r.reset()), "/d/slow": lambda r: r.raw(BIG % b"slow", *[b"x" * 50000, .5] * 160),
-        "/blank-link": "<title>LINK</title><a target=_blank href=/d/linked style='position:fixed;inset:0;font-size:90px'>file</a>", "/d/linked": attachment("filename=linked.txt"),
+        "/blank-link": "<title>LINK</title><a target=_blank href=/d/linked style='position:fixed;inset:0;font-size:90px;background:#ddd'>file</a>", "/d/linked": attachment("filename=linked.txt"),
     })
     w = Wolf()
     folder = w.home + "/Downloads"
@@ -802,21 +809,21 @@ def downloads():
     j = w.open(W + "/blank-link")
     w.titled(j, "LINK")
     n = len(w.tabs())
-    time.sleep(.4)
-    click()
+    click_grey()
     until(lambda: "linked.txt" in files(), 5)
     check("download-link-saved", "a link to a file that wants a tab of its own: saved", "linked.txt" in files(), files())
     check("download-link-tab", "and no empty tab is left", until(lambda: len(w.tabs()) == n, limit("download-link-tab")), w.tabs()[-1:])
 
-    until(lambda: not said_below(), 12)
     for name in ("cut", "reset"):
+        until(lambda: not said_below(), 15)  # (the line about the one before is there for 10 s)
         w.go(i, W + "/d/" + name)
         until(lambda: times("/d/" + name))
         w.api(f"/api/tabs/activate?id={i}")
         told = until(said_below, 6)
-        time.sleep(.3)
+        left = lambda: [f for f in files() if f.startswith(name)]
+        until(lambda: not left(), 3)
         w.shot("download-" + name)
-        left = [f for f in files() if f.startswith(name)]
+        left = left()
         check(f"download-{name}", "one that breaks off: it is said, and no half file is left", told and not left, (told, left))
     check("download-next", "and the next tab loads", next_tab(w))
     n = len(w.tabs())
@@ -869,8 +876,7 @@ def windows_and_links():
     def clicked(path, title="p"):
         i = w.open(W + path)
         w.titled(i, title)
-        time.sleep(.4)
-        click()
+        click_grey()
         return i
     for name, title, what in (("plain", "TARGET", "a script's window.open"), ("print", "PRINT", "an empty window that a script writes into"), ("later", "TARGET", "an empty window that is sent somewhere later"),
                               ("blob", "BLOB", "a window with what the page made itself (blob:)"), ("bloblink", "BLOBLINK", "a link to that")):
@@ -884,9 +890,9 @@ def windows_and_links():
         PAGES[f"/l/{name}"] = f"<title>p</title><a href='{href}' style='position:fixed;left:0;right:0;bottom:0;top:200px;background:#ddd'>x</a><h1>The page {name}"
         i = w.open(f"{W}/l/{name}")
         w.titled(i, "p")
-        time.sleep(.4)
+        until(lambda: look("1x1+640+500", "-depth", "8", "rgb:-") == b"\xdd\xdd\xdd")
         pic = look("1200x150+0+100", "rgb:-")
-        click()
+        click_grey()
         if name in ("mailto", "tel"):
             check(f"link-{name}-opens", "goes to the program for it", until(lambda: os.path.exists(home + "/handled") and href in open(home + "/handled").read(), limit(f"link-{name}-opens")))
         else:
