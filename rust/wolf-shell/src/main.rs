@@ -983,11 +983,11 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
-            .with_background_color(state.backdrop.page(url))
+            .with_background_color(state.backdrop.page(url, state.dim))
             .with_initialization_script(&init)
             .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
-            .with_initialization_script(&packed!("dim.js").text())
+            .with_initialization_script(&if cfg!(windows) { packed!("dim.js").text() } else { String::new() }) // (Linux: tab_events_linux.rs)
             .with_initialization_script(&packed!("youtube.js").text())
             .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
             .with_document_title_changed_handler(move |title| server.page_title(id, &title))
@@ -1007,7 +1007,8 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        let dim = format!("window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}", state.dim, state.dim_media, packed!("dim.js").text());
+        tab_events_linux::install(&webview, &dim, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
     }
     Ok((webview, guard))
@@ -1061,13 +1062,16 @@ impl Backdrop {
         }
     }
     /// The start page is a night sky; WolfLite's other pages follow the theme (--bg). Behind
-    /// a website it has to be white: many leave out to say so.
-    fn page(self, url: &str) -> wry::RGBA {
+    /// a website it has to be white: many leave out to say so. (White as it is when dimmed by
+    /// `dim` percent, or it would flash up between two pages.)
+    fn page(self, url: &str, dim: u8) -> wry::RGBA {
+        let white = (255 * (100 - dim.min(100) as u32) / 100) as u8;
         match own_page(url) {
             Some("/start") if wl_demo::is_private() => (0x1d, 0x14, 0x30, 255),
             Some("/start") => (0x07, 0x0a, 0x18, 255),
             Some(_) if self.dark => (0x13, 0x14, 0x16, 255),
-            _ => (255, 255, 255, 255),
+            Some(_) => (255, 255, 255, 255),
+            None => (white, white, white, 255),
         }
     }
 }
@@ -1507,6 +1511,7 @@ fn handle_command(
             DIM_NOW.store(dim_key(level, media), std::sync::atomic::Ordering::Relaxed);
             for e in tabs.values() {
                 e.run(&format!("window.__wlDim&&window.__wlDim({level},{media})"));
+                let _ = e.webview.set_background_color(state.backdrop.page(&e.webview.url().unwrap_or_default(), level));
             }
         }
 
@@ -1596,7 +1601,7 @@ fn handle_command(
 
         C::Backdrop { tab_id, url } => {
             if let Some(e) = tabs.get(&tab_id) {
-                let _ = e.webview.set_background_color(state.backdrop.page(&url));
+                let _ = e.webview.set_background_color(state.backdrop.page(&url, state.dim));
             }
         }
 
