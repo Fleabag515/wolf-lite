@@ -83,21 +83,33 @@ struct Page<'a> {
     bookmarked: bool,
 }
 
+/// `s` in small letters, in `out`, which is used again for the next one: a long history is
+/// gone through at every key.
+fn lowercase<'a>(s: &str, out: &'a mut String) -> &'a str {
+    out.clear();
+    if s.is_ascii() {
+        out.push_str(s);
+        out.make_ascii_lowercase();
+    } else {
+        out.push_str(&s.to_lowercase());
+    }
+    out
+}
+
 /// How well the typed words match a page, or None if one of them is missing.
 /// A site whose name starts with the first word ranks far ahead.
-fn match_boost(words: &[String], title: &str, core: &str) -> Option<u64> {
-    let title = title.to_lowercase();
-    let core_l = core.to_lowercase();
+fn match_boost(words: &[String], title: &str, core: &str, [a, b]: &mut [String; 2]) -> Option<u64> {
+    let (title, core_l) = (lowercase(title, a), lowercase(core, b));
     let mut boost = 1;
     for (i, w) in words.iter().enumerate() {
         if !title.contains(w.as_str()) && !core_l.contains(w.as_str()) {
             return None;
         }
-        if i == 0 && host_of(&core_l).starts_with(w.as_str()) {
+        if i == 0 && host_of(core_l).starts_with(w.as_str()) {
             boost = 8;
         } else if i == 0 && boost == 1 {
             let starts_word = |s: &str| s.split(|c: char| !c.is_alphanumeric()).any(|p| p.starts_with(w.as_str()));
-            if starts_word(&title) || starts_word(&core_l) {
+            if starts_word(title) || starts_word(core_l) {
                 boost = 2;
             }
         }
@@ -114,21 +126,18 @@ pub fn local(q: &str, history: &[HistoryEntry], bookmarks: &[&Bookmark], tabs: &
 
     // One entry per address: its visits (the ten newest count) and whether it is bookmarked.
     let mut pages: Vec<Page> = Vec::new();
-    let mut at: HashMap<&str, usize> = HashMap::new();
-    let mut counted: HashMap<&str, u32> = HashMap::new();
+    let mut at: HashMap<&str, (usize, u32)> = HashMap::new(); // (where it is, and its visits so far)
     for h in history {
         if split_prefix(&h.url).is_none_or(|(_, core)| is_local(core)) {
             continue;
         }
-        let n = counted.entry(&h.url).or_insert(0);
+        let (i, n) = at.entry(&h.url).or_insert_with(|| {
+            pages.push(Page { url: &h.url, title: &h.title, frecency: 0, bookmarked: false });
+            (pages.len() - 1, 0)
+        });
         *n += 1;
-        let w = if *n <= 10 { visit_weight(now.saturating_sub(h.ts)) } else { 0 };
-        match at.get(h.url.as_str()) {
-            Some(&i) => pages[i].frecency += w,
-            None => {
-                at.insert(&h.url, pages.len());
-                pages.push(Page { url: &h.url, title: &h.title, frecency: w, bookmarked: false });
-            }
+        if *n <= 10 {
+            pages[*i].frecency += visit_weight(now.saturating_sub(h.ts));
         }
     }
     for b in bookmarks {
@@ -136,7 +145,7 @@ pub fn local(q: &str, history: &[HistoryEntry], bookmarks: &[&Bookmark], tabs: &
             continue;
         }
         match at.get(b.url.as_str()) {
-            Some(&i) => {
+            Some(&(i, _)) => {
                 pages[i].frecency += 100;
                 pages[i].bookmarked = true;
                 if !b.title.is_empty() {
@@ -144,20 +153,21 @@ pub fn local(q: &str, history: &[HistoryEntry], bookmarks: &[&Bookmark], tabs: &
                 }
             }
             None => {
-                at.insert(&b.url, pages.len());
+                at.insert(&b.url, (pages.len(), 0));
                 pages.push(Page { url: &b.url, title: &b.title, frecency: 100, bookmarked: true });
             }
         }
     }
 
     let autofill = autofill(q, &pages);
+    let mut room = Default::default();
 
     let tabs: Vec<Item> = tabs
         .iter()
         .filter(|t| !t.active)
         .filter_map(|t| {
             let (_, core) = split_prefix(&t.url)?;
-            (!is_local(core) && match_boost(&words, &t.title, core).is_some()).then(|| Item {
+            (!is_local(core) && match_boost(&words, &t.title, core, &mut room).is_some()).then(|| Item {
                 kind: "tab",
                 title: if t.title.is_empty() { t.url.clone() } else { t.title.clone() },
                 url: t.url.clone(),
@@ -172,7 +182,7 @@ pub fn local(q: &str, history: &[HistoryEntry], bookmarks: &[&Bookmark], tabs: &
         .filter_map(|p| {
             let (_, core) = split_prefix(p.url)?;
             let title = if p.title == p.url { "" } else { p.title };
-            Some(((p.frecency + 1) * match_boost(&words, title, core)?, p))
+            Some(((p.frecency + 1) * match_boost(&words, title, core, &mut room)?, p))
         })
         .filter(|(_, p)| autofill.as_ref().is_none_or(|a| a.url != p.url))
         // A page that is open in a tab is offered once, as the tab to switch to.
