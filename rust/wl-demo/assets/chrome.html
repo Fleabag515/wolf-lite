@@ -43,7 +43,7 @@
   .tab.active::after { right: -10px; background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--chrome-bar) 10px); }
 
   .tab-fav { width: 16px; height: 16px; flex: 0 0 auto; display: grid; place-items: center; color: var(--text-3); }
-  .tab-fav img { width: 16px; height: 16px; border-radius: 3px; }
+  .tab-fav img, .tab-fav canvas { width: 16px; height: 16px; border-radius: 3px; display: block; }
   .tab-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--fs-sm); line-height: 16px;
                -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent); }
   .tab.active .tab-title { font-weight: var(--fw-medium); }
@@ -361,18 +361,79 @@ function favOrigin(u) {
   if (isInternal(u)) return 'wl';
   try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; }
 }
-function setFav(el, url) {
-  const o = favOrigin(url);
-  if (el.dataset.origin === o) return;
-  el.dataset.origin = o;
-  const slot = el.querySelector('.tab-fav');
-  if (o === 'wl') { slot.innerHTML = '<img src="/wolf-mark.svg" alt="">'; return; }
+const tooHard = new Set();   // sites whose icon took this page seconds to draw
+function setFav(el, t) {
+  // (a new number: the page has another icon)
+  const site = favOrigin(t.url), want = site + ' ' + (t.icon ?? '');
+  if (el.dataset.icon === want) return;
+  const slot = el.querySelector('.tab-fav'), before = el.dataset.site;
+  el.dataset.icon = want;
+  el.dataset.site = site;
+  clearTimeout(el.favTimer);
+  if (site === 'wl') { slot.innerHTML = '<img src="/wolf-mark.svg" alt="">'; return; }
+  // Another site: the old icon goes at once. The same: it stays until the new one is there.
+  if (before !== site || tooHard.has(site)) slot.innerHTML = icon('globe');
+  if (!site || tooHard.has(site)) return;
+  // If the page has said nothing yet it is given time to. (Where no script runs, it never does.)
+  el.favTimer = setTimeout(loadFav, t.icon == null ? 3000 : 0, el, t.id, site, want);
+}
+async function loadFav(el, id, site, want) {
+  const still = () => el.isConnected && el.dataset.icon === want, slot = el.querySelector('.tab-fav');
+  let d;
+  try { d = await api('/api/tabs/icon?id=' + id); } catch { return; }
+  if (!still() || d.site !== site) return;
+  for (const address of d.icons) {
+    const pic = await loadPicture(address, site);
+    if (!still()) return;
+    if (tooHard.has(site)) break;
+    if (pic) { slot.replaceChildren(pic); return; }
+  }
   slot.innerHTML = icon('globe');
-  if (!o) return;
-  const img = new Image();               // swap in the site icon only once it loads
-  img.alt = '';
-  img.onload = () => { if (el.dataset.origin === o && img.naturalWidth) slot.replaceChildren(img); };
-  img.src = o + '/favicon.ico';
+}
+/* A website's picture, drawn once at the size of a tab's icon; null if there is none. The
+   address is the website's choice: it is the src of an <img>, never part of any HTML. That is
+   in a frame of its own, because one that goes on loading for ever only ends with that. */
+function loadPicture(address, site) {
+  return new Promise((done) => {
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    document.body.append(frame);
+    const img = frame.contentDocument.createElement('img');
+    // Does it hold up the toolbar? Then this comes late. (It may be drawn only after it is here.)
+    let last = performance.now();
+    const look = () => {
+      const now = performance.now();
+      if (now - last > 2000) tooHard.add(site);
+      last = now;
+    };
+    const watch = setInterval(look, 200);
+    const end = (pic) => {
+      look();
+      clearTimeout(limit);
+      frame.remove();
+      setTimeout(() => {
+        look();
+        clearInterval(watch);
+        if (pic && tooHard.has(site) && pic.isConnected) pic.parentNode.innerHTML = icon('globe');
+      }, 1000);
+      done(pic);
+    };
+    const limit = setTimeout(end, 10000, null);
+    img.onerror = () => end(null);
+    img.onload = () => {
+      const w = img.naturalWidth, h = img.naturalHeight, pic = document.createElement('canvas');
+      if (!(w >= 1 && h >= 1 && w <= 2048 && h <= 2048)) return end(null);
+      const size = pic.width = pic.height = 16 * Math.max(2, Math.ceil(devicePixelRatio)), scale = size / Math.max(w, h);
+      try {
+        const c = pic.getContext('2d');
+        c.imageSmoothingQuality = 'high';
+        c.drawImage(img, (size - w * scale) / 2, (size - h * scale) / 2, w * scale, h * scale);
+      } catch { return end(null); }
+      end(pic);
+    };
+    img.referrerPolicy = 'no-referrer';
+    img.src = address;
+  });
 }
 function makeTab(t) {
   const el = document.createElement('div');
@@ -408,7 +469,7 @@ function renderTabs() {
     el.classList.toggle('split', t.split);
     el.classList.toggle('asleep', t.asleep);
     el.setAttribute('aria-selected', t.active);
-    setFav(el, t.url);
+    setFav(el, t);
   }
   for (const [id, el] of tabEls) if (!seen.has(id)) { tabEls.delete(id); removeTabEl(el); }
   // A reopened tab goes back between the others: put any that is out of place in order

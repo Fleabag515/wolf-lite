@@ -932,6 +932,7 @@ impl Win {
         let there = !crashed && self.watch.check(&self.chrome);
         if if crashed { self.watch.crashed() } else { self.watch.is_gone() } {
             eprintln!("WolfLite: the toolbar was gone; making another one");
+            self.state.server.toolbar_lost();
             (self.state.overlay, self.state.overlay_h) = (None, 0);
             match make_toolbar(&self.window, &mut self.state) {
                 Ok(new) => self.chrome = new,
@@ -979,6 +980,7 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         if tor {
             blocking_linux::ask_only_tor(&chrome);
         }
+        blocking_linux::no_cookies(&chrome, &engine_dir(private));
         // (The scheme can only be registered once there is a webview, and has to be before
         // the first one loads anything.)
         scheme_linux::install(&chrome, &url, &state.server);
@@ -1003,6 +1005,15 @@ fn page_script(unblocked: &[String]) -> String {
 /// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `install_bridge`.)
 fn port_for_scripts() -> String {
     if cfg!(target_os = "linux") { String::new() } else { format!("window.WL_PORT={PORT};") }
+}
+
+/// How a message of icon.js begins. Then come the origin of its page, a new line, and the
+/// address of the icon the page declares (or nothing).
+const ICON_REPORT: &str = "wlicon";
+
+/// The origin and the icon's address in such a message, unless it is longer than one can be.
+fn icon_report(said: &str) -> Option<(&str, &str)> {
+    said.strip_prefix(ICON_REPORT).filter(|s| s.len() < 103_000)?.split_once('\n')
 }
 
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
@@ -1031,6 +1042,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_initialization_script(&packed!("dim.js").text())
             .with_initialization_script(&packed!("youtube.js").text())
             .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
+            .with_initialization_script(&if cfg!(windows) { packed!("icon.js").text() } else { String::new() }) // (Linux: tab_events_linux.rs)
             .with_document_title_changed_handler(move |title| server.page_title(id, &title))
             .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone(), guard.clone())),
         window,
@@ -1040,16 +1052,27 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         // A page that changed its own address (YouTube going to the next video) counts as a
         // visit; a jump within the page only changes the tab's address.
-        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        let (win, opens, moves, icons) = (state.id, state.server.clone(), state.server.clone(), state.server.clone());
+        let icon = move |page: &str, said: &str| {
+            if let Some((_, icon)) = icon_report(said) {
+                icons.page_icon(id, page, icon);
+            }
+        };
+        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), icon);
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
     {
-        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
+        let (win, opens, moves, icons) = (state.id, state.server.clone(), state.server.clone(), state.server.clone());
+        // (The page can't say this itself. The one the tab shows by now may be another one.)
+        let icon = move |said: &str| {
+            if let Some((page, icon)) = icon_report(said) {
+                icons.page_icon(id, page, icon);
+            }
+        };
         scheme_linux::install(&webview, url, &state.server);
         install_bridge(&webview, id, state.proxy.clone(), guard.clone(), state.server.clone());
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed, icon);
         blocking_linux::install(&webview);
     }
     Ok((webview, guard))
@@ -1613,7 +1636,7 @@ fn handle_command(
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
                     let (win, server) = (state.id, state.server.clone());
-                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {});
+                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {}, |_, _| {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }
@@ -1875,6 +1898,17 @@ fn leave_fullscreen(window: &tao::window::Window, chrome: &wry::WebView, tabs: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_page_says_about_its_icon() {
+        assert_eq!(icon_report("wliconhttps://a.test\nhttps://b.test/i.png"), Some(("https://a.test", "https://b.test/i.png")));
+        assert_eq!(icon_report("wliconhttps://a.test\n"), Some(("https://a.test", "")));
+        assert_eq!(icon_report("wliconhttps://a.test\nx\ny"), Some(("https://a.test", "x\ny")));
+        for no in ["", "wlicon", "wlicon\u{e9}", "wlclick\nx", "xwlicona\nb"] {
+            assert_eq!(icon_report(no), None, "{no}");
+        }
+        assert_eq!(icon_report(&format!("wlicona\n{}", "x".repeat(103_000))), None);
+    }
 
     #[test]
     fn a_window_for_a_dropped_tab_is_where_it_can_be_moved_again() {

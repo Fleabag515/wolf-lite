@@ -340,6 +340,9 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
+| `smoke-icons.py` | Tabs show the icon their page declares; no page can misuse that; nothing of private windows is left on disk or goes around Tor |
+
+**Icons in tabs** (all systems): `wolf-shell/assets/icon.js` in the page says which one it declares, `wl-demo/src/tab_icon.rs` decides whether that address may be loaded, and `setFav` in `chrome.html` asks `/api/tabs/icon` for it and draws it; a site whose icon made the toolbar hang gets none until WolfLite ends.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

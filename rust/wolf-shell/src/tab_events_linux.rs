@@ -4,18 +4,33 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::prelude::*;
+use gtk::{gio, prelude::*};
+use javascriptcore::ValueExt;
 use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use wl_demo::packed;
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
 use crate::scheme_linux;
 
+/// Where icon.js runs: the page's own scripts can't reach it.
+const ICON_WORLD: &str = "wolflite";
+
 /// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
 /// page changes its own address (`visit` as in [`crate::address_change`]).
-/// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+/// `allowed(url)`: may the page go there? `icon`: icon.js in the page said this.
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static, icon: impl Fn(&str) + 'static) {
     let page = webview.webview();
+    // (Neither the page nor a frame in it can see this handler.)
+    if let Some(m) = page.user_content_manager() {
+        m.connect_script_message_received(Some("wlIcon"), move |_, said| {
+            if let Some(said) = said.js_value().filter(ValueExt::is_string) {
+                icon(&said.to_string());
+            }
+        });
+        m.register_script_message_handler_in_world("wlIcon", ICON_WORLD);
+    }
+    let icon_script = packed!("icon.js").text();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
         s.set_javascript_can_open_windows_automatically(true);
@@ -92,7 +107,15 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
                     page.stop_loading();
                 }
             }
-            LoadEvent::Committed => *shown.borrow_mut() = to,
+            LoadEvent::Committed => {
+                // (Not given to the user content manager: windows that the page opens share that,
+                // and would speak for the tab.)
+                if to.starts_with("http") {
+                    g.ran();
+                    page.evaluate_javascript(&icon_script, Some(ICON_WORLD), None, gio::Cancellable::NONE, |_| {});
+                }
+                *shown.borrow_mut() = to;
+            }
             _ => {}
         }
     });
