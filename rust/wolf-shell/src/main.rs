@@ -977,10 +977,9 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let mut context = context.borrow_mut();
     let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
-    let builder = builder.with_navigation_handler(allowed);
+    let builder = builder.with_url(url).with_navigation_handler(allowed);
     let webview = attach(
         builder
-            .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
@@ -1009,6 +1008,10 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         scheme_linux::install(&webview, url, &state.server);
         tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
+        // (Not with the builder's `with_url`: wry loads the first pages of all webviews one after
+        // another, so a site that hangs would keep every other new tab from loading, for good if
+        // its tab is closed meanwhile.)
+        webview.load_url(url)?;
     }
     Ok((webview, guard))
 }
