@@ -68,11 +68,10 @@
   .tab.narrow:not(.active) .tab-close { display: none; }
   .tab.narrow .tab-title { display: none; }
   .tab.narrow .tab-in { justify-content: center; padding: 0 4px; }
-  .tab.narrow.sound:not(.active, .split) .tab-in { padding-right: 24px; }
+  /* (there is room for two: the site's icon stays, and the speaker takes the place of the other) */
+  .tab.narrow.sound .tab-in { padding-right: 24px; }
+  .tab.narrow.sound :is(.tab-close, .tab-split) { display: none; }
   .tab.narrow .tab-sound { right: 3px; }
-  .tab.narrow.sound:is(.active, .split) .tab-fav { visibility: hidden; }   /* no room for both */
-  .tab.narrow.active .tab-sound { right: auto; left: calc(50% - 24px); }
-  .tab.narrow.split .tab-sound { right: auto; left: calc(50% - 22px); }
 
   /* a tab that is dragged, and where it would go */
   .tab.dragging { opacity: .4; }
