@@ -98,6 +98,22 @@ pub fn linux_candidates(home: &Path, config: &Path) -> Vec<Candidate> {
     ]
 }
 
+/// macOS locations: everything is in ~/Library/Application Support. (Safari's data is out of
+/// reach: the system lets no other program read it.)
+pub fn macos_candidates(home: &Path) -> Vec<Candidate> {
+    let all = home.join("Library/Application Support");
+    vec![
+        cand("chrome", "Google Chrome", all.join("Google/Chrome"), false, false),
+        cand("chromium", "Chromium", all.join("Chromium"), false, false),
+        cand("edge", "Microsoft Edge", all.join("Microsoft Edge"), false, false),
+        cand("brave", "Brave", all.join("BraveSoftware/Brave-Browser"), false, false),
+        cand("vivaldi", "Vivaldi", all.join("Vivaldi"), false, false),
+        cand("opera", "Opera", all.join("com.operasoftware.Opera"), false, true),
+        cand("firefox", "Firefox", all.join("Firefox"), true, false),
+        cand("librewolf", "LibreWolf", all.join("librewolf"), true, false),
+    ]
+}
+
 fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from)
 }
@@ -111,6 +127,9 @@ fn os_candidates() -> Vec<Candidate> {
         }
     } else {
         let Some(home) = env_dir("HOME") else { return vec![] };
+        if cfg!(target_os = "macos") {
+            return macos_candidates(&home);
+        }
         let config = env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
         linux_candidates(&home, &config)
     }
