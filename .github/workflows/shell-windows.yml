@@ -1,0 +1,83 @@
+name: shell-windows
+# Starts the real WolfLite on Windows and drives it (packaging/windows/smoke.ps1), then installs
+# and uninstalls it (test-install.ps1).
+#
+# To run this for a branch without a pull request, push it to wintest/NAME as well:
+#   git push origin HEAD:refs/heads/wintest/NAME
+on:
+  push:
+    branches: [main, "wintest/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shell-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: The WebView2 runtime is there (or is installed)
+        shell: pwsh
+        run: |
+          function Get-Version {
+            $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($k in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id") {
+              $pv = (Get-ItemProperty -Path $k -Name pv -ErrorAction SilentlyContinue).pv
+              if ($pv -and $pv -ne '0.0.0.0') { return $pv }
+            }
+          }
+          if (-not (Get-Version)) {
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+            Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+          }
+          $v = Get-Version
+          if (-not $v) { Write-Host '::error::no WebView2 runtime'; exit 1 }
+          "WebView2 $v on $((Get-CimInstance Win32_OperatingSystem).Caption)"
+
+      - name: Build
+        working-directory: rust
+        run: cargo build --release -p wolf-shell
+
+      - name: It runs without the C++ runtime being installed
+        shell: bash
+        run: |
+          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
+
+      - name: Start-up test
+        shell: pwsh
+        timeout-minutes: 15
+        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
+
+      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
+        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
+
+      - name: Upload what it printed, its small data files and pictures of the desktop
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke
+          path: |
+            out/**
+            !out/work/**
+          if-no-files-found: warn
+
+      # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
+      - name: Unit tests of the parts that are different on Windows
+        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
+        working-directory: rust
+        run: cargo test -p wolf-shell -p wl-channel
