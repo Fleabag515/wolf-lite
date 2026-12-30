@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Headless test of the tabs: that they load whatever the others do, and that one whose page's
+process has died can be used again.
+
+Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
+    smoke-tabs.py <path-to-wolf-shell> [<folder for screenshots>]
+Needs xdotool and ImageMagick. Uses a throwaway data folder, and WOLFLITE_TEST_HTTP to look inside."""
+import http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+from urllib.parse import quote, urlsplit
+from urllib.request import ProxyHandler, build_opener
+
+BIN = os.path.abspath(sys.argv[1])
+SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
+OWN = "wolf://localhost"
+direct = build_opener(ProxyHandler({}))  # (never by way of a proxy)
+fails = 0
+
+
+def check(what, ok, more=""):
+    global fails
+    fails += not ok
+    print(("PASS: " if ok else "FAIL: ") + what + ("" if ok or more == "" else f"  ({more})"), flush=True)
+    return ok
+
+
+def until(f, seconds=12):
+    end = time.time() + seconds
+    while not (r := f()) and time.time() < end:
+        time.sleep(0.1)
+    return r
+
+
+# ---------------------------------------------------------------- the website
+asked_for, said = [], {}
+let_go = threading.Event()  # what is under /held is only answered after this
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a): pass
+
+    def do_POST(self):
+        self.answer(self.rfile.read(int(self.headers.get("content-length") or 0)).decode())
+
+    def do_GET(self): self.answer("")
+
+    def answer(self, body):
+        path, more = urlsplit(self.path).path, {}
+        asked_for.append(path)
+        out = f"<title>{path}</title><p>This is {path}</p>"
+        if path.startswith("/held"):
+            let_go.wait(100)
+        elif path == "/said":
+            r = json.loads(body)
+            said[r["at"]] = r["text"]
+        elif path == "/slow-picture":
+            out += "<img src=/held-picture>"
+        elif path.startswith("/many"):
+            out += "<script>onload=()=>fetch('/said',{method:'POST',body:JSON.stringify({at:location.pathname,text:document.body.innerText.trim()})})</script>"
+        elif path == "/no-scripts":
+            more = {"Content-Security-Policy": "sandbox"}
+        out = out.encode()
+        try:
+            self.send_response(200)
+            for k, v in {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(out)), "Cache-Control": "no-store", **more}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(out)
+        except OSError:  # (its tab was closed)
+            self.close_connection = True
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+server.daemon_threads = True
+threading.Thread(target=server.serve_forever, daemon=True).start()
+W = f"http://127.0.0.1:{server.server_port}"
+
+
+# ---------------------------------------------------------------- WolfLite
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+T = tempfile.mkdtemp(prefix="wl-tabs-")
+PORT = free_port()
+os.mkdir(T + "/run", 0o700)
+env = {k: v for k, v in os.environ.items() if k not in ("WOLFLITE_PORT", "WOLFLITE_HIDDEN")}
+env |= {"WOLFLITE_DATA_DIR": T + "/data", "XDG_RUNTIME_DIR": T + "/run", "WOLFLITE_TEST_HTTP": str(PORT), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
+        "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
+log = open(T + "/log", "w+")
+app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+def api(path):
+    try:
+        return json.load(direct.open(f"http://127.0.0.1:{PORT}{path}", timeout=8))
+    except Exception:
+        return {}
+
+
+def tabs(): return api("/api/tabs").get("tabs", [])
+def tab(i): return next((t for t in tabs() if t["id"] == i), {})
+def front(): return next((t for t in tabs() if t["active"]), {})
+def open_tab(url): return api("/api/tabs/new?url=" + quote(url, safe="")).get("tab_id")
+def close_tab(i): api(f"/api/tabs/close?id={i}")
+def go(i, url): api(f"/api/tabs/navigate?id={i}&url=" + quote(url, safe=""))
+def titled(i, title): return until(lambda: tab(i).get("title") == title)
+def asked(path, times=1): return until(lambda: asked_for.count(path) >= times)
+def x(*a): subprocess.run(["xdotool", *map(str, a)], capture_output=True)
+
+
+def shot(name):
+    if SHOTS:
+        subprocess.run(["import", "-window", "root", f"{SHOTS}/smoke-tabs-{name}.png"])
+
+
+def drawn():
+    """Is there anything in the window, under the toolbar? (An empty page has one color.)"""
+    r = subprocess.run("import -window root png:- | convert png:- -crop 1000x500+140+200 +repage -colorspace Gray -format '%[fx:standard_deviation]' info:", shell=True, capture_output=True)
+    return float(r.stdout or 0) > 0.01
+
+
+def pages():
+    """The processes of its pages, the oldest first. That one is the toolbar's."""
+    parent, found = {}, []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            stat = open(f"/proc/{p}/stat").read()
+        except OSError:
+            continue
+        name, rest = stat[stat.index("(") + 1:stat.rindex(")")], stat[stat.rindex(")") + 2:].split()
+        parent[int(p)] = int(rest[1])
+        if name.startswith("WebKitWebProces") and rest[0] != "Z":
+            found.append((int(rest[19]), int(p)))
+
+    def ours(p):
+        while p in parent:
+            if p == app.pid: return True
+            p = parent[p]
+        return False
+    return [p for _, p in sorted(found) if ours(p)]
+
+
+def kill_pages():
+    """All but the toolbar's."""
+    for p in pages()[1:]:
+        try:
+            os.kill(p, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+try:
+    check("WolfLite starts", until(lambda: tabs(), 40))
+    until(lambda: front().get("title") == "WolfLite start", 30)
+    check("the start page is drawn", until(drawn))
+
+    # ------------------------------------------------------------ the tab that is kept ready
+    if check("a tab is kept ready", until(lambda: len(pages()) >= 3, 40), pages()):
+        kill_pages()
+        t = open_tab(OWN + "/start")
+        check("its process has died: the next new tab isn't empty", t and until(lambda: front().get("id") == t) and until(drawn), front())
+        shot("ready")
+
+    # ------------------------------------------------------------ a page whose process has died
+    t = open_tab(W + "/one")
+    titled(t, "/one")
+    go(t, W + "/two")
+    check("a typed address", titled(t, "/two"), tab(t))
+
+    def again(do, done):
+        """(Once more if nothing comes of it: until the engine notices that the process has died,
+        it is still sent there. One too many does nothing: there is no page further back.)"""
+        for _ in range(4):
+            do()
+            if until(done, 4):
+                return True
+
+    def act(what, path, times): return again(lambda: api("/api/tabs/action?action=" + what), lambda: asked_for.count(path) >= times)
+
+    kill_pages()
+    check("its process has died: reload brings the page back", act("reload", "/two", 2))
+    kill_pages()
+    check("back too", act("back", "/one", 2))
+    until(lambda: tab(t).get("title") == "/one")
+    seen = asked_for.count("/two")  # (it may have been asked for once more than that)
+    kill_pages()
+    check("forward too", act("fwd", "/two", seen + 1))
+    until(lambda: tab(t).get("title") == "/two")
+    kill_pages()
+    check("and so does a typed address", again(lambda: go(t, W + "/typed"), lambda: tab(t).get("title") == "/typed"), tab(t))
+    go(t, W + "/no-scripts")
+    titled(t, "/no-scripts")
+    check("a page without scripts: reload", act("reload", "/no-scripts", 2))
+    go(t, W + "/left")
+    check("and a typed address", titled(t, "/left"), tab(t))
+    shot("end")
+
+    # ------------------------------------------------------------ each loads by itself
+    a = open_tab(W + "/slow-picture")
+    check("a page whose picture doesn't come", asked("/held-picture"))
+    b = open_tab(W + "/meanwhile")
+    check("another tab loads in the meantime", titled(b, "/meanwhile"), tab(b))
+    c = open_tab(W + "/held-page")
+    check("so does one whose site doesn't answer", asked("/held-page"))
+    d = open_tab(W + "/never-seen")
+    for i in (c, a, d):
+        close_tab(i)
+    b = open_tab(W + "/after")
+    check("those were closed: the next tab loads", titled(b, "/after"), tab(b))
+    c = open_tab(OWN + "/about")
+    check("one of WolfLite's own pages does too", titled(c, "WolfLite — about"), tab(c))
+    visits = [h["url"] for h in api("/api/history").get("items", [])]
+    check("the history has what was loaded, once, and not what never came", visits.count(W + "/after") == 1 and W + "/held-page" not in visits, visits)
+    let_go.set()
+
+    many = {open_tab(W + f"/many-{i}"): f"/many-{i}" for i in range(8)}
+    check("many tabs at once: each gets its page", until(lambda: len(said) == len(many), 40), said)
+    check("and only that", all(said.get(p) == f"This is {p}" for p in many.values()) and all(titled(i, p) for i, p in many.items()), said)
+    for i in many:
+        close_tab(i)
+
+    check("WolfLite still runs", app.poll() is None and tabs())
+    api("/api/window/close")
+    try:
+        app.wait(15)
+        check("and closes", app.returncode == 0, app.returncode)
+    except subprocess.TimeoutExpired:
+        check("and closes", False)
+    log.seek(0)
+    bad = [l for l in log if "CRITICAL" in l or "panicked" in l]
+    check("no complaints from the engine", not bad, bad[:3])
+finally:
+    let_go.set()
+    if fails:
+        log.seek(0)
+        print("--- its messages:\n" + log.read()[-3000:])
+        shot("failed")
+    if app.poll() is None:
+        app.kill()
+        app.wait()
+    shutil.rmtree(T, ignore_errors=True)
+print("TABS TEST OK" if not fails else f"TABS TEST FAILED ({fails})")
+sys.exit(1 if fails else 0)
