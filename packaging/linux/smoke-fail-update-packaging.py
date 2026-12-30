@@ -50,7 +50,7 @@ KNOWN_FAILING = {
     "27-leftover": "half a download stays until the next click on Update",
     "27-swap": "killed while it replaces itself: an empty wolf-shell",
     "28-hung": "a version is taken for good after 20 seconds, whatever its windows did",
-    "28-slow": "the old version closes late: the new one has given up, nothing runs",
+    "28-slow": "sometimes: the new version leaves everything to the old one, which then closes: nothing runs, no message",
 }
 # ================================================================================================
 
@@ -79,7 +79,8 @@ def check(id, what, ok, more=""):
     known = id in KNOWN_FAILING
     state = ("ok" if ok else "known failing" if known else "FAIL")
     results[id] = state
-    note = "" if ok and not known else "  (works now: take it off KNOWN_FAILING)" if ok else f"  ({str(more)[:400]})"
+    now = "this time; it goes wrong only sometimes" if KNOWN_FAILING.get(id, "").startswith("sometimes") else "works now: take it off KNOWN_FAILING"
+    note = "" if ok and not known else f"  ({now})" if ok else f"  ({str(more)[:400]})"
     say(f"{state}: [{id}] {what}{note}")
     return ok
 
@@ -265,7 +266,10 @@ class App:
         self.port = free_port()
         self.manifest = manifest or f"/{name}/latest.json"
         self.url = self.manifest if "://" in self.manifest else SITE + self.manifest
-        self.env = {**BASE, "XDG_RUNTIME_DIR": str(self.run), "WOLFLITE_DATA_DIR": str(self.data), "WOLFLITE_TEST_HTTP": str(self.port), "WOLF_UPDATE_URL": self.url, **env}
+        self.env = {**BASE, "XDG_RUNTIME_DIR": str(self.run), "WOLFLITE_DATA_DIR": str(self.data), "WOLFLITE_TEST_HTTP": str(self.port), "WOLF_UPDATE_URL": self.url,
+                    # (Else it looks for a WolfLite from before there was a channel on port 8090, and leaves
+                    # everything to one that another test runs there. Nobody has this port.)
+                    "WOLFLITE_PORT": str(free_port()), **env}
         self.log = open(self.dir / "log", "a+")
 
     def spawn(self, *args, exe=None):
@@ -644,35 +648,34 @@ def slow_to_close():
     """The old version takes longer to close than the new one waits"""
     new = KEYED.read_bytes() + b"\0"
 
-    def children(pid):
-        kids = []
+    def successor(pid):
         for f in Path(f"/proc/{pid}/task").glob("*/children"):
             try:
-                kids += map(int, f.read_text().split())
+                for kid in f.read_text().split():
+                    if b"--after-update" in Path(f"/proc/{kid}/cmdline").read_bytes():
+                        return int(kid)
             except OSError:
                 pass
-        return set(kids)
 
     for n in range(4):
         a = App(f"slow{n}", KEYED).start()
         old = a.pids()[0]
-        had = children(old)
         threading.Thread(target=lambda: a.get(new), daemon=True).start()
-        fresh = until(lambda: children(old) - had, 30, 0.001)
+        fresh = until(lambda: successor(old), 30, 0.001)
         kill([old], signal.SIGSTOP)
         time.sleep(0.5)
-        if fresh and old in a.pids():
+        if fresh and {old, fresh} <= set(a.pids()):
             break
         a.end()  # (it had closed already)
     else:
         raise RuntimeError("the old version could not be held up")
-    until(lambda: a.pids() == [old], 20)  # (the new one may give up)
-    message = any("WolfLite can't start" in sh("xdotool", "search", "--onlyvisible", "--pid", p, "getwindowname").stdout for p in fresh)
+    window = lambda: sh("xdotool", "search", "--onlyvisible", "--name", "^WolfLite can't start$").stdout.strip()
+    until(lambda: window() or a.pids() == [old], 17.5, 0.5)  # (it waits for 15 seconds, and then asks the old one)
     kill([old], signal.SIGCONT)
     until(lambda: old not in a.pids(), 15)
-    until(a.answers, 8)
-    now = a.pids()
-    check("28-slow", "the old version takes 20 seconds to close: one WolfLite runs in the end, or a message shows", len(now) == 1 and a.answers() or message, f"running: {now}, message: {message}")
+    until(lambda: a.answers() or window(), 12, 0.5)
+    now, message = a.pids(), window()
+    check("28-slow", "the old version takes 18 seconds to close: one WolfLite runs in the end, or a message shows", len(now) == 1 and a.answers() or message, f"running: {now}, message: {message}, {a.said()[-300:]}")
     a.end()
 
 
