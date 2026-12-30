@@ -415,6 +415,8 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 }
 
 fn main() {
+    // (asked now, because later there may be another file, or none, in the program's place)
+    let _ = wl_update::running_binary();
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
@@ -1225,6 +1227,35 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
     }
 }
 
+/// In a window of its own, which nothing waits for.
+fn say_no_private_window(window: &tao::window::Window, why: &std::io::Error) {
+    const TITLE: &str = "No private window";
+    let text = format!("WolfLite could not start its program again to open a private window. It may have been moved, removed or updated.\n\nClose WolfLite, start it again and try once more.\n\n({why})");
+    if is_hidden() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        let d = gtk::MessageDialog::new(Some(window.gtk_window()), gtk::DialogFlags::DESTROY_WITH_PARENT, gtk::MessageType::Error, gtk::ButtonsType::Close, TITLE);
+        d.set_title(TITLE);
+        d.set_secondary_text(Some(&text));
+        d.connect_response(|d, _| unsafe { d.destroy() });
+        d.show();
+    }
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), MB_OK | MB_ICONERROR) };
+    });
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (TITLE, text);
+}
+
 /// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
 fn sync_start_menu(on: bool) {
     if is_test_copy() {
@@ -1645,6 +1676,7 @@ fn handle_command(
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached(&exe, &args)) {
                 eprintln!("WolfLite: could not open a private window: {e}");
+                say_no_private_window(window, &e);
             }
         }
 
