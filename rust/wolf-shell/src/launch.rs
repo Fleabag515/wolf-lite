@@ -47,14 +47,15 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             eprintln!("WolfLite: no channel for other windows: {e}");
             None
         }
-        // Two would get in each other's way in the same data folder. Elsewhere the port shows
-        // whether it is really there.
-        #[cfg(target_os = "linux")]
-        Entered::Unreachable(why) => return Err(io::Error::other(why)),
-        #[cfg(not(target_os = "linux"))]
+        // Two would get in each other's way in the same data folder, and on Windows the web
+        // engine refuses to start for the second.
         Entered::Unreachable(why) => {
-            eprintln!("WolfLite: is one running already? {why}");
-            None
+            // (Perhaps it is only hard to reach that way.)
+            #[cfg(not(target_os = "linux"))]
+            if let port::Claim::HandedOver = port::claim(|p| hand_over(p, asked))? {
+                return Ok(Start::HandedOver);
+            }
+            return if which().has_ended() { start(asked) } else { Err(io::Error::new(port::HANGS, why)) };
         }
         Entered::Unknown(why) => {
             eprintln!("WolfLite: is one running already? {why}");
