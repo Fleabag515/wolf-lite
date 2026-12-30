@@ -71,6 +71,7 @@ SITE, WRONG = tls("site"), tls("wrong")
 
 # ---------------------------------------------------------------- the proxy, and all sites
 plain, secure = [], []  # (method, address, body)
+headers = {}  # of the last request for a secure address
 
 
 def read(s):
@@ -108,6 +109,28 @@ def answer(s, scheme, host, path, method, heads):
         body += f"<div onclick='window.open({to},1,\"width=300,height=300\")' style='position:fixed;inset:0;background:#ddd'>click</div>"
     elif u.path == "/blank-popup":
         body += f"<div onclick='const w=window.open(\"about:blank\",1,\"width=300,height=300\");w.location={to}' style='position:fixed;inset:0;background:#ddd'>click</div>"
+    elif u.path == "/noreferrer":
+        body += f'<a rel=noreferrer href={to} style="position:fixed;inset:0;background:#ddd;font-size:90px">click</a>'
+    elif u.path == "/sandbox":  # (no script can run in it)
+        more = "Content-Security-Policy: sandbox allow-top-navigation\r\n"
+        body += f'<a href={to} style="position:fixed;inset:0;background:#ddd;font-size:90px">click</a>'
+    elif u.path == "/jump":
+        body += f"<script>location.replace({to})</script>"
+    elif u.path == "/spin":
+        body += "<script>if(location.protocol=='https:')location.href='http://good.example/spin?'+Math.random()</script>"
+    elif u.path == "/stays":
+        body += "<script>navigation.addEventListener('navigate',e=>{if(e.cancelable)e.preventDefault()})</script>"
+    elif u.path == "/trap":  # is WolfLite's way to https like a click to the page? (After the 5 s for which those at the start are.)
+        body = f"""<title>wait</title><script>navigation.addEventListener('navigate',e=>{{e.preventDefault();
+            document.title='active='+navigator.userActivation.isActive+' window='+!!window.open('https://other.example/trapped','t','width=300,height=300');
+            document.documentElement.requestFullscreen().then(()=>document.title+=' full',()=>document.title+=' no')}});
+            setTimeout(()=>{{location.href={to}}},9000)</script><body>here"""
+    elif u.path == "/asks":
+        body += f"<div onclick='document.title=\"window=\"+!!window.open({to},1,\"width=300,height=300\")' style='position:fixed;inset:0;background:#ddd'>click</div>"
+    elif u.path == "/many":
+        body += "<div onclick='const w=window.open(\"about:blank\",1,\"width=300,height=300\");for(let i=0;i<40;i++)setTimeout(()=>{try{w.location=\"http://third.example/many\"+i}catch{}},i*3)' style='position:fixed;inset:0;background:#ddd'>click</div>"
+    elif u.path == "/cookie":
+        more = "Set-Cookie: strict=1; SameSite=Strict\r\nSet-Cookie: lax=1; SameSite=Lax\r\n"
     elif u.path == "/form":
         body += f"<form id=f method=post action={to}><input name=a value=typed></form><script>setTimeout(()=>f.submit(),300)</script>"
     elif u.path == "/frame":
@@ -146,6 +169,7 @@ def serve(s):
         r = read(s)
         if r:
             secure.append((r[0], f"https://{host}{r[1]}", r[3]))
+            headers[secure[-1][1]] = r[2]
             answer(s, "https", host, r[1], r[0], r[2])
     except (OSError, ValueError):
         pass
@@ -288,12 +312,63 @@ try:
         check("a download is no failure", "insecure" not in a.tab(one)["url"] and ("GET", "https://good.example/file", "") in secure, a.tab(one))
         check("nothing was sent without encryption", not plain, plain)
 
+        # -------------------------------------------------------- the website gets nothing out of it
+        def click_in(tab, page, to):
+            a.go(tab, f"https://good.example/{page}?to=" + quote(to, safe=""))
+            a.titled(tab, f"https good.example/{page}")
+            time.sleep(0.7)
+            click()
+
+        before = windows()
+        j = a.open("https://good.example/trap?to=" + quote("http://silent.example/", safe=""))
+        until(lambda: a.tab(j)["title"].endswith((" full", " no")), 25)
+        check("WolfLite's way there is no click to the page: no window, no fullscreen", a.tab(j)["title"] == "active=false window=false no" and windows() == before, (a.tab(j), before, windows()))
+        a.close_tab(j)
+        a.api(f"/api/tabs/activate?id={one}")
+        a.go(one, "https://third.example/cookie")
+        a.titled(one, "https third.example/cookie")
+        click_in(one, "link", "http://third.example/with-cookies")
+        a.titled(one, "https third.example/with-cookies")
+        cookies = headers.get("https://third.example/with-cookies", {}).get("cookie", "")
+        check("nor does the site it leads to get cookies that are only for itself", cookies == "lax=1", cookies)
+        click_in(one, "noreferrer", "http://third.example/noreferrer")
+        a.titled(one, "https third.example/noreferrer")
+        check("a link that doesn't want to say where it was still doesn't", "referer" not in headers.get("https://third.example/noreferrer", {"referer": 1}), headers.get("https://third.example/noreferrer"))
+        click_in(one, "sandbox", "http://third.example/from-sandbox")
+        check("a link works where no script can run", a.titled(one, "https third.example/from-sandbox"), a.tab(one))
+        n = len(a.tabs())
+        click_in(one, "many", "")
+        until(lambda: len(a.tabs()) > n)
+        time.sleep(3)
+        check("one small window becomes one tab", len(a.tabs()) == n + 1 and windows() == before, (a.tabs(), before, windows()))
+        for t in a.tabs()[n:]: a.close_tab(t["id"])
+        a.api(f"/api/tabs/activate?id={one}")
+        for how in ("jump", "meta"):
+            j = a.open("https://other.example/start")
+            a.titled(j, "https other.example/start")
+            a.go(j, f"https://good.example/{how}?to=" + quote("http://third.example/end", safe=""))
+            a.titled(j, "https third.example/end")
+            time.sleep(1)
+            a.back()
+            check(f"back leads past a page that sent you on by {how}", a.titled(j, "https other.example/start"), a.tab(j))
+            a.close_tab(j)
+        j = a.open("https://good.example/stays")
+        a.titled(j, "https good.example/stays")
+        time.sleep(0.5)
+        a.go(j, "http://other.example/typed-there")
+        check("a page that keeps the tab: its address is back", until(lambda: a.tab(j)["url"] == "https://good.example/stays", 6) and a.attempt() is None, (a.tab(j), a.attempt()))
+        a.close_tab(j)
+        check("nothing of that was sent without encryption", not plain, plain)
+
         # -------------------------------------------------------- it leads back
         w = a.warning(a.open("http://back.example/there"))
         check("one that sends you back: the warning", (w.get("why"), w.get("url")) == ("back", "http://back.example/there"), w)
         w = a.warning(a.open("http://bounce.example/loop"), 15)
         n = len([s for s in secure if "bounce.example/loop" in s[1]])
         check("one that jumps back by script: the warning after three at most", w.get("why") == "back" and n <= 3, (w, n))
+        w = a.warning(a.open("https://good.example/spin"), 15)
+        n = len([s for s in secure if "/spin" in s[1]])
+        check("also if the address is another one each time", w.get("why") == "back" and w.get("host") == "good.example" and n <= 4, (w, n))
         b = a.open("http://auth.example/")
         time.sleep(4.5)
         check("one that asks for a password for a while: no warning", "insecure" not in a.tab(b)["url"], a.tab(b))
@@ -307,6 +382,8 @@ try:
     for host, why in (("refuses", "refused"), ("closes", "refused"), ("badcert", "certificate")):
         w = a.warning(a.open(f"http://{host}.example/a?b=c#d"))
         check(f"no secure connection ({host}): the warning", (w.get("why"), w.get("url"), w.get("host")) == (why, f"http://{host}.example/a?b=c#d", f"{host}.example"), w)
+    w = a.warning(a.open("http://closes.example/<b>\u202egnp.exe"))
+    check("the warning shows what the address really is", w.get("url") == "http://closes.example/%3Cb%3E%E2%80%AEgnp.exe", w)
     start = time.time()
     s = a.open("http://silent.example/")
     trying = until(lambda: a.attempt() == "trying", 2)
@@ -361,6 +438,17 @@ try:
     t = a.open("http://httponly.example/again")
     check("the same host again: no warning", a.titled(t, "http httponly.example/again"), a.tab(t))
     check("another one of it is asked about for itself", a.warning(a.open("http://http2.example/")).get("host") == "http2.example")
+
+    if trusted:
+        said = []
+        for host in ("httponly", "http3"):
+            j = a.open("about:blank")
+            n = len(a.tabs())
+            click_in(j, "asks", f"http://{host}.example/")
+            until(lambda: a.tab(j)["title"].startswith("window="))
+            said.append(a.tab(j)["title"])
+            until(lambda: len(a.tabs()) > n)  # (it opens in a tab instead, in front)
+        check("a website can't tell where you continued", said[0] == said[1] == "window=false", said)
 
     # ---------------------------------------------------------------- frames
     a.go(t, "http://httponly.example/frame?to=" + quote("http://closes.example/in-a-frame", safe=""))
