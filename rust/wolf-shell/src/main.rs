@@ -25,6 +25,8 @@ mod addons;
 mod blocking;
 #[cfg(target_os = "linux")]
 mod blocking_linux;
+#[cfg(target_os = "linux")]
+mod private_linux;
 #[cfg(windows)]
 mod resize_edges;
 #[cfg(target_os = "linux")]
@@ -175,6 +177,9 @@ fn ipc_flag() -> &'static str {
 /// pages live in memory) and is deleted when the window closes.
 fn engine_dir(private: bool) -> std::path::PathBuf {
     if private {
+        #[cfg(target_os = "linux")]
+        return private_linux::folder();
+        #[cfg(not(target_os = "linux"))]
         private_dir(std::process::id(), wl_demo::tor::port().is_some())
     } else {
         wl_demo::data_dir().join("webview")
@@ -182,7 +187,8 @@ fn engine_dir(private: bool) -> std::path::PathBuf {
 }
 
 /// Windows: all private windows share one, and with it their cookies; one that goes through
-/// Tor has its own. Linux: each has its own, in a folder that is itself in memory.
+/// Tor has its own. Linux: this is where 0.4.2 and older had it, and these start `--forget` of
+/// the program that is there now, after an update; for this version see private_linux.rs.
 fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
     if cfg!(windows) {
         return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else { "private".into() });
@@ -443,6 +449,8 @@ fn main() {
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
         }
+        #[cfg(target_os = "linux")]
+        private_linux::keep_in_memory();
     }
     // Tidy up after a previous update, and if we were just relaunched by one,
     // wait for the old instance to end before starting our server.
@@ -513,6 +521,8 @@ fn main() {
             launch::serve(launch::which().name, l, server.clone())
         })
     };
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(private_linux::forget_ended);
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);
         // What a private window that crashed left behind.
@@ -550,7 +560,9 @@ fn main() {
     DIM_NOW.store(dim_key(dim, dim_media), std::sync::atomic::Ordering::Relaxed);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
-    let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(Some(engine_dir(private)))));
+    // (Linux: a private window has nothing there; see private_linux::keep_in_memory)
+    let profile = Some(engine_dir(private)).filter(|_| !(private && cfg!(target_os = "linux")));
+    let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(profile)));
     let tell = event_loop.create_proxy();
     let making = server.clone();
     let make = move |target: &tao::event_loop::EventLoopWindowTarget<wl_demo::ShellCommand>, win: u64, place: Place, first: (u64, String, String)| {
@@ -692,6 +704,9 @@ fn main() {
                 }
                 server.closing();
                 wl_demo::tor::stop();
+                #[cfg(target_os = "linux")]
+                private_linux::forget();
+                #[cfg(not(target_os = "linux"))]
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
                     let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor]);
@@ -1208,8 +1223,6 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
             wl_demo::addons::bring_private_data(&engine.join("Default"));
         }
     }
-    #[cfg(not(windows))]
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
