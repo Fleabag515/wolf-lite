@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Headless test of what WolfLite's own pages keep for you: bookmarks, changed in several windows.
+"""Headless test of what WolfLite's own pages keep for you: bookmarks, changed in several windows;
+and of the ways that lead to one of these pages.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-ownpages.py <path-to-wolf-shell>
-Uses throwaway data folders, and WOLFLITE_TEST_HTTP to look inside.
+Needs xdotool. Uses throwaway data folders, and WOLFLITE_TEST_HTTP to look inside.
 
 A private window is a process of its own that uses the same bookmarks.json. Whatever becomes of
 the window it was opened from, no change may be lost and none undone."""
-import json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import http.server, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote
 from urllib.request import ProxyHandler, build_opener
 
@@ -67,10 +68,13 @@ def remove(port, name):
 class WolfLite:
     """One with a data folder of its own, and the private windows opened from it."""
 
-    def __init__(self):
+    def __init__(self, bookmarks=None):
         self.dir = tempfile.mkdtemp(prefix="wl-own-")
         self.data = self.dir + "/data"
         os.mkdir(self.dir + "/run", 0o700)
+        if bookmarks:
+            os.mkdir(self.data)
+            json.dump(bookmarks, open(self.data + "/bookmarks.json", "w"))
         self.log = open(self.dir + "/log", "w+")
         self.privates = {}  # port: pid
         self.start()
@@ -86,11 +90,13 @@ class WolfLite:
 
     def said(self): return open(self.dir + "/log").read()
 
+    def tested(self): return [int(p) for p in re.findall(r"FOR TESTS: .*http://127\.0\.0\.1:(\d+)", self.said())]
+
     def private(self):
         """Opens a private window; the port on which it can be looked at."""
         known = {self.port, *self.privates}
         api(self.port, "/api/window/private?tor=0")
-        new = lambda: next((p for p in map(int, re.findall(r"FOR TESTS: .*http://127\.0\.0\.1:(\d+)", self.said())) if p not in known and api(p, "/api/tabs").get("tabs")), None)
+        new = lambda: next((p for p in self.tested() if p not in known and api(p, "/api/tabs").get("tabs")), None)
         port = until(new, 60)
         if not port:
             raise SystemExit("no private window opens:\n" + self.said())
@@ -114,6 +120,8 @@ class WolfLite:
             api(port, "/api/window/close")
             if not until(lambda: not runs(pid), 15):
                 os.kill(pid, signal.SIGKILL)
+        for port in set(self.tested()) - {self.port, *self.privates}:
+            api(port, "/api/window/close")  # (one that should not have opened)
         if self.app.poll() is None:
             self.app.send_signal(signal.SIGCONT)
             self.app.kill()
@@ -192,7 +200,125 @@ def slow_opener():
         w.end()
 
 
+class Site(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<title>a site</title>hello")
+
+
+def x(*a): subprocess.run(["xdotool", *map(str, a)], capture_output=True)
+
+
+def ways_in():
+    """A link, a bookmark, a typed address: each opens the page it names."""
+    OWN = "wolf://localhost"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    web = f"http://127.0.0.1:{server.server_port}/"
+    # (from a version that had a port)
+    w = WolfLite([{"id": 1, "title": "Old settings", "url": "http://127.0.0.1:8090/settings", "ts": 1}])
+    tabs = lambda: api(w.port, "/api/tabs").get("tabs", [])
+    front = lambda: next((t for t in tabs() if t["active"]), {})
+    titles = {"start": "WolfLite start", "": "a site"}
+
+    def opened(url, name, **how):
+        """Is a page at this address in front, and is it really there?"""
+        title = titles.get(name, "WolfLite \u2014 " + name)
+        return until(lambda: front().get("url") == url and front().get("title") == title, **how)
+
+    def new(url, name):
+        """In a new tab. (A moment more, until it is drawn and takes clicks.)"""
+        api(w.port, "/api/tabs/new?url=" + quote(url, safe=""))
+        ok = opened(url, name)
+        time.sleep(1)
+        return ok
+
+    def click(px, py, button=1): x("mousemove", px, py, "click", button)
+
+    def write(text):
+        x("type", "--delay", "30", text)
+        x("key", "Return")
+
+    SETTINGS = OWN + "/settings"
+    try:
+        check("the start page is there", opened(OWN + "/start", "start"), front())
+        time.sleep(1)
+        click(165, 595)
+        check("a bookmark of one of its own pages is on the start page, and opens it", opened(SETTINGS, "settings", seconds=8), front())
+        new(OWN + "/bookmarks", "bookmarks")
+        n = len(tabs())
+        click(366, 309, 2)
+        check("a middle click on it, on the Bookmarks page: a new tab with it", opened(SETTINGS, "settings", seconds=8) and len(tabs()) == n + 1, front())
+        new(OWN + "/bookmarks", "bookmarks")
+        click(366, 309)
+        check("and a click opens it", opened(SETTINGS, "settings", seconds=8), front())
+
+        new(web, "")
+        x("key", "ctrl+l")
+        time.sleep(0.5)
+        write("wolf://LOCALHOST/settings")
+        check("its address, typed in the address bar, opens it", opened(SETTINGS, "settings", seconds=8), front())
+        new(OWN + "/start", "start")
+        write("wolf://localhost/history")
+        check("typed on the start page too", opened(OWN + "/history", "history", seconds=8), front())
+        new(web, "")
+        x("key", "ctrl+l")
+        time.sleep(0.5)
+        write("wolf://localhost/api/history")
+        check("anything else under wolf:// is searched for", until(lambda: front().get("url", "").startswith("https://duckduckgo.com/?q=wolf"), 8), front())
+
+        # The menu of a link: Open Link, Open Link in New Window, Copy Link Location
+        new(OWN + "/history", "history")
+        n = len(tabs())
+        click(950, 172, 3)
+        time.sleep(1)
+        x("key", "--delay", "200", "Down", "Down", "Return")
+        check("Open Link in New Window: one of its own pages opens in a tab", opened(SETTINGS, "settings", seconds=8) and len(tabs()) == n + 1, front())
+        x("key", "Escape")
+        new(OWN + "/history", "history")
+        click(950, 172, 3)
+        time.sleep(1)
+        x("key", "--delay", "200", "Down", "Down", "Down", "Return")
+        time.sleep(0.5)
+        new(web, "")
+        x("key", "ctrl+l")
+        time.sleep(0.5)
+        x("key", "ctrl+v")
+        time.sleep(0.5)
+        x("key", "Return")
+        check("the menu has no Download Linked File there; what Copy Link Location copied opens when pasted", opened(SETTINGS, "settings", seconds=8), front())
+
+        # The menu of a bookmark on the bar: Open in new tab, (Open in private window,) Edit, Remove
+        new(web, "")
+        click(60, 101, 3)
+        time.sleep(1)
+        click(220, 156)
+        time.sleep(1)
+        write("Renamed")
+        check("a bookmark of one of its own pages isn't offered for a private window (Edit comes next)", until(lambda: names(w.port) == ["Renamed"], 8), names(w.port))
+
+        # Characters that the engine writes in another way
+        new(web, "")
+        i = front()["id"]
+        api(w.port, f"/api/tabs/navigate?id={i}&url=" + quote(OWN + "/start?q=a b", safe=""))
+        check("an address with a space opens from a website", opened(OWN + "/start?q=a%20b", "start", seconds=8), front())
+        api(w.port, "/api/tabs/new?url=" + quote(OWN + "/start?q=w\u00f6lfe", safe=""))
+        check("and one with an umlaut in a new tab", opened(OWN + "/start?q=w%C3%B6lfe", "start", seconds=8), front())
+        check("a website opens after that", new(web, ""), front())
+        w.close()
+        check("no complaints", "panicked" not in w.said() and "CRITICAL" not in w.said(), w.said()[-500:])
+    finally:
+        w.end()
+        server.shutdown()
+
+
 closed_opener()
 slow_opener()
+ways_in()
 print("OWN PAGES TEST OK" if not fails else f"OWN PAGES TEST FAILED ({fails})")
 sys.exit(1 if fails else 0)

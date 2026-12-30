@@ -64,14 +64,15 @@
 <script>
 const api = (p) => wlAsk(p).then(r => r.json());
 const box = document.getElementById('box');
-const navTo = (u) => { if (/^https?:\/\//i.test(u)) location.href = u; };
+const navTo = (u) => { const to = wlSafeUrl(u); if (to !== '#') location.href = to; };
 const searchFor = (text) => navTo('https://duckduckgo.com/?q=' + encodeURIComponent(text));
 const sug = WLSuggest(box, document.getElementById('results'), {
   api, open: navTo, search: searchFor, switchTab: (id) => api('/api/tabs/activate?id=' + id),
   go: (text) => {
     const s = text.trim();
     if (!s) return;
-    if (/^https?:\/\//i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '))) navTo(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+    if (wlOwn(s)) navTo(s);
+    else if (/^https?:\/\//i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '))) navTo(/^https?:\/\//i.test(s) ? s : 'https://' + s);
     else searchFor(s);
   },
 });

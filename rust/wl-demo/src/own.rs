@@ -14,6 +14,9 @@ pub const BASE: &str = "wolf://localhost";
 /// The header in which they send [`key`]. (See assets/api.js.)
 pub const KEY_HEADER: &str = "x-wolf-key";
 
+/// All of them. (The same list as in assets/api.js.)
+const PAGES: [&str; 7] = ["/start", "/history", "/settings", "/about", "/import", "/bookmarks", "/addons"];
+
 /// The path of one of these pages (never of an /api/ route).
 pub fn path(url: &str) -> Option<&str> {
     let path = url.strip_prefix(BASE)?.split(['?', '#']).next()?;
@@ -40,7 +43,6 @@ pub(crate) fn old_ports() -> Vec<u16> {
 /// `http://127.0.0.1:8090/settings#x` was one of them: "/settings#x". Another program may have
 /// had one of the ports, so only what WolfLite had a page for counts.
 pub(crate) fn old_page<'a>(url: &'a str, ports: &[u16]) -> Option<&'a str> {
-    const PAGES: [&str; 7] = ["/start", "/history", "/settings", "/about", "/import", "/bookmarks", "/addons"];
     let (port, _) = url.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
     let rest = &url["http://127.0.0.1:".len() + port.len()..];
     let known = ports.iter().any(|p| p.to_string() == port) && PAGES.contains(&rest.split(['?', '#']).next()?);
@@ -57,6 +59,12 @@ mod tests {
         for no in ["wolf://localhost/api/history", "wolf://localhost", "wolf://localhost.evil.test/start", "wolf://localhost@evil.test/start", "wolf://LOCALHOST/start", "https://localhost/start", "wolf:start"] {
             assert_eq!(path(no), None, "{no}");
         }
+    }
+
+    #[test]
+    fn the_pages_themselves_know_the_same_list() {
+        let list = format!("const PAGES = ['{}'];", PAGES.join("', '"));
+        assert!(include_str!("../assets/api.js").contains(&list), "{list}");
     }
 
     #[test]

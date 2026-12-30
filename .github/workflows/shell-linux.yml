@@ -56,7 +56,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-scheme.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
 
-      - name: Own pages test (bookmarks changed in several windows)
+      - name: Own pages test (bookmarks changed in several windows, and the ways to these pages)
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-ownpages.py "$PWD/rust/target/release/wolf-shell"

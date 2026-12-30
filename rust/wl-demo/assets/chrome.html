@@ -752,7 +752,7 @@ function setSecurity(url) {
 function go(input) {
   const a = activeTab(), s = input.trim();
   if (!a || !s) return;
-  const url = looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
+  const url = wlOwn(s) || (looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s));
   api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url));
   shownUrl = null;
   $('url').blur();
@@ -985,7 +985,9 @@ function choices(id, at) {
   openMenu(anchor, b.items
     ? [row(`Open all ${inside(b).length} in tabs`, 'external', then(() => openAll(inside(b)))), row('New folder in it', 'plus', () => newFolder(anchor, id, at)), row('Rename', 'edit', () => editMark(anchor, id, { at })), line(),
        row(inside(b).length ? 'Remove with all that is in it' : 'Remove', 'trash', then(() => mark('remove', { id })), 'danger')]
-    : [row('Open in new tab', 'external', then(() => openMark(b, true))), row('Open in private window', 'private', then(() => goPrivate(b.url))), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
+    : [row('Open in new tab', 'external', then(() => openMark(b, true))),
+       // (WolfLite's own pages aren't opened in one)
+       ...(isInternal(b.url) ? [] : [row('Open in private window', 'private', then(() => goPrivate(b.url)))]), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
 }
 const field = (label, input) => el('label', {}, label, input);
 const text = (value, more) => el('input', { type: 'text', value, spellcheck: false, autocomplete: 'off', ...more });
