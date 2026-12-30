@@ -31,16 +31,18 @@ mod os;
 mod os;
 
 const VERSION: u64 = 1;
-/// The longest line, either way.
-const LONGEST: usize = 64 * 1024;
+/// The longest line, either way. (It once was 64 KiB: a WolfLite of then says no to more.)
+const LONGEST: usize = 1024 * 1024;
+/// What is said to a longer one.
+const TOO_LONG: &str = "too long";
 /// More at once are turned away.
 const AT_ONCE: usize = 16;
 /// How long somebody who connects may take to say what they want, and to hear the answer.
 const TO_ASK: Duration = Duration::from_secs(5);
-/// A WolfLite that runs is starting or closing if it can't be reached; that takes this long at most.
-const TO_REACH: Duration = Duration::from_secs(5);
-/// ... and to answer (it may still be starting).
+/// A WolfLite that runs may be starting or closing: it gets this long to be reached and to answer.
 const TO_ANSWER: Duration = Duration::from_secs(10);
+/// ... and if it ends just then, its lock comes free a moment after its connections are gone.
+const TO_END: Duration = Duration::from_secs(1);
 
 /// All that one WolfLite can ask another.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,23 +148,43 @@ impl Which {
 
     /// Starting WolfLite: be the one that runs, or have the one that does so do this.
     pub fn enter(&self, wanted: &Command) -> Entered {
-        self.enter_within(wanted, TO_REACH, TO_ANSWER)
+        self.enter_within(wanted, TO_ANSWER)
     }
-    fn enter_within(&self, wanted: &Command, reach: Duration, answer: Duration) -> Entered {
-        let since = Instant::now();
+    /// The lock is tried for longer than anything is asked, so one that ends without having
+    /// answered is always noticed, and this one runs in its place.
+    fn enter_within(&self, wanted: &Command, patience: Duration) -> Entered {
+        let until = Instant::now() + patience;
+        let mut why = Failed::NotTold(io::ErrorKind::TimedOut.into());
         loop {
             match self.lock() {
-                Ok(Some(lock)) => return Entered::First(lock, Listener::open(&self.name)),
+                Ok(Some(lock)) => {
+                    let l = Listener::open(&self.name);
+                    if let Ok(l) = &l {
+                        l.0.write_down(&self.place());
+                    }
+                    return Entered::First(lock, l);
+                }
                 Ok(None) => {}
                 Err(e) => return Entered::Unknown(format!("{}: {e}", self.lock.display())),
             }
-            match ask(&self.name, wanted, answer) {
-                Ok(v) => return Entered::Done(v),
-                // It is about to listen, or about to end.
-                Err(Failed::NotTold(_)) if since.elapsed() < reach => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => return Entered::Unreachable(e.to_string()),
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                match ask_at(&self.name, Some(&self.place()), wanted, left) {
+                    Ok(v) => return Entered::Done(v),
+                    Err(Failed::TooLong) => return Entered::TooLong,
+                    Err(e @ Failed::Refused(_)) => return Entered::Unreachable(e.to_string()),
+                    // It is about to listen, or about to end, or hangs.
+                    Err(e) => why = e,
+                }
+            } else if until.elapsed() >= TO_END {
+                return Entered::Unreachable(why.to_string());
             }
+            std::thread::sleep(Duration::from_millis(50));
         }
+    }
+    /// Where the one that runs writes down where it listens (see unix.rs), next to its lock.
+    fn place(&self) -> PathBuf {
+        self.lock.with_extension("socket")
     }
 }
 
@@ -178,6 +200,8 @@ pub enum Entered {
     Done(Value),
     /// One runs (it has the lock) and can't be talked to.
     Unreachable(String),
+    /// One runs and answers, but does not take an address of that length.
+    TooLong,
     /// Whether one runs can't be found out.
     Unknown(String),
 }
@@ -188,6 +212,8 @@ pub enum Failed {
     NotTold(io::Error),
     /// It was told, and did not say that it is done.
     NoAnswer(io::Error),
+    /// For the one that was asked (an older version takes less), or for any.
+    TooLong,
     Refused(String),
 }
 impl std::fmt::Display for Failed {
@@ -195,6 +221,7 @@ impl std::fmt::Display for Failed {
         match self {
             Failed::NotTold(e) => write!(f, "can't reach it: {e}"),
             Failed::NoAnswer(e) => write!(f, "no answer: {e}"),
+            Failed::TooLong => write!(f, "refused: {TOO_LONG}"),
             Failed::Refused(why) => write!(f, "refused: {why}"),
         }
     }
@@ -202,22 +229,30 @@ impl std::fmt::Display for Failed {
 
 /// Asks the WolfLite that listens there.
 pub fn ask(name: &Name, wanted: &Command, patience: Duration) -> Result<Value, Failed> {
+    ask_at(name, None, wanted, patience)
+}
+/// `place`: the file in which it may have written down where it listens.
+fn ask_at(name: &Name, place: Option<&Path>, wanted: &Command, patience: Duration) -> Result<Value, Failed> {
+    let until = Instant::now() + patience;
     let mut line = serde_json::to_value(wanted).map_err(|e| Failed::Refused(e.to_string()))?;
     line["v"] = VERSION.into();
     let line = format!("{line}\n");
     if line.len() > LONGEST {
-        return Err(Failed::Refused("too long".into()));
+        return Err(Failed::TooLong);
     }
-    let mut s = os::connect(name).map_err(Failed::NotTold)?;
-    s.write(line.as_bytes(), patience).map_err(Failed::NotTold)?;
-    let said = match read_line(&mut s, patience) {
+    let mut s = os::connect(name, place).map_err(Failed::NotTold)?;
+    // One that has heard enough before the end closes its side, but has said why.
+    let written = s.write(line.as_bytes(), patience);
+    let said = match read_line(&mut s, until.saturating_duration_since(Instant::now())) {
         Ok(said) => said,
+        Err(e) if written.is_err() => return Err(Failed::NotTold(written.err().unwrap_or(e))),
         Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::InvalidData) => return Err(Failed::NoAnswer(e)),
         Err(e) => return Err(Failed::NotTold(e)),
     };
     let mut said: Value = serde_json::from_slice(&said).map_err(|e| Failed::NoAnswer(e.into()))?;
     match said["ok"].as_bool() {
         Some(true) => Ok(said["answer"].take()),
+        _ if said["error"] == TOO_LONG => Err(Failed::TooLong),
         _ => Err(Failed::Refused(said["error"].as_str().unwrap_or("?").to_string())),
     }
 }
@@ -304,7 +339,7 @@ fn talk(s: &mut os::Stream, does: &dyn Fn(Command) -> Result<Value, String>, ove
             Ok(command) => does(command),
             Err(why) => Err(why),
         },
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err("too long".into()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(TOO_LONG.into()),
         Err(e) => return Err(e),
     };
     let said = match done {

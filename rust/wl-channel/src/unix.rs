@@ -1,9 +1,11 @@
 //! A Unix socket, in a folder that only this user can enter.
 
 use crate::Name;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -45,10 +47,13 @@ fn peer(s: &UnixStream) -> io::Result<u32> {
     if got == 0 { Ok(uid) } else { Err(io::Error::last_os_error()) }
 }
 
-pub fn connect(name: &Name) -> io::Result<Stream> {
+/// `place`: see [`Listener::write_down`]. (Only the folder counts, and it has to pass as any other.)
+pub fn connect(name: &Name, place: Option<&Path>) -> io::Result<Stream> {
+    let written = place.and_then(|f| std::fs::read(f).ok()).map(|p| PathBuf::from(OsString::from_vec(p)));
+    let first = written.as_deref().and_then(Path::parent).map(Path::to_path_buf);
     let mut why = io::Error::from(io::ErrorKind::NotFound);
-    for dir in folders().iter().filter(|d| is_ours_alone(d)) {
-        match UnixStream::connect(socket(dir, name)) {
+    for dir in first.into_iter().chain(folders()).filter(|d| is_ours_alone(d)) {
+        match UnixStream::connect(socket(&dir, name)) {
             Ok(s) if peer(&s)? == me() => return Ok(Stream(s)),
             Ok(_) => why = io::ErrorKind::PermissionDenied.into(),
             Err(e) => why = e,
@@ -109,6 +114,17 @@ impl Listener {
             }
         }
         Err(why)
+    }
+    /// Who starts WolfLite with another XDG_RUNTIME_DIR than ours, or with none, would look for
+    /// the socket elsewhere: `place`, in the data folder, says where it is. (Without it they
+    /// look where they would have a socket themselves.)
+    pub fn write_down(&self, place: &Path) {
+        let new = place.with_extension("socket-new");
+        let _ = std::fs::remove_file(&new);
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new);
+        if let Err(e) = made.and_then(|mut f| f.write_all(self.path.as_os_str().as_bytes())).and_then(|_| std::fs::rename(&new, place)) {
+            eprintln!("WolfLite: {}: {e}", place.display());
+        }
     }
     pub fn accept(&mut self) -> io::Result<Stream> {
         let (s, _) = self.socket.accept()?;

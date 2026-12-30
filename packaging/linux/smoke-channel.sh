@@ -1,9 +1,10 @@
 #!/bin/bash
 # Headless test of how WolfLite's processes find and ask each other (rust/wl-channel): a second
-# start, private windows, one that takes the place of another, and a WolfLite that was killed.
+# start, private windows, one that takes the place of another, and a WolfLite that was killed,
+# is busy, hangs, or was started from another environment.
 # Run under `xvfb-run` (and a session bus), like smoke.sh:
 #   smoke-channel.sh <path-to-wolf-shell> [<path-to-an-older-wolf-shell>]
-# Needs curl, python3, strace and ss. Uses a throwaway data folder. What each of them does is
+# Needs curl, python3, strace, xdotool and ss. Uses a throwaway data folder. What each of them does is
 # looked at over HTTP, which is only there because of WOLFLITE_TEST_HTTP.
 set -u
 BIN=$1; OLD=${2:-}
@@ -12,17 +13,18 @@ unset WOLFLITE_PORT WOLFLITE_HIDDEN
 T=$(mktemp -d); export WOLFLITE_DATA_DIR=$T/data XDG_RUNTIME_DIR=$T/run WOLFLITE_TEST_HTTP=8090
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 SOCKETS=$XDG_RUNTIME_DIR/wolflite
-FAILS=0; PID=; OTHER=
+FAILS=0; PID=; OTHER=; WEB=
 ok()  { echo "PASS: $*"; }
 bad() { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
 check() { local what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }
 privates() { pgrep -f -- "^($BIN|${OLD:-$BIN}) --private [0-9]"; }
-trap 'kill $PID $OTHER $(privates) 2>/dev/null; wait 2>/dev/null; rm -rf "$T"' EXIT
+trap 'kill -9 $PID $OTHER $WEB $(privates) 2>/dev/null; wait 2>/dev/null; rm -rf "$T"' EXIT
 
 until_ok() { local n=$1; shift; for _ in $(seq 1 "$n"); do "$@" && return 0; sleep 0.5; done; return 1; }
 wolflite_on() { curl -s -m 3 "http://127.0.0.1:$1/api/update" | grep -q '"current"'; }
 has() { curl -s -m 5 "http://127.0.0.1:$1$2" | grep -q "$3"; }
 port_of() { ss -ltnpH | grep "pid=$1," | grep -o '127.0.0.1:[0-9]*' | cut -d: -f2; }
+shown() { xdotool search --onlyvisible --name "$1" > /dev/null 2>&1; }
 # (one that has ended, and that nobody asked about yet, has no command line)
 ended() { [ -z "$(tr -d '\0' 2>/dev/null < "/proc/$1/cmdline")" ]; }
 one_private() { [ "$(privates | wc -l)" = 1 ]; }
@@ -89,7 +91,45 @@ all_on() {
   check "$W: nothing is left of it" sockets 0
 }
 
+# A start that has a hard time to reach the one that runs
+hard() {
+  local P=$1 NEXT WEBPORT
+  start; until_ok 80 wolflite_on "$P" || { bad "it does not run on $P"; cat "$T/log"; return; }
+
+  # The print dialog, which any page can open, keeps the thread of the window busy.
+  mkdir "$T/www"; echo '<title>p</title><script>setTimeout(()=>print(),500)</script>' > "$T/www/p.html"
+  python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$T/www" > "$T/web.log" 2>&1 & WEB=$!
+  until_ok 20 grep -q ' port [0-9]' "$T/web.log"; WEBPORT=$(grep -o ' port [0-9]*' "$T/web.log" | tr -dc 0-9)
+  timeout 20 "$BIN" "http://127.0.0.1:$WEBPORT/p.html" > /dev/null 2>&1
+  check "print dialog: it is open" until_ok 60 shown '^Print'
+  timeout 20 "$BIN" "http://127.0.0.1:$WEBPORT/later.html" > "$T/second.log" 2>&1
+  check "print dialog: a start ends well" [ $? = 0 ]
+  check "print dialog: and says nothing of an error" bash -c "! grep -q \"WolfLite can't\" '$T/second.log'"
+  check "print dialog: its address has a tab" until_ok 10 has "$P" /api/tabs later.html
+  check "print dialog: it is still open" shown '^Print'
+  xdotool search --onlyvisible --name '^Print' windowfocus key Escape 2>/dev/null
+  check "print dialog: after it, the address is loaded" until_ok 60 grep -q 'GET /later.html' "$T/web.log"
+
+  timeout 20 "$BIN" "https://long.invalid/$(head -c 100000 /dev/zero | tr '\0' a)z" > /dev/null 2>&1
+  check "a very long address: a start ends well" [ $? = 0 ]
+  check "a very long address: it is open" until_ok 10 has "$P" /api/tabs 'long.invalid/a*z'
+
+  timeout 20 env -u XDG_RUNTIME_DIR "$BIN" "https://bare.invalid/" > /dev/null 2>&1
+  check "a start that knows no XDG_RUNTIME_DIR ends well" [ $? = 0 ]
+  check "and its address is open" until_ok 10 has "$P" /api/tabs bare.invalid
+  check "where the socket is, only this user can read" [ "$(stat -c %a "$WOLFLITE_DATA_DIR/running.socket" 2>/dev/null)" = 600 ]
+
+  # One that hangs, and ends only when the next start has waited for a while
+  kill -STOP $PID
+  "$BIN" "https://after.invalid/" > "$T/second.log" 2>&1 & NEXT=$!
+  sleep 7; stop; PID=$NEXT
+  check "one that hung has ended: the next start runs" until_ok 60 wolflite_on "$P"
+  check "and its address is open" until_ok 10 has "$P" /api/tabs after.invalid
+  check "it closes" close "$P"
+  stop
+}
 start; all_on 8090 "alone"
+hard 8090
 
 if [ -n "$OLD" ]; then
   # An older WolfLite, which has a port and no channel, runs when this one is started. (The other

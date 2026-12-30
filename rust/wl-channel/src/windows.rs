@@ -5,6 +5,7 @@
 use crate::Name;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::core::{Error, HSTRING, PWSTR};
 use windows::Win32::Foundation::{LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, WAIT_OBJECT_0, WIN32_ERROR};
@@ -97,7 +98,8 @@ fn wait_for(h: &OwnedHandle, patience: Option<Duration>, start: impl FnOnce(*mut
     }
 }
 
-pub fn connect(name: &Name) -> io::Result<Stream> {
+/// (A pipe's name is all there is to know.)
+pub fn connect(name: &Name, _place: Option<&Path>) -> io::Result<Stream> {
     let since = Instant::now();
     loop {
         // (it may know who we are, and not act as us)
@@ -155,6 +157,7 @@ impl Listener {
     pub fn open(name: &Name) -> io::Result<Listener> {
         Ok(Listener { name: name.clone(), next: make(name, true)? })
     }
+    pub fn write_down(&self, _place: &Path) {}
     pub fn accept(&mut self) -> io::Result<Stream> {
         let came = match wait_for(&self.next, None, |o| unsafe { ConnectNamedPipe(raw(&self.next), Some(o)) }) {
             // (before we asked)
@@ -200,6 +203,6 @@ pub struct Closer(Name);
 impl Closer {
     /// Wakes accept(), and the pipe goes with its thread.
     pub fn close(&self) {
-        let _ = connect(&self.0);
+        let _ = connect(&self.0, None);
     }
 }

@@ -325,6 +325,11 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   step), but the last one to save wins: a bookmark or setting changed in one of them can be lost.
 - **One that hangs**: it has the lock (`running.lock`) and doesn't answer, so a second start says
   so and ends, instead of starting another one with the same data.
+- **One that is busy**: a second start needs no word from the thread of the window (the print
+  dialog keeps it busy); the address waits for it. Only a WolfLite that is closing says nothing,
+  and the second start then waits for the lock and runs itself.
+- **Where the socket is** depends on XDG_RUNTIME_DIR, so the one that runs writes it into
+  `running.socket`, next to the lock, and a second start looks there first.
 - **Tor windows**: Tor's own program still listens on a port of 127.0.0.1 (SOCKS), as the web
   engine has no other way to it. WolfLite itself doesn't.
 

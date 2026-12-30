@@ -229,37 +229,41 @@ pub fn serve_on(listener: &TcpListener, keep: bool) -> io::Result<()> {
 /// Says why WolfLite can't start, in a window too (started from a menu, nobody sees what it
 /// prints), and ends it.
 pub fn give_up(why: &io::Error) -> ! {
+    // (launch.rs: the one that runs is of an earlier version, or the address is over 1 MiB)
+    let too_long = why.kind() == io::ErrorKind::ArgumentListTooLong;
+    let title = if too_long { "WolfLite can't open this address" } else { "WolfLite can't start" };
     let text = match asked_for().filter(|_| !cfg!(target_os = "linux")) {
+        _ if too_long => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
         Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
         _ if cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer.\n\nWait a moment and try again. If that doesn't help and you see no WolfLite window, log out and in again.\n\n({why})"),
         None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
     };
-    eprintln!("WolfLite can't start: {text}");
+    eprintln!("{title}: {text}");
     if !crate::is_hidden() {
-        show(&text);
+        show(title, &text);
     }
     std::process::exit(1)
 }
 
 #[cfg(target_os = "linux")]
-fn show(text: &str) {
+fn show(title: &str, text: &str) {
     use gtk::prelude::*;
     if gtk::init().is_err() {
         return;
     }
-    let d = gtk::MessageDialog::new(None::<&gtk::Window>, gtk::DialogFlags::empty(), gtk::MessageType::Error, gtk::ButtonsType::Close, "WolfLite can't start");
-    d.set_title("WolfLite can't start");
+    let d = gtk::MessageDialog::new(None::<&gtk::Window>, gtk::DialogFlags::empty(), gtk::MessageType::Error, gtk::ButtonsType::Close, title);
+    d.set_title(title);
     d.set_secondary_text(Some(text));
     d.run();
 }
 #[cfg(windows)]
-fn show(text: &str) {
+fn show(title: &str, text: &str) {
     use windows::core::HSTRING;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("WolfLite can't start"), MB_OK | MB_ICONERROR) };
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONERROR) };
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn show(_text: &str) {}
+fn show(_title: &str, _text: &str) {}
 
 #[cfg(test)]
 mod tests {

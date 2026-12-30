@@ -56,6 +56,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             eprintln!("WolfLite: is one running already? {why}");
             None
         }
+        Entered::TooLong => return Err(io::ErrorKind::ArgumentListTooLong.into()),
         Entered::Unknown(why) => {
             eprintln!("WolfLite: is one running already? {why}");
             None
