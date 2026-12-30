@@ -216,6 +216,10 @@ class Wolf:
         self.env = clean | {"WOLFLITE_DATA_DIR": self.data, "XDG_RUNTIME_DIR": self.run, "HOME": self.home, "XDG_CACHE_HOME": self.home + "/.cache",
                             "XDG_DATA_HOME": self.home + "/share", "XDG_CONFIG_HOME": self.home + "/config", "WOLFLITE_TEST_HTTP": str(self.port),
                             "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"} | env
+        # An old WolfLite (without a channel) that somebody runs on port 8090 would be handed all that is
+        # started here. With this it looks at a port that nobody has instead, and opens none.
+        self.env["WOLFLITE_PORT"] = self.old_port = str(free_port())
+        self.lock = f"{self.data}/running-{self.old_port}.lock"
         self.main = None
         wolves.append(self)
 
@@ -291,7 +295,7 @@ class Wolf:
 
     def channel(self):
         """What its socket is called; see Which::new in rust/wl-channel."""
-        return "wolflite-" + hashlib.sha256(os.path.realpath(self.data).encode() + b"\0").hexdigest()[:16]
+        return "wolflite-" + hashlib.sha256(os.path.realpath(self.data).encode() + b"\0" + self.old_port.encode()).hexdigest()[:16]
 
     def sockets(self): return [f for f in (os.listdir(self.run + "/wolflite") if os.path.isdir(self.run + "/wolflite") else []) if f.endswith(".sock")]
     def file(self, name): return read(f"{self.data}/{name}").decode("utf8", "replace")
@@ -652,7 +656,7 @@ def private_and_normal():
     sock = f"{w.run}/wolflite/{w.channel()}.sock"
     first = w.start("--private-window", before=["strace", "-f", "-qq", "-o", "/dev/null", "-e", "trace=unlink,unlinkat",
                                                "-P", sock, "-e", "inject=unlink,unlinkat:delay_enter=3000000"])
-    lock = need("no lock", until(lambda: os.path.exists(w.data + "/running.lock") and w.data + "/running.lock", 20))
+    lock = need("no lock", until(lambda: os.path.exists(w.lock) and w.lock, 20))
     def is_free():
         with open(lock, "w") as f:
             try:
@@ -764,12 +768,14 @@ def screen_gone():
 def no_lock():
     """Whether another one runs can't be found out."""
     w = Wolf("no-lock")
-    os.mkdir(w.data + "/running.lock")
+    os.mkdir(w.lock)
     first = w.start()
     until(lambda: first.poll() is not None or w.is_up(), 40)
+    need("it had a lock", "running already?" in w.said(first) or first.poll())
     check("no lock can be had: it runs, or says why not", first.poll() is None and w.tabs() or first.poll() == 1 and w.said(first), first.poll())
     if first.poll() is None:
-        second = w.start(WOLFLITE_TEST_HTTP=str(port := free_port()))
+        port = free_port()
+        second = w.start(WOLFLITE_TEST_HTTP=str(port))
         both = until(lambda: second.poll() is not None or w.tabs(port), 30) and second.poll() is None
         check("no lock can be had: no two use the same data folder", not both, "two run at once")
 
