@@ -125,7 +125,7 @@
                background: var(--accent-soft); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
   #privately .icon { width: 16px; height: 16px; }
   body.private #privately { display: flex; }
-  body.private :is(#historybtn, #setbtn), body.private:not(.with-addons) #extbtn { display: none; }
+  body.private :is(#historybtn, #setbtn), body.private:not(.can-addons) #extbtn { display: none; }
 
   /* ---------------------------------- bookmarks bar */
   #marks { position: relative; height: var(--marks-h); display: none; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--chrome-line); }
@@ -1220,7 +1220,7 @@ async function loadAddons() {
   addonsJson = JSON.stringify(d);
   addons = d.addons;
   $('getaddons').hidden = !d.supported || d.private;
-  document.body.classList.toggle('with-addons', addons.length > 0);
+  document.body.classList.toggle('can-addons', d.supported && !d.tor);
   const chips = addons.filter(a => a.on).map(a => {
     const c = document.createElement('div'), name = document.createElement('span');
     c.className = 'chip'; c.tabIndex = 0; c.setAttribute('role', 'button'); c.dataset.key = a.key; c.title = a.name;
@@ -1236,7 +1236,7 @@ async function loadAddons() {
   if (!chips.length) {
     const none = document.createElement('span');
     none.className = 'none';
-    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : 'Only in WolfLite for Windows so far';
+    none.textContent = d.supported && d.private ? 'None allowed here. In a normal window, open Add-ons and turn on Allow in private windows.' : d.supported ? 'None yet. The ones made for Firefox work here' : 'Only in WolfLite for Windows so far';
     chips.push(none);
   }
   $('addons').replaceChildren(...chips);
@@ -1247,7 +1247,8 @@ $('addons').addEventListener('click', (e) => {
 });
 $('addons').addEventListener('wheel', (e) => { $('addons').scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
 setInterval(() => { if (shelf === 'ext') loadAddons(); }, 1000);
-if (window.WL_PRIVATE) loadAddons();
+// (one that you don't allow any more goes from here, too)
+if (window.WL_PRIVATE) { loadAddons(); setInterval(() => { if (addons.length) loadAddons(); }, 2000); }
 
 const BASE_H = 84, MARKS_H = 34, SHELF_H = 48;
 let shelf = null;   // 'ext' | 'dim' | null

@@ -27,9 +27,9 @@
   .addon .list-row-main { white-space: normal; }
   .addon .list-row-meta { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .addon .list-row-title small { margin-left: var(--space-2); font-size: var(--fs-sm); font-weight: var(--fw-regular); color: var(--text-3); }
-  .addon .inpriv { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-1); font-size: var(--fs-sm); color: var(--text-2); cursor: pointer; }
-  .addon .inpriv input { margin: 0; }
-  .addon .inpriv small { color: var(--text-3); font-size: var(--fs-xs); }
+  .addon .inpriv { display: grid; grid-template-columns: auto 1fr; gap: 0 var(--space-2); margin-top: var(--space-2); font-size: var(--fs-sm); color: var(--text-2); }
+  .addon .inpriv input { margin: 3px 0 0; }
+  .addon .inpriv small { grid-column: 2; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.5; }
   .addon .tail { display: flex; align-items: center; gap: var(--space-2); flex: 0 0 auto; }
   .addon.off .pic, .addon.off .list-row-main { opacity: .55; }
   .addon .have { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); font-size: var(--fs-sm); color: var(--success); }
@@ -106,24 +106,33 @@ function pic(src) {
 }
 const people = (n) => n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0', '') + ' million people' : n >= 1000 ? Math.round(n / 1000) + ',000 people' : n + ' people';
 
+const IN_PRIVATE = 'It can then see and change the pages you open there. What it stores itself, which can include those pages, stays on this computer after the window closes, until you turn this off or remove it. While any add-on is allowed, private pages are also on disk until the last private window closes. An update turns this off again. Never in a window that hides your address.';
 let mine = [];
 /* ------------------------------------------------------------ the ones you have */
 async function loadMine() {
   const d = await api('/api/addons');
   mine = d.addons || [];
-  $('unsupported').hidden = d.supported !== false;
-  for (const id of ['lead', 'find', 'shop']) $(id).hidden = d.supported === false;
-  $('mine').hidden = !mine.length;
+  const here = d.supported !== false && !d.private;
+  $('unsupported').hidden = here;
+  if (d.supported !== false && d.private) $('unsupported').textContent = d.tor ? 'Add-ons never run in a window that hides your address.' : 'Add-ons are chosen in a normal window.';
+  for (const id of ['lead', 'find', 'shop']) $(id).hidden = !here;
+  $('mine').hidden = !mine.length || !!d.private;
   $('mine-list').replaceChildren(...mine.map((a) => {
     const row = el('div', 'list-row addon' + (a.on ? '' : ' off')), main = el('div', 'list-row-main'), title = el('div', 'list-row-title', a.name), tail = el('div', 'tail');
     title.append(el('small', '', a.version));
     main.append(title, el('div', 'list-row-meta', a.wants_more ? `Version ${a.wants_more} is out and asks for more than you agreed to. To get it, remove this one and add it again.` : a.on ? a.summary : 'Off'));
-    if (a.on) {
-      const l = el('label', 'inpriv'), c = el('input');
-      c.type = 'checkbox'; c.checked = a.private;
+    if (d.supported) {
+      const l = el('div', 'inpriv'), c = el('input'), name = el('label', '', 'Allow in private windows'), says = (t) => l.append(el('small', '', t));
+      c.type = 'checkbox'; c.checked = a.in_private; c.disabled = !a.on || !!a.private_no;
+      name.htmlFor = c.id = 'private-' + a.key;
       c.onchange = async () => { const r = await api(`/api/addons/private?key=${enc(a.key)}&on=${c.checked ? 1 : 0}`); if (r.error) say(r.error); loadMine(); };
-      l.append(c, 'Also in private windows');
-      if (a.private) l.append(el('small', '', 'from the next one you open. It sees the pages there, and keeps a sign-in of its own'));
+      l.append(c, name);
+      if (a.private_no) says(a.private_no);
+      else {
+        if (a.private_for && !a.in_private) says(`Updated to ${a.version}, so it is off in private windows again.`);
+        says(IN_PRIVATE);
+        if (a.in_private) says('Starts once all open private windows are closed. Turning it off reloads the pages open there.');
+      }
       main.append(l);
     }
     if (a.options && a.on) {
