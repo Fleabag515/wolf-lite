@@ -193,7 +193,7 @@ function Remove-Rest {
         foreach ($r in (Get-Rest)) { Stop-Process -Id $r.ProcessId -Force -ErrorAction SilentlyContinue }
         (Get-Rest).Count -eq 0
     }
-    foreach ($v in 'WOLFLITE_PORT', 'WOLFLITE_HIDDEN', 'WOLFLITE_DEVTOOLS_PORT') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
+    foreach ($v in 'WOLFLITE_PORT', 'WOLFLITE_HIDDEN', 'WOLFLITE_DEVTOOLS_PORT', 'WOLFLITE_ENGINE_ARGS') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
 }
 function New-Site([string]$Address, [int]$Port, [string]$Html) {
     $s = New-Object SmokeSite $Address, $Port, $(if ($Html) { $Html } else { [NullString]::Value })
@@ -383,6 +383,13 @@ try {
     # from this computer. Looked at with developer tools, as the page isn't ours.
     Part 'page scripts on a website' {
         Use-NewData 'website'
+        # And an add-on that changes every page. It may not get at WolfLite's own ones: the engine
+        # leaves 127.0.0.1 alone, whatever the port (see engine() in main.rs).
+        $site = New-Site '127.0.0.1' 0 $html
+        $addon = (New-Item -ItemType Directory -Path "$work\addon").FullName
+        [IO.File]::WriteAllText("$addon\manifest.json", '{"manifest_version":3,"name":"smoke","version":"1","content_scripts":[{"matches":["<all_urls>"],"js":["c.js"],"run_at":"document_end"}]}')
+        [IO.File]::WriteAllText("$addon\c.js", 'document.title = "Changed by an add-on"')
+        $env:WOLFLITE_ENGINE_ARGS = "--load-extension=$addon"
         $env:WOLFLITE_PORT = Get-FreePort
         $env:WOLFLITE_DEVTOOLS_PORT = $tools = Get-FreePort
         $one = Start-Wolf 'website'
@@ -406,6 +413,12 @@ try {
             Check 'page scripts reach WolfLite from an https website' (Wait-Until 5 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Said by a website' }) $said
             Save-Screen 'smoke-windows-website.png'
         }
+        $other = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($site.Port)/page"))).tab_id
+        if (Wait-Until 20 { (Get-Tabs $port | Where-Object { $_.id -eq $other }).title -eq 'Changed by an add-on' }) {
+            $own = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$($site.Port)/page"))).tab_id
+            $title = Wait-Until 20 { (Get-Tabs $port | Where-Object { $_.id -eq $own }).title -eq 'Smoke page' }
+            Check 'an add-on can not change what is on 127.0.0.1' ($title -and -not (Wait-Until 2 { (Get-Tabs $port | Where-Object { $_.id -eq $own }).title -ne 'Smoke page' })) "$(Get-Tabs $port | Where-Object { $_.id -eq $own } | ConvertTo-Json -Compress)"
+        } else { Note 'the engine did not take the test add-on, so what add-ons may do was not looked at' }
         $null = Get-Api $port '/api/window/close'
         Check 'it closes' $one.WaitForExit(20000)
         Test-NothingStays 'closing it'
