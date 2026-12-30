@@ -994,9 +994,8 @@ def proxies():
             def do_GET(self): self.give(f"<title>PROXY {code}</title>no", code, **({"Proxy_Authenticate": 'Basic realm="p"'} if code == 407 else {}))
             def do_CONNECT(self): self.do_GET()
         p = f"http://{OTHER}:{serve(OTHER, Refuses)[1]}"
-        w = Wolf(http_proxy=p, https_proxy=p, no_proxy="")
-        until(lambda: w.front().get("title") == "WolfLite start")
-        own = still()
+        w = Wolf(http_proxy=p, https_proxy=p, no_proxy=SITE)
+        own = good(w)[1]
         w.open("https://example.invalid/")
         check(f"proxy-{code}", f"one that answers {code}: something is said", until(lambda: shown(own), limit(f"proxy-{code}")))
         w.quit(f"proxy-{code}-end")
