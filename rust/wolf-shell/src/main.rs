@@ -221,11 +221,13 @@ fn forget(window: u32, tor: bool) {
 /// How the engine is started: the same for every webview, or it refuses to make one.
 /// Add-ons are switched on, and WolfLite's own address is declared their shop: that is the
 /// one place the engine never lets add-ons read, change or send requests to, so they can't
-/// get at your history or settings there. The rest is what wry passes by itself.
+/// get at your history or settings there. Only 127.0.0.1 counts in that, not the port, and so
+/// the port isn't said: it differs from one private window to the next, and they share an
+/// engine. (9 is one that no page is ever loaded from.) The rest is what wry passes by itself.
 #[cfg(windows)]
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     use wry::WebViewBuilderExtWindows;
-    let mut args = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:{PORT}/");
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:9/");
     // A test copy can be looked into with developer tools from outside.
     let private = wl_demo::is_private();
     if let Some(tor) = wl_demo::tor::port() {
