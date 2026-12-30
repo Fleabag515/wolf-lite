@@ -1603,6 +1603,14 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Deletes a file with something WolfLite remembers. A private window leaves it alone: it
+/// belongs to the other windows.
+pub(crate) fn remove_kept(path: &std::path::Path) {
+    if !is_private() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Load a JSON data file without ever losing what is in it.
 ///  - missing or empty file: the default value (nothing to lose);
 ///  - unparseable (truncated, garbage): the file is set aside as
@@ -1807,10 +1815,10 @@ impl HistoryFiles {
         all
     }
     fn forget_visits() {
-        let _ = std::fs::remove_file(Self::visits());
+        remove_kept(&Self::visits());
     }
     fn forget() {
-        let _ = std::fs::remove_file(Self::imported());
+        remove_kept(&Self::imported());
         Self::forget_visits();
     }
 }
@@ -1937,6 +1945,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     }
     if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
         return json_err("add-ons are chosen in a normal window");
+    }
+    if is_private() && matches!(route, "/api/import/run" | "/api/update/apply" | "/api/start-menu/set") {
+        return json_err("this is done in a normal window");
     }
 
     let win = comps.window_of(&params);
