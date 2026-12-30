@@ -339,7 +339,26 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke.sh` | Starts, loads pages, screenshot |
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
-| `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
+| `smoke-scheme.py` | Own pages work; some 100 ways for a website to get at them don't |
+| `smoke-https.py` | HTTPS first: nothing goes out unencrypted, and the warning page (its own proxy plays all sites; needs bubblewrap) |
+
+## 8b. HTTPS first
+
+An http address is tried with https; without a secure connection the tab shows `/insecure?n=ID`.
+All decisions are in `wl-demo/src/https_first.rs`; `wolf-shell/src/secure_first.rs` passes on
+what the engine does (`tab_events.rs`, `tab_events_linux.rs`). It is off in Tor windows, where
+`encrypted_only` is stricter.
+
+- **Decide within the engine's event**, never later in the event loop: "cancelled" is reported
+  right after, and would be taken for the end of the new try.
+- **Linux needs both the content filter and the check of the main answer**
+  (`blocking_linux::stop_http`, `Way::answer`). The filter stops the page before anything is sent,
+  but it holds for the whole tab, and a frame that loads at the same moment can switch it off
+  again. Then the request goes out, and its answer is dropped.
+- WebKit reports what the filter stopped as `WebKitPolicyError` 104, which isn't in its public list
+  (seen with WebKitGTK 2.52.6).
+- **Windows was only ever compiled**, not run: the order of WebView2's events on errors, forms told
+  by their Content-Type header, and leaving its error page with `location.replace` are unproven.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
