@@ -30,12 +30,18 @@ pub struct Bookmarks {
     pub rev: u64,
     /// See [`own::old_page`]. Empty where WolfLite's own pages don't have a scheme.
     old_ports: Vec<u16>,
+    /// When the file was last changed, as far as this WolfLite knows.
+    seen: Option<std::time::SystemTime>,
 }
 
 type List = Vec<Bookmark>;
 
 fn path() -> std::path::PathBuf {
     data_dir().join("bookmarks.json")
+}
+
+fn file_time() -> Option<std::time::SystemTime> {
+    std::fs::metadata(path()).and_then(|m| m.modified()).ok()
 }
 
 /// Gives an id to each that has none, or one that came before.
@@ -94,11 +100,32 @@ fn renew(list: &mut [Bookmark], old_ports: &[u16]) {
 impl Bookmarks {
     /// (What `renew` changes is written down with the next change that is yours.)
     pub fn load(old_ports: Vec<u16>) -> Self {
-        let mut b = Bookmarks { list: load_json(&path()), old_ports, ..Default::default() };
-        renew(&mut b.list, &b.old_ports);
-        b.last_id = highest(&b.list);
-        number(&mut b.list, &mut HashSet::new(), &mut b.last_id);
+        let mut b = Bookmarks { seen: file_time(), old_ports, ..Default::default() };
+        b.take_over(load_json(&path()));
         b
+    }
+
+    fn take_over(&mut self, list: List) {
+        self.list = list;
+        renew(&mut self.list, &self.old_ports);
+        self.last_id = highest(&self.list).max(self.last_id);
+        number(&mut self.list, &mut HashSet::new(), &mut self.last_id);
+    }
+
+    /// Before a change: a private window of an older version, still open after an update, may
+    /// have written to the file itself. What it added is not to be lost. (If the file is gone or
+    /// damaged, what is known here is the better copy.)
+    fn catch_up(&mut self) {
+        let now = file_time();
+        if now == self.seen {
+            return;
+        }
+        let list = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok());
+        if let Some(list) = list {
+            self.take_over(list);
+            self.rev += 1;
+        }
+        self.seen = now;
     }
 
     /// Reads them again: another WolfLite changed them.
@@ -147,10 +174,12 @@ impl Bookmarks {
 
     /// Makes a change and saves it. If either fails, everything stays as it was.
     fn change<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, String>) -> Result<R, String> {
+        self.catch_up();
         let before = self.list.clone();
         let done = f(self).and_then(|r| {
             let file = serde_json::to_vec_pretty(&self.list).map_err(|e| e.to_string())?;
             write_file(&path(), &file).map_err(|e| format!("could not save bookmarks: {e}"))?;
+            self.seen = file_time();
             Ok(r)
         });
         match done {
@@ -167,6 +196,7 @@ impl Bookmarks {
 
     /// The same, before the bookmark `before` (0: at the end; None: first).
     pub fn add_at(&mut self, title: &str, url: &str, folder: u64, before: Option<u64>) -> Result<u64, String> {
+        self.catch_up();
         if let Some((b, _)) = self.of(url) {
             return Ok(b.id);
         }
@@ -233,6 +263,7 @@ impl Bookmarks {
 
     /// Adds what another browser had, in folders of the same names. Returns how many were new.
     pub fn import(&mut self, items: Vec<wl_import::Item>) -> Result<usize, String> {
+        self.catch_up();
         let mut have: HashSet<String> = self.all().iter().map(|b| b.url.clone()).collect();
         let new: Vec<_> = items.into_iter().filter(|i| have.insert(i.url.clone())).collect();
         if new.is_empty() {
@@ -276,6 +307,24 @@ mod tests {
         let turn = crate::tabs::tests::turn();
         let _ = std::fs::remove_file(path());
         (turn, Bookmarks::load(Vec::new()))
+    }
+
+    #[test]
+    fn what_another_wolflite_wrote_to_the_file_is_not_lost() {
+        let (_turn, mut here) = empty();
+        here.add("a", "https://a.test/", 0).unwrap();
+        // (a file's time may be no finer than this)
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(30));
+        pause();
+        let theirs = Bookmarks::load(Vec::new()).add("b", "https://b.test/", 0).unwrap();
+        here.add("c", "https://c.test/", 0).unwrap();
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "c b a");
+        assert_eq!(here.add("again", "https://b.test/", 0).unwrap(), theirs);
+        // A damaged file is not a better one.
+        pause();
+        std::fs::write(path(), "[{").unwrap();
+        here.add("d", "https://d.test/", 0).unwrap();
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "d c b a");
     }
 
     #[test]
