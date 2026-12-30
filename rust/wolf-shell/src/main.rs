@@ -645,7 +645,10 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(C::Quit) => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(C::Quit) => {
+                server.ending();
+                *control_flow = ControlFlow::Exit;
+            }
             Event::UserEvent(C::In { win, cmd }) => {
                 let Some(i) = wins.iter().position(|w| w.id == win) else { return };
                 match *cmd {
@@ -718,6 +721,7 @@ fn mouse_held() -> bool {
 /// The last one is what WolfLite ends with; what is open in it is there the next time.
 fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle, control_flow: &mut ControlFlow) {
     if wins.len() == 1 {
+        server.ending();
         *control_flow = ControlFlow::Exit;
         return;
     }
