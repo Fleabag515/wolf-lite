@@ -1,0 +1,63 @@
+name: shell-macos
+# Build, test and bundle the WolfLite shell on macOS (WKWebView). Experimental: what comes out
+# is an artifact of the run, not part of a release (release-shell.yml doesn't know of it).
+on:
+  push:
+    branches: [main]
+    paths: ["rust/**", "packaging/macos/**", ".github/workflows/shell-macos.yml"]
+  pull_request:
+    paths: ["rust/**", "packaging/macos/**", ".github/workflows/shell-macos.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Test
+        working-directory: rust
+        run: sw_vers && cargo test --workspace
+
+      - name: Build for both kinds of Mac
+        working-directory: rust
+        run: |
+          cargo build --release -p wolf-shell --target aarch64-apple-darwin
+          cargo build --release -p wolf-shell --target x86_64-apple-darwin
+
+      - name: Bundle (WolfLite.app, in a .zip)
+        run: |
+          mkdir -p out shots
+          bash packaging/macos/bundle.sh "$PWD/out" rust/target/{aarch64,x86_64}-apple-darwin/release/wolf-shell
+
+      - name: Smoke test (the app itself, on the runner's screen)
+        timeout-minutes: 15
+        run: python3 -u packaging/macos/smoke.py "$PWD/out/WolfLite.app" "$PWD/shots"
+
+      - name: What the system wrote about a crash
+        if: failure()
+        run: for f in ~/Library/Logs/DiagnosticReports/wolf-shell*; do [ -e "$f" ] && head -c 20000 "$f"; done; true
+
+      - name: Upload the app
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolflite-macos-universal
+          path: out/*.zip
+          if-no-files-found: warn
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolflite-macos-screenshots
+          path: shots
+          if-no-files-found: warn
