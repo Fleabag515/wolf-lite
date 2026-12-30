@@ -391,13 +391,13 @@ try {
         if (-not (Wait-Until 45 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Example Domain' })) {
             Note 'example.com did not load, so this was not looked at'
         } else {
-            $ws = (Get-Api $tools '/json' | Where-Object { $_.type -eq 'page' -and $_.url -eq 'https://example.com/' }).webSocketDebuggerUrl
+            $ws = (@(Get-Api $tools '/json' | ForEach-Object { $_ }) | Where-Object { $_.type -eq 'page' -and $_.url -eq 'https://example.com/' })[0].webSocketDebuggerUrl
             $js = 'window.__wlApi("/api/report-title?tab_id=" + WL_TAB_ID + "&tok=" + encodeURIComponent(WL_TOKEN) + "&title=Said+by+a+website").then(JSON.stringify)'
             $ask = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $js; awaitPromise = $true; returnByValue = $true } } | ConvertTo-Json -Compress -Depth 5
             $c = New-Object Net.WebSockets.ClientWebSocket
             $stop = (New-Object Threading.CancellationTokenSource 20000).Token
             $said = try {
-                $null = $c.ConnectAsync($ws, $stop).GetAwaiter().GetResult()
+                $null = $c.ConnectAsync([uri]$ws, $stop).GetAwaiter().GetResult()
                 $null = $c.SendAsync((New-Object 'ArraySegment[byte]' (, [Text.Encoding]::UTF8.GetBytes($ask))), 'Text', $true, $stop).GetAwaiter().GetResult()
                 $b = New-Object 'ArraySegment[byte]' (, (New-Object byte[] 65536))
                 $n = $c.ReceiveAsync($b, $stop).GetAwaiter().GetResult().Count
@@ -411,19 +411,62 @@ try {
         Test-NothingStays 'closing it'
     }
 
-    # One that runs and does not answer. (Linux: a second start says so and ends.)
+    # Private windows share one folder for the web engine, which wants to be started the same way
+    # by all of them.
+    Part 'more than one private window' {
+        Use-NewData 'privates'
+        $site = New-Site '127.0.0.1' 0 $html
+        $url = "http://127.0.0.1:$($site.Port)/page"
+        $first = Start-Wolf 'privates'
+        $port = Wait-Runs $first 'the one they are opened from'
+        $ports = @{}
+        foreach ($n in 1, 2) {
+            $null = Get-Api $port ('/api/window/private?url=' + [uri]::EscapeDataString("${url}?private=$n"))
+            $null = Wait-Until 40 { ($script:newest = Get-Privates | Where-Object { -not $ports.ContainsKey([int]$_.ProcessId) } | Select-Object -First 1) }
+            if (-not $script:newest) { throw "private window $n did not start: $(Get-Printed $first)" }
+            $new = Get-Process -Id $script:newest.ProcessId
+            $null = $new.Handle
+            $pport = Wait-Runs $new "private window $n"
+            Check "a page loads in private window $n" (Wait-Until 60 { (Get-Tabs $pport).title -contains 'Smoke page' }) "$(if ($new.HasExited) { "it ended with exit code $($new.ExitCode)" }) $(Get-Printed $first)"
+            $ports[[int]$new.Id] = $pport
+        }
+        Check 'both are there' ((Get-Privates).Count -eq 2) "$((Get-Privates).Count)"
+        Save-Screen 'smoke-windows-privates.png'
+        # One takes the place of another (what "Hide my address" does)
+        $old = Get-Privates | Select-Object -First 1
+        $null = Get-Api $ports[[int]$old.ProcessId] '/api/window/private?instead=1&tor=0'
+        Check 'one is replaced by another' (Wait-Until 60 { $now = Get-Privates; $now.Count -eq 2 -and $now.ProcessId -notcontains $old.ProcessId }) "$((Get-Privates).Count) are there; $(Get-Printed $first)"
+        foreach ($p in Get-Privates) {
+            $listens = @(Get-Listening $p.ProcessId)
+            if ($listens.Count) { $null = Get-Api $listens[0].LocalPort '/api/window/close' }
+        }
+        Check 'they close' (Wait-Until 30 { (Get-Privates).Count -eq 0 })
+        Check 'their folder is deleted' (Wait-Until 30 { -not (Test-Path "$data\private") })
+        $null = Get-Api $port '/api/window/close'
+        Check 'the one they were opened from closes' $first.WaitForExit(20000)
+        Test-NothingStays 'closing it'
+    }
+
+    # One that runs and does not answer: no second one in the same data folder
     Part 'one that hangs' {
         Use-NewData 'hangs'
         $one = Start-Wolf 'hangs'
         $port = Wait-Runs $one 'one that will hang'
         $null = [SmokeWindows]::NtSuspendProcess($one.Handle)
         $two = Start-Wolf 'second-to-one-that-hangs' @('https://lost.invalid/')
-        $null = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) }
-        $ports = (Get-Listening $two.Id).LocalPort
-        Note "a second start $(if ($two.HasExited) { "ended with exit code $($two.ExitCode)" } else { "shows: $([SmokeWindows]::Titles($two.Id) -join ' | '); it listens on: $ports" })"
-        Note "it printed: $(Get-Printed $two)"
+        $said = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "WolfLite can't start" }
+        $what = if ($two.HasExited) { "it ended with exit code $($two.ExitCode)" } else { "its windows: $([SmokeWindows]::Titles($two.Id) -join ' | ')" }
+        Check 'a second start says so in a window' ($said -and -not $two.HasExited) "$what; it printed: $(Get-Printed $two)"
+        Check 'and prints it' ((Get-Printed $two) -match 'does not answer') (Get-Printed $two)
         Save-Screen 'smoke-windows-hangs.png'
+        [SmokeWindows]::Close($two.Id, "WolfLite can't start")
+        $ended = $two.WaitForExit(10000)
+        Check 'once that is closed it ends, exit code 1' ($ended -and $two.ExitCode -eq 1) $(if ($ended) { "exit code $($two.ExitCode)" } else { 'still there after 10 s' })
         $null = [SmokeWindows]::NtResumeProcess($one.Handle)
+        Check 'the first goes on' (Wait-Until 20 { Test-IsWolf $port })
+        $null = Get-Api $port '/api/window/close'
+        Check 'and closes' $one.WaitForExit(20000)
+        Test-NothingStays 'closing it'
     }
 } catch {
     Check 'the test runs to its end' $false $_.Exception.Message
