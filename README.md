@@ -349,6 +349,14 @@ cargo run --release -p wl-adblock --example bench
 
 CI runs the tests on Windows and Linux for every change, installs and uninstalls the app the way the [Download](#download) steps do, and builds Linux packages and release drafts.
 
+CI also starts the app on both and uses it: `packaging/linux/smoke*` and [`packaging/windows/smoke.ps1`](packaging/windows/smoke.ps1). To run the Windows one, close your own WolfLite and then:
+
+```powershell
+pwsh -File packaging\windows\smoke.ps1 -Exe rust\target\release\wolf-shell.exe -Out out
+```
+
+Without a Windows computer, push your branch to `wintest/NAME` and GitHub runs it.
+
 Two checks run the page scripts in a real, hidden browser instead of a fake page: dimming on a local test page, and ad removal on real YouTube. They aren't part of CI. Reach for the second one when YouTube's ads or slow starts come back: see [`rust/wolf-shell/js-tests/live/`](rust/wolf-shell/js-tests/live/). To publish a release, see [`docs/UPDATES.md`](docs/UPDATES.md).
 
 ## License

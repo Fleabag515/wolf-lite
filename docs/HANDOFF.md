@@ -341,6 +341,23 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
 
+## 8b. Windows: tested by starting it
+
+`.github/workflows/shell-windows.yml` builds the release program on `windows-latest`, starts it
+and drives it, then installs and uninstalls it. It runs for pull requests, for main, and for any
+branch that is pushed to `wintest/NAME` (`git push origin HEAD:refs/heads/wintest/NAME`), which
+is the way to get a Windows run without having Windows. What the program printed, its small data
+files and pictures of the desktop are the artifact `windows-smoke`, also when a check fails.
+
+| `packaging/windows/` | What it tests |
+|---|---|
+| `smoke.ps1` | Starts; own pages; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; no process stays behind |
+| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
+
+- Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
+  message and waits for somebody to close it. An automatic test has to expect that.
+- `release-shell.yml` has a shorter start-up test of its own.
+
 ## 9. Honest limitations (say these out loud, don't hide them)
 
 - wolf-shell uses the OS WebView2, not Gecko. Network/request interception
