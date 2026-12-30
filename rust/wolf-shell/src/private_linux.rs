@@ -117,7 +117,9 @@ mod tests {
         assert!(in_use(&dir, me) && in_use(&dir, u32::MAX), "held");
         drop(f);
         let mut older = std::process::Command::new("sh").args(["-c", "read x", "wolf-shell", "--private", "8090"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
-        assert!(in_use(&dir, older.id()), "an older version, which has no lock");
+        // (its command line can be read a moment after it was started)
+        let seen = (0..100).any(|_| in_use(&dir, older.id()) || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+        assert!(seen, "an older version, which has no lock");
         let _ = older.kill();
         older.wait().unwrap();
         assert!(!in_use(&dir, older.id()), "it has ended");

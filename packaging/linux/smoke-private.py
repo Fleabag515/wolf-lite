@@ -117,10 +117,11 @@ os.makedirs(os.path.dirname(tor))
 open(tor, "w").write(TOR)
 os.chmod(tor, 0o755)
 
-with socket.create_server(("127.0.0.1", 0)) as free:
+with socket.create_server(("127.0.0.1", 0)) as free, socket.create_server(("127.0.0.1", 0)) as unused:
     PORT = free.getsockname()[1]  # (of the window that isn't private; the others take any)
+    OLDER = unused.getsockname()[1]  # (where an older WolfLite is looked for: not one that somebody else runs)
 base = {k: v for k, v in os.environ.items() if not k.startswith(("WOLFLITE", "XDG_")) and "proxy" not in k.lower()}
-base |= {"HOME": HOME, "TMPDIR": TMP, "WOLFLITE_DATA_DIR": DATA, "XDG_RUNTIME_DIR": RUN, "WOLFLITE_TEST_HTTP": str(PORT), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
+base |= {"HOME": HOME, "TMPDIR": TMP, "WOLFLITE_DATA_DIR": DATA, "XDG_RUNTIME_DIR": RUN, "WOLFLITE_TEST_HTTP": str(PORT), "WOLFLITE_PORT": str(OLDER), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
          "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
 
 
@@ -136,6 +137,9 @@ def ours():
     return {p: c for p, c in out.items() if c}
 
 
+used = set()  # the numbers of all windows
+
+
 class Window:
     """One that was started here, or (`pid`) by another one."""
     def __init__(self, *args, pid=None, program=(BIN,), **more):
@@ -143,6 +147,7 @@ class Window:
         self.app = None if pid else subprocess.Popen([*program, *args], env=env, stdout=open(T + "/log", "a"), stderr=subprocess.STDOUT)
         self.pid = pid or self.app.pid
         self.port = until(self.find_port, 60)
+        used.add(self.pid)
 
     def find_port(self):
         r = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True).stdout
@@ -360,6 +365,8 @@ finally:
     until(lambda: not ours())
     if fails:
         print(open(T + "/log").read()[-3000:])
+    for p in used:
+        shutil.rmtree(f"/dev/shm/wolflite-private-{p}", ignore_errors=True)
     shutil.rmtree(T, ignore_errors=True)
 
 print(f"PRIVATE TEST FAILED ({fails})" if fails else "PRIVATE TEST OK")
