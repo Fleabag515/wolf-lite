@@ -4,8 +4,8 @@
 //!
 //! What is open is written to `tabs.json` in the data folder a moment after it changes
 //! and again when WolfLite closes, so a crash loses a second or two at most. Only the
-//! address and title of web pages are kept, never what was typed into them, and none of
-//! WolfLite's own pages. "Clear history" empties the list, and a setting turns off
+//! address, title and icon's address of web pages are kept, never what was typed into them,
+//! and none of WolfLite's own pages. "Clear history" empties the list, and a setting turns off
 //! keeping it at all (then it only lasts until WolfLite closes).
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,10 @@ pub struct SavedTab {
     pub win: u64,
     #[serde(default)]
     pub front: bool,
+    /// The address of its icon, if the page said one. (Anything, if somebody edited the file:
+    /// only for TabIcon::remembered.)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
 }
 
 /// The file. `open` is what is open now; the next start turns it into `last`.
@@ -60,6 +64,10 @@ pub fn is_web_page(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     !authority.is_empty() && !is_local_host(authority.rsplit('@').next().unwrap_or(""))
+}
+
+fn icon_of(tab: &TabInfo) -> String {
+    if crate::is_private() { String::new() } else { tab.site_icon.to_remember(&tab.url) }
 }
 
 /// Tabs to open again, and which of them to show.
@@ -136,7 +144,7 @@ impl TabMemory {
         }
         let title = if tab.title.is_empty() || tab.title == "New Tab" { tab.url.clone() } else { tab.title.clone() };
         self.closed.retain(|t| t.url != tab.url);
-        self.closed.insert(0, SavedTab { id: self.next_id, title, url: tab.url.clone(), ts: now_secs(), at, win: 0, front: false });
+        self.closed.insert(0, SavedTab { id: self.next_id, title, url: tab.url.clone(), ts: now_secs(), at, win: 0, front: false, icon: icon_of(tab) });
         self.next_id += 1;
         self.closed.truncate(CLOSED_MAX);
     }
@@ -180,7 +188,7 @@ impl TabMemory {
             open: saved
                 .iter()
                 .enumerate()
-                .map(|(at, t)| SavedTab { id: 0, title: t.title.clone(), url: t.url.clone(), ts: 0, at, win: t.win, front: t.active })
+                .map(|(at, t)| SavedTab { id: 0, title: t.title.clone(), url: t.url.clone(), ts: 0, at, win: t.win, front: t.active, icon: icon_of(t) })
                 .collect(),
             last: self.last.clone(),
             last_active: self.last_active,
@@ -217,7 +225,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None, icon: None, site_icon: Default::default() }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()
@@ -231,6 +239,29 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(path());
         let _ = std::fs::remove_file(data_dir().join("settings.json"));
         g
+    }
+
+    #[test]
+    fn the_address_of_an_icon_is_kept_and_a_whole_picture_is_not() {
+        let _turn = turn();
+        let with = |id, icon: &str| {
+            let mut t = tab(id, "https://a.test/x", id == 1);
+            t.site_icon.set("https://a.test".into(), Some(icon), std::time::Instant::now());
+            t
+        };
+        let mut m = TabMemory::default();
+        m.note_closed(&TabInfo { url: "https://a.test/closed".into(), ..with(3, "https://cdn.test/3.png") }, 0);
+        // (one that was for the site before)
+        let moved = TabInfo { url: "https://b.test/".into(), ..with(4, "https://cdn.test/4.png") };
+        m.save(&[with(1, "https://cdn.test/1.svg"), with(2, "data:image/png,PICTURE"), moved], &[], true).unwrap();
+        let text = std::fs::read_to_string(path()).unwrap();
+        assert!(!text.contains("PICTURE") && !text.contains("4.png"), "{text}");
+        let m = TabMemory::load();
+        assert_eq!(m.last.iter().map(|t| t.icon.as_str()).collect::<Vec<_>>(), ["https://cdn.test/1.svg", "", ""]);
+        assert_eq!(m.closed[0].icon, "https://cdn.test/3.png");
+        // From a version that didn't keep them.
+        std::fs::write(path(), r#"{"open":[{"title":"A","url":"https://a.test/"}],"active":0}"#).unwrap();
+        assert_eq!((urls(&TabMemory::load().last), TabMemory::load().last[0].icon.as_str()), (vec!["https://a.test/"], ""));
     }
 
     #[test]
