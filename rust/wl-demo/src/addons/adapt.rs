@@ -12,9 +12,10 @@ use serde_json::{json, Map, Value};
 
 /// The file name addon-shim.js gets inside an add-on.
 const SHIM: &str = "wolflite-shim.js";
-const SHIM_JS: &str = include_str!("../../assets/addon-shim.js");
+fn shim_js() -> String {
+    crate::packed!("addon-shim.js").text()
+}
 const BACKGROUND: &str = "wolflite-background.js";
-const PARTS_JS: &str = include_str!("../../assets/addon-parts.js");
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -204,13 +205,13 @@ fn parts(dir: &Path) -> Vec<String> {
 fn with_parts(dir: &Path, js: String) -> String {
     match parts(dir) {
         p if p.is_empty() => js,
-        p => format!("{}{js}", PARTS_JS.replace("(PARTS);", &format!("({});", json!(p)))),
+        p => format!("{}{js}", crate::packed!("addon-parts.js").text().replace("(PARTS);", &format!("({});", json!(p)))),
     }
 }
 
 /// The shim for an add-on you already had.
 fn shim_for((id, version): (&str, &str)) -> String {
-    SHIM_JS.replace("const before = null;", &format!("const before = {};", json!([id, version])))
+    shim_js().replace("const before = null;", &format!("const before = {};", json!([id, version])))
 }
 
 /// Which of WolfLite's changes the engine must have been given an add-on with. Give this
@@ -392,7 +393,7 @@ pub fn adapt(dir: &Path) -> Result<About, String> {
     }
 
     // ---- its background, with the shim first
-    std::fs::write(dir.join(SHIM), SHIM_JS).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(SHIM), shim_js()).map_err(|e| e.to_string())?;
     if let Some(bg) = o.get("background").cloned() {
         let bg = if v3 {
             service_worker(dir, &bg)?
