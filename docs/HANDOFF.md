@@ -357,6 +357,15 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 - Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
   message and waits for somebody to close it. An automatic test has to expect that.
 - `release-shell.yml` has a shorter start-up test of its own.
+- **One engine per folder.** WebView2 refuses to start (0x8007139F) in a folder in which it
+  runs already if any of its switches differ. All private windows share a folder, so nothing in
+  `engine()` (`main.rs`) may depend on the window or its port.
+- **A port that another program has on all addresses** (0.0.0.0) can be taken on 127.0.0.1 all
+  the same on Windows. `on_all_addresses` (`port.rs`) looks first.
+- **One that hangs**: a second start says so and ends, as on Linux.
+- Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,
+  Tor windows, updating itself, more than one screen or a scaled one, Windows 10 (the runner is
+  Windows Server 2025).
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
