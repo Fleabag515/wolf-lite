@@ -119,26 +119,43 @@ pub fn run(webview: &wry::WebView, op: EngineOp, reply: Sender<Result<String, St
     });
 }
 
+/// Something that happens when the last one who holds this is done.
+struct Done(Option<Box<dyn FnOnce()>>);
+impl Drop for Done {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
 /// At start: the engine remembers what it had. Load what is missing, which happens when the
 /// data folder was moved, and what has other files than it had. `want`: its id, its folder,
 /// whether it is on, and whether its files are other ones. `renamed(old, new)` is told the id
-/// it has now: another one if the folder is another one. Its data goes with the id.
-pub fn sync(webview: &wry::WebView, want: Vec<(String, PathBuf, bool, bool)>, renamed: impl Fn(&str, &str) + Clone + 'static) {
+/// it has now: another one if the folder is another one. Its data goes with the id. `done`
+/// happens when nothing of this is under way any more, whether it worked or not.
+pub fn sync(webview: &wry::WebView, want: Vec<(String, PathBuf, bool, bool)>, renamed: impl Fn(&str, &str) + Clone + 'static, done: impl FnOnce() + 'static) {
+    // (each step keeps a copy of this until it is over)
+    let done = std::rc::Rc::new(Done(Some(Box::new(done))));
     let Some(p) = profile(webview).filter(|_| !want.is_empty()) else { return };
     let q = p.clone();
     all(&p, move |list| {
         for (id, dir, on, stale) in want {
             let Some(e) = list.iter().find(|e| !stale && id_of(e).is_ok_and(|x| x == id)) else {
-                let renamed = renamed.clone();
-                load(&q, &dir, Box::new(move |r| match r {
-                    Ok(new) => renamed(&id, &new),
-                    Err(e) => eprintln!("WolfLite: an add-on could not be loaded: {e}"),
+                let (renamed, done) = (renamed.clone(), done.clone());
+                load(&q, &dir, Box::new(move |r| {
+                    match r {
+                        Ok(new) => renamed(&id, &new),
+                        Err(e) => eprintln!("WolfLite: an add-on could not be loaded: {e}"),
+                    }
+                    drop(done);
                 }));
                 continue;
             };
             let mut now = BOOL(0);
             if unsafe { e.IsEnabled(&mut now) }.is_ok() && now.as_bool() != on {
-                enable(e, on, Box::new(|_| ()));
+                let done = done.clone();
+                enable(e, on, Box::new(move |_| drop(done)));
             }
         }
     });

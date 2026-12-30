@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -35,8 +36,10 @@ pub struct Addon {
     pub from: String,
     pub guid: String,
     pub on: bool,
-    /// It may run in private windows too.
-    pub private: bool,
+    /// The version you allowed in private windows. Another one, which an update brings, isn't.
+    /// (Until 0.4.2 it was a yes or no named "private", asked for without saying that what the
+    /// add-on stores stays: that no longer counts.)
+    pub private_for: String,
     pub engine_id: String,
     pub added: u64,
     /// A newer version that asks for more than you agreed to. It isn't used by itself.
@@ -56,6 +59,17 @@ impl Addon {
     pub fn stale(&self) -> bool {
         self.on && self.given != self.now()
     }
+    /// Did you allow it, as it is now, in private windows?
+    pub fn permitted(&self) -> bool {
+        !self.private_for.is_empty() && self.private_for == self.about.version
+    }
+    /// May it run there?
+    pub fn in_private(&self) -> bool {
+        self.on && self.permitted()
+    }
+    fn has_safe_key(&self) -> bool {
+        zip::safe_path(&self.key).is_some() && !self.key.contains('/')
+    }
 }
 
 struct Waiting {
@@ -72,13 +86,103 @@ pub struct Addons {
     pub list: Mutex<Vec<Addon>>,
     /// Got and unpacked, waiting for your yes.
     waiting: Mutex<HashMap<String, Waiting>>,
+    /// The engine has been given all it is to have at the start.
+    pub settled: AtomicBool,
+    /// A private window: what the engine has from another one, and you don't allow any more.
+    leaving: Mutex<Vec<Addon>>,
+}
+
+/// The list as it is on disk, which is left alone. None: it can't be read.
+fn read_list(data: &Path) -> Option<Vec<Addon>> {
+    let text = match std::fs::read(data.join("addons.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        read => String::from_utf8(read.ok()?).ok()?,
+    };
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() { Some(Vec::new()) } else { serde_json::from_str(text).ok() }
+}
+
+/// When the list was last changed.
+pub fn list_time() -> Option<SystemTime> {
+    std::fs::metadata(data_dir().join("addons.json")).and_then(|m| m.modified()).ok()
+}
+
+/// The add-ons that may run in private windows now. None: the list can't be read.
+pub fn allowed(data: &Path) -> Option<Vec<Addon>> {
+    let mut list = read_list(data)?;
+    list.retain(|a| {
+        let dir = data.join("addons").join(&a.key);
+        // (an update that is in place, but could not be noted in the list)
+        let same = |b: Vec<u8>| serde_json::from_slice::<adapt::About>(&b).is_ok_and(|x| x.version == a.about.version);
+        a.in_private() && a.has_safe_key() && adapt::why_not_private(&dir).is_none() && std::fs::read(dir.join(ABOUT_FILE)).map_or(true, same)
+    });
+    Some(list)
+}
+
+/// Lies in the folder of the engine that private windows share (Windows) if add-ons run there:
+/// the keys of those it was started with. It only gets shorter, and goes with the folder.
+pub const MARKER: &str = "with-addons";
+
+fn private_engine(data: &Path) -> PathBuf {
+    data.join("private")
+}
+
+/// None: there is no marker, so the engine was started without add-ons. (An older version's is
+/// empty. That, or a damaged one, says that none is to run in this window.)
+pub fn marked(engine: &Path) -> Option<Vec<String>> {
+    let path = engine.join(MARKER);
+    path.exists().then(|| std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+}
+
+pub fn mark(engine: &Path, keys: &[String]) -> std::io::Result<()> {
+    let new = engine.join(format!("{MARKER}.{}", std::process::id()));
+    std::fs::write(&new, serde_json::to_vec(keys)?)?;
+    std::fs::rename(&new, engine.join(MARKER))
+}
+
+/// The engine no longer has this one.
+pub fn unmark(key: &str) -> Result<(), String> {
+    let engine = private_engine(&data_dir());
+    let Some(mut keys) = marked(&engine) else { return Ok(()) };
+    let had = keys.len();
+    keys.retain(|k| k != key);
+    if keys.len() == had { Ok(()) } else { mark(&engine, &keys).map_err(|e| e.to_string()) }
 }
 
 /// A private window's engine folder is deleted when it closes. What the add-ons you allowed
 /// there keep for themselves, such as being signed in, waits here for the next one. It is
 /// apart from what they keep for your other windows.
-fn private_store() -> PathBuf {
-    data_dir().join("private-addons")
+fn private_store(data: &Path) -> PathBuf {
+    data.join("private-addons")
+}
+
+/// Deletes what an add-on kept there. (Not there is as good.)
+fn forget_private_data(data: &Path, id: &str) -> Result<(), String> {
+    let mut done = Ok(());
+    for part in parts_of(id) {
+        match std::fs::remove_dir_all(private_store(data).join(part)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => done = Err(format!("what it stored in private windows could not be deleted: {e}")),
+            _ => {}
+        }
+    }
+    done
+}
+
+/// Deletes what is kept there and belongs to none of `list` that is still allowed.
+fn sweep_private_store(data: &Path, list: &[Addon]) {
+    let store = private_store(data);
+    let keep: Vec<PathBuf> = list.iter().filter(|a| a.permitted()).flat_map(|a| parts_of(&a.engine_id)).map(|p| store.join(p)).collect();
+    // A copy that is just being made (see `keep_private_data`), and not one that was given up.
+    let fresh = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().map_or(true, |t| t.as_secs() < 600));
+    for kind in std::fs::read_dir(&store).into_iter().flatten().flatten() {
+        for e in std::fs::read_dir(kind.path()).into_iter().flatten().flatten() {
+            let path = e.path();
+            if !(keep.contains(&path) || keep.iter().any(|k| k.with_extension("new") == path) && fresh(&e)) {
+                let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+            }
+        }
+        let _ = std::fs::remove_dir(kind.path()).or_else(|_| std::fs::remove_file(kind.path())); // (if nothing is left in it)
+    }
 }
 
 /// Where in an engine's profile the add-on with this id keeps its data.
@@ -103,28 +207,46 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Before a private window's engine starts (`profile`: its folder for a profile).
-pub fn bring_private_data(profile: &Path) {
-    for part in Addons::load_private().list.lock().unwrap().iter().flat_map(|a| parts_of(&a.engine_id)) {
-        let from = private_store().join(&part);
+/// Before the engine of private windows starts (in this folder).
+pub fn bring_private_data(engine: &Path) {
+    let data = data_dir();
+    for part in allowed(&data).unwrap_or_default().iter().flat_map(|a| parts_of(&a.engine_id)) {
+        let from = private_store(&data).join(&part);
         if from.is_dir() {
-            if let Err(e) = copy_dir(&from, &profile.join(&part)) {
+            if let Err(e) = copy_dir(&from, &profile(engine).join(&part)) {
                 eprintln!("WolfLite: an add-on's data for private windows: {e}");
             }
         }
     }
 }
 
-/// After it has ended, before the folder is deleted.
-pub fn keep_private_data(profile: &Path) {
-    for part in Addons::load_private().list.lock().unwrap().iter().flat_map(|a| parts_of(&a.engine_id)) {
-        let (from, to) = (profile.join(&part), private_store().join(&part));
-        let new = to.with_extension("new");
-        let _ = std::fs::remove_dir_all(&new);
-        // (the old copy stays if this one can't be made)
-        if from.is_dir() && copy_dir(&from, &new).is_ok() {
-            let _ = std::fs::remove_dir_all(&to);
-            let _ = std::fs::rename(&new, &to);
+fn profile(engine: &Path) -> PathBuf {
+    engine.join("EBWebView").join("Default")
+}
+
+/// After it has ended, before the folder is deleted. Only for add-ons that ran there to the
+/// end, and that you still allow.
+pub fn keep_private_data(engine: &Path) {
+    keep_private_data_in(&data_dir(), engine)
+}
+fn keep_private_data_in(data: &Path, engine: &Path) {
+    let ran = marked(engine).unwrap_or_default();
+    for a in allowed(data).unwrap_or_default().iter().filter(|a| ran.contains(&a.key)) {
+        for part in parts_of(&a.engine_id) {
+            let (from, to) = (profile(engine).join(&part), private_store(data).join(&part));
+            let new = to.with_extension("new");
+            let _ = std::fs::remove_dir_all(&new);
+            // (the old copy stays if this one can't be made)
+            if from.is_dir() && copy_dir(&from, &new).is_ok() {
+                let _ = std::fs::remove_dir_all(&to);
+                let _ = std::fs::rename(&new, &to);
+            }
+            let _ = std::fs::remove_dir_all(&new);
+        }
+        // You may have taken the permission back meanwhile.
+        let still = |_| allowed(data).or_else(|| { std::thread::sleep(Duration::from_millis(200)); None });
+        if !(0..3).find_map(still).unwrap_or_default().iter().any(|b| b.key == a.key && b.about.version == a.about.version) {
+            let _ = forget_private_data(data, &a.engine_id);
         }
     }
 }
@@ -156,33 +278,99 @@ impl Addons {
 
     /// For a private window: the ones you allowed there, as they are.
     pub fn load_private() -> Self {
-        let data = data_dir();
-        let (root, list_path) = (data.join("addons"), data.join("addons.json"));
-        let mut list: Vec<Addon> = load_json(&list_path);
-        list.retain(|a| a.on && a.private && zip::safe_path(&a.key).is_some() && !a.key.contains('/'));
-        Addons { root, list_path, list: Mutex::new(list), waiting: Mutex::new(HashMap::new()) }
+        Self::private_from(&data_dir())
+    }
+    fn private_from(data: &Path) -> Self {
+        let list = allowed(data).unwrap_or_default();
+        Addons { root: data.join("addons"), list_path: data.join("addons.json"), list: Mutex::new(list), ..Default::default() }
     }
 
-    /// Lets an add-on into private windows, or not (and then what it kept there goes).
-    pub fn set_private(&self, key: &str, private: bool) -> Result<(), String> {
-        let a = self.get(key).ok_or("no such add-on")?;
-        self.list.lock().unwrap().iter_mut().filter(|a| a.key == key).for_each(|a| a.private = private);
-        if !private {
-            for part in parts_of(&a.engine_id) {
-                let _ = std::fs::remove_dir_all(private_store().join(part));
+    /// For another private window: the engine was started with these and can't be given more. What
+    /// isn't allowed any more is taken from it (see `withdraw`).
+    pub fn only(&self, marked: &[String]) {
+        let mut list = self.list.lock().unwrap();
+        list.retain(|a| marked.contains(&a.key));
+        let gone = |a: &Addon| marked.contains(&a.key) && !list.iter().any(|b| b.key == a.key);
+        *self.leaving.lock().unwrap() = read_list(self.data()).unwrap_or_default().into_iter().filter(gone).collect();
+    }
+
+    /// Is there anything that could be withdrawn?
+    pub fn any(&self) -> bool {
+        !self.list.lock().unwrap().is_empty() || self.any_leaving()
+    }
+    pub fn any_leaving(&self) -> bool {
+        !self.leaving.lock().unwrap().is_empty()
+    }
+
+    /// The ones this private window has that aren't in `allowed`, as they are.
+    pub fn unwanted(&self, allowed: &[Addon]) -> Vec<Addon> {
+        let ok = |a: &Addon| allowed.iter().any(|b| b.key == a.key && b.about.version == a.about.version);
+        let list = self.list.lock().unwrap();
+        list.iter().filter(|a| !ok(a)).chain(self.leaving.lock().unwrap().iter()).cloned().collect()
+    }
+
+    /// Takes those from the engine (`take`), and from the list once that has worked. Returns
+    /// how many are gone; the others are still in the list, for the next try.
+    pub fn withdraw(&self, unwanted: &[Addon], take: impl Fn(&Addon) -> Result<(), String>) -> usize {
+        let mut gone = 0;
+        for a in unwanted {
+            match take(a) {
+                Ok(()) => {
+                    self.list.lock().unwrap().retain(|b| b.key != a.key);
+                    self.leaving.lock().unwrap().retain(|b| b.key != a.key);
+                    gone += 1;
+                }
+                Err(e) => eprintln!("WolfLite: {} could not be taken out of this private window yet: {e}", a.about.name),
             }
         }
-        self.save()
+        gone
+    }
+
+    /// Lets an add-on, as it is now, into private windows, or not (and then what it kept there
+    /// goes).
+    pub fn set_private(&self, key: &str, private: bool) -> Result<(), String> {
+        let a = self.get(key).ok_or("no such add-on")?;
+        if private {
+            if !a.on {
+                return Err("it is switched off".into());
+            }
+            if a.about.version.is_empty() {
+                return Err("it doesn't say which version it is".into());
+            }
+            if let Some(why) = self.why_not_private(&a) {
+                return Err(why.into());
+            }
+        }
+        let version = if private { a.about.version.clone() } else { String::new() };
+        self.list.lock().unwrap().iter_mut().filter(|a| a.key == key).for_each(|a| a.private_for = version.clone());
+        self.save()?;
+        if private { Ok(()) } else { forget_private_data(self.data(), &a.engine_id) }
+    }
+
+    /// Why it can't be allowed there, if so.
+    pub fn why_not_private(&self, a: &Addon) -> Option<&'static str> {
+        adapt::why_not_private(&self.root.join(&a.key))
+    }
+
+    /// The folder all of it is in.
+    fn data(&self) -> &Path {
+        self.list_path.parent().unwrap_or(Path::new(""))
     }
 
     fn load_from(data: &Path) -> Self {
         let (root, list_path) = (data.join("addons"), data.join("addons.json"));
+        let readable = read_list(data).is_some();
         let mut list: Vec<Addon> = load_json(&list_path);
-        list.retain(|a| zip::safe_path(&a.key).is_some() && !a.key.contains('/'));
+        list.retain(Addon::has_safe_key);
         let mut changed = false;
+        let in_use = private_engine(data).join("EBWebView").join("lockfile").exists();
         for a in list.iter_mut() {
             let (dir, next) = (root.join(&a.key), root.join(format!("{}.next", a.key)));
             let Some(about) = std::fs::read(next.join(ABOUT_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()) else { continue };
+            // (private windows that are open run it from this folder: the next start will do)
+            if in_use && !a.private_for.is_empty() {
+                continue;
+            }
             let old = root.join(format!(".old-{}", random_name()));
             if std::fs::rename(&dir, &old).is_ok() {
                 if std::fs::rename(&next, &dir).is_ok() {
@@ -206,7 +394,10 @@ impl Addons {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
-        let me = Addons { root, list_path, list: Mutex::new(list), waiting: Mutex::new(HashMap::new()) };
+        if readable {
+            sweep_private_store(data, &list);
+        }
+        let me = Addons { root, list_path, list: Mutex::new(list), ..Default::default() };
         if changed {
             let _ = me.save();
         }
@@ -319,14 +510,12 @@ impl Addons {
     pub fn remove(&self, key: &str, engine: impl Fn(EngineOp) -> Result<String, String>) -> Result<(), String> {
         let a = self.get(key).ok_or("no such add-on")?;
         engine(EngineOp::Remove(a.engine_id.clone()))?;
-        for part in parts_of(&a.engine_id) {
-            let _ = std::fs::remove_dir_all(private_store().join(part));
-        }
+        let forgotten = forget_private_data(self.data(), &a.engine_id);
         self.list.lock().unwrap().retain(|a| a.key != key);
         for d in [a.key.clone(), format!("{}.next", a.key)] {
             let _ = std::fs::remove_dir_all(self.root.join(d)); // what is still in use goes on the next start
         }
-        self.save()
+        self.save().and(forgotten)
     }
 
     /// The folder the engine loads `key` from.
@@ -460,6 +649,189 @@ mod tests {
         let e = a.add(&token, |_| { *tries.lock().unwrap() += 1; Err("the engine refused it".into()) }).unwrap_err();
         assert_eq!((e.as_str(), *tries.lock().unwrap()), ("the engine refused it", 2));
         assert!(!root.join("ff-2").exists() && a.list.lock().unwrap().is_empty());
+    }
+
+    /// A folder with these add-ons, each allowed in private windows.
+    fn with_allowed(name: &str, keys: &[&str]) -> (PathBuf, Addons) {
+        let d = folder(name);
+        let a = Addons::load_from(&d);
+        for (n, k) in keys.iter().enumerate() {
+            let (token, _) = a.prepare_package("firefox:t", package(k, "1", "")).unwrap();
+            a.add(&token, |_| Ok(engine_id(n))).unwrap();
+            a.set_private(k, true).unwrap();
+        }
+        (d, a)
+    }
+    fn engine_id(n: usize) -> String {
+        ["aaa", "bbb", "ccc", "ddd"][n].into()
+    }
+    fn keys(list: &[Addon]) -> Vec<&str> {
+        list.iter().map(|a| a.key.as_str()).collect()
+    }
+
+    #[test]
+    fn private_windows_are_a_yes_for_one_add_on_in_one_version() {
+        let (d, a) = with_allowed("private-yes", &["ff-1"]);
+        let ok = |a: &Addons| a.get("ff-1").unwrap().in_private();
+        let (token, _) = a.prepare_package("firefox:t", package("ff-2", "1", "")).unwrap();
+        assert!(!a.add(&token, |_| Ok("bbb".into())).unwrap().permitted(), "off once it is added");
+        assert!(ok(&a) && ok(&Addons::load_from(&d)), "kept, also when WolfLite brings its own part up to date");
+        adapt::refresh(&d.join("addons/ff-1"), true, ("aaa", "1"));
+        assert!(ok(&Addons::load_from(&d)));
+        a.set("ff-1", false, |_| Ok(String::new())).unwrap();
+        assert!(!ok(&a) && a.set_private("ff-1", true).is_err(), "one that is off runs nowhere");
+        a.set("ff-1", true, |_| Ok(String::new())).unwrap();
+
+        // An update waits as long as private windows run the version before it ...
+        a.stage(&a.get("ff-1").unwrap(), &package("ff-1", "2", "")).unwrap();
+        let lock = d.join("private/EBWebView/lockfile");
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, "").unwrap();
+        let waits = Addons::load_from(&d);
+        assert!(waits.get("ff-1").unwrap().about.version == "1" && ok(&waits));
+        // ... and then takes the yes with it.
+        std::fs::remove_file(&lock).unwrap();
+        let new = Addons::load_from(&d);
+        assert!(new.get("ff-1").unwrap().about.version == "2" && !ok(&new) && allowed(&d).unwrap().is_empty());
+        assert_eq!(new.get("ff-1").unwrap().private_for, "1", "so that you can be told");
+        new.set_private("ff-1", true).unwrap();
+        assert!(ok(&new));
+
+        new.remove("ff-1", |_| Ok(String::new())).unwrap();
+        let (token, _) = new.prepare_package("firefox:t", package("ff-1", "2", "")).unwrap();
+        assert!(!new.add(&token, |_| Ok("aaa".into())).unwrap().permitted(), "added again: asked again");
+
+        // A yes from before it was said what stays.
+        std::fs::write(d.join("addons.json"), r#"[{"key":"ff-1","on":true,"private":true,"version":"2","engine_id":"aaa"}]"#).unwrap();
+        assert!(allowed(&d).unwrap().is_empty() && !ok(&Addons::load_from(&d)));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn only_what_is_allowed_beyond_doubt_runs_in_a_private_window() {
+        let (d, a) = with_allowed("private-doubt", &["ff-1", "ff-2", "ff-3", "ff-4"]);
+        assert_eq!(keys(&allowed(&d).unwrap()), ["ff-1", "ff-2", "ff-3", "ff-4"]);
+        a.set("ff-1", false, |_| Ok(String::new())).unwrap();
+        a.set_private("ff-2", false).unwrap();
+        // An update that could not be noted in the list, and a file that says no.
+        std::fs::write(d.join("addons/ff-3").join(ABOUT_FILE), r#"{"version":"2"}"#).unwrap();
+        assert_eq!(keys(&allowed(&d).unwrap()), ["ff-4"]);
+        assert_eq!(keys(&Addons::private_from(&d).list.lock().unwrap()), ["ff-4"]);
+        let manifest = d.join("addons/ff-4/manifest.json");
+        std::fs::write(&manifest, r#"{"incognito":"not_allowed"}"#).unwrap();
+        assert!(allowed(&d).unwrap().is_empty() && a.set_private("ff-4", true).unwrap_err().contains("maker"));
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(allowed(&d).unwrap().is_empty(), "it can't be known");
+
+        for (text, readable) in [("", true), ("[]", true), ("[{", false), ("{}", false)] {
+            std::fs::write(d.join("addons.json"), text).unwrap();
+            assert_eq!(allowed(&d).is_some(), readable, "{text}");
+            assert!(Addons::private_from(&d).list.lock().unwrap().is_empty());
+            assert_eq!(std::fs::read_to_string(d.join("addons.json")).unwrap(), text, "the file is left as it is");
+        }
+        std::fs::remove_file(d.join("addons.json")).unwrap();
+        assert!(allowed(&d).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn what_an_add_on_stored_in_private_windows_goes_with_the_permission() {
+        let (d, a) = with_allowed("private-store", &["ff-1", "ff-2"]);
+        let all = |id: &str| parts_of(id).into_iter().map(|p| private_store(&d).join(p)).collect::<Vec<_>>();
+        let fill = |id: &str| all(id).iter().for_each(|p| std::fs::create_dir_all(p).and_then(|()| std::fs::write(p.join("x"), "x")).unwrap());
+        let there = |id: &str| all(id).iter().filter(|p| p.exists()).count();
+        for id in ["aaa", "bbb", "zzz"] {
+            fill(id);
+        }
+        std::fs::create_dir_all(private_store(&d).join("Local Extension Settings/zzz.new")).unwrap();
+        // The list can't be read: nothing is known, so nothing goes.
+        let list = std::fs::read(d.join("addons.json")).unwrap();
+        std::fs::write(d.join("addons.json"), "[{").unwrap();
+        Addons::load_from(&d);
+        assert_eq!((there("aaa"), there("zzz")), (4, 4));
+        std::fs::create_dir_all(d.join("addons")).unwrap();
+        std::fs::write(d.join("addons.json"), list).unwrap();
+        Addons::load_from(&d);
+        assert_eq!((there("aaa"), there("bbb"), there("zzz")), (4, 4, 0));
+        assert!(!private_store(&d).join("Local Extension Settings/zzz.new").exists());
+        a.set_private("ff-1", false).unwrap();
+        assert_eq!((there("aaa"), there("bbb")), (0, 4));
+        a.remove("ff-2", |_| Ok(String::new())).unwrap();
+        assert_eq!(there("bbb"), 0);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn only_what_ran_to_the_end_and_is_still_allowed_is_kept() {
+        let (d, a) = with_allowed("private-keep", &["ff-1", "ff-2", "ff-3"]);
+        let engine = private_engine(&d);
+        for n in 0..3 {
+            for p in parts_of(&engine_id(n)) {
+                let p = profile(&engine).join(p);
+                std::fs::create_dir_all(&p).unwrap();
+                std::fs::write(p.join("x"), "new").unwrap();
+            }
+        }
+        std::fs::create_dir_all(profile(&engine).join("Cache")).unwrap();
+        mark(&engine, &["ff-1".into(), "ff-3".into()]).unwrap();
+        a.set_private("ff-3", false).unwrap();
+        keep_private_data_in(&d, &engine);
+        let store = private_store(&d);
+        let mut left: Vec<String> = Vec::new();
+        for kind in std::fs::read_dir(&store).unwrap().flatten() {
+            left.extend(std::fs::read_dir(kind.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()));
+        }
+        left.sort();
+        assert_eq!(left, ["aaa", "aaa", "chrome-extension_aaa_0.indexeddb.blob", "chrome-extension_aaa_0.indexeddb.leveldb"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn another_private_window_gets_what_the_first_was_started_with_if_that_is_still_allowed() {
+        let (d, a) = with_allowed("private-marker", &["ff-1", "ff-2"]);
+        let engine = private_engine(&d);
+        std::fs::create_dir_all(&engine).unwrap();
+        assert_eq!(marked(&engine), None, "without add-ons");
+        for damaged in ["", "[\"ff-1\"", "{}"] {
+            std::fs::write(engine.join(MARKER), damaged).unwrap();
+            assert_eq!(marked(&engine), Some(Vec::new()), "{damaged}: with, but none that is known");
+        }
+        mark(&engine, &["ff-1".into(), "ff-9".into()]).unwrap();
+        let second = Addons::private_from(&d);
+        second.only(&marked(&engine).unwrap());
+        assert_eq!(keys(&second.list.lock().unwrap()), ["ff-1"], "not the one that was allowed later");
+        assert!(second.any() && !second.any_leaving());
+        // Not allowed any more, but the engine may still have it.
+        a.set_private("ff-1", false).unwrap();
+        let third = Addons::private_from(&d);
+        third.only(&marked(&engine).unwrap());
+        assert!(third.list.lock().unwrap().is_empty() && third.any_leaving());
+        assert_eq!(keys(&third.unwanted(&allowed(&d).unwrap())), ["ff-1"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn what_is_no_longer_allowed_is_withdrawn_until_that_has_worked() {
+        let (d, a) = with_allowed("private-withdraw", &["ff-1", "ff-2", "ff-3"]);
+        let window = Addons::private_from(&d);
+        assert!(window.unwanted(&allowed(&d).unwrap()).is_empty());
+        a.set_private("ff-1", false).unwrap();
+        a.set("ff-3", false, |_| Ok(String::new())).unwrap();
+        let unwanted = window.unwanted(&allowed(&d).unwrap());
+        assert_eq!(keys(&unwanted), ["ff-1", "ff-3"]);
+        let gone = window.withdraw(&unwanted, |x| if x.key == "ff-1" { Err("busy".into()) } else { Ok(()) });
+        assert_eq!((gone, keys(&window.list.lock().unwrap())), (1, vec!["ff-1", "ff-2"]));
+        let again = window.unwanted(&allowed(&d).unwrap());
+        assert_eq!((keys(&again), window.withdraw(&again, |_| Ok(()))), (vec!["ff-1"], 1));
+        assert_eq!(keys(&window.list.lock().unwrap()), ["ff-2"]);
+        assert_eq!(keys(&window.unwanted(&[])), ["ff-2"], "the list can't be read: none");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_switch_says_what_stays() {
+        let page = crate::packed!("addons.html").text();
+        assert!(page.contains("Allow in private windows") && page.contains("stays on this computer after the window closes"));
     }
 
     #[test]

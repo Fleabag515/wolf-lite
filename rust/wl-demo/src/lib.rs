@@ -638,6 +638,17 @@ pub struct Components {
     pub shell_tx: Option<Sender<ShellCommand>>,
 }
 
+/// What [`Components::withdraw_addons`] remembers from one time to the next.
+#[derive(Default)]
+struct AddonWatch {
+    /// When the list had last been changed.
+    seen: Option<std::time::SystemTime>,
+    /// It isn't done yet.
+    due: bool,
+    /// How often in a row the list couldn't be read.
+    unread: u8,
+}
+
 /// Something nobody can guess.
 pub fn random_name() -> String {
     let mut b = [0u8; 16];
@@ -666,6 +677,7 @@ impl Components {
 
     pub fn with_shell(shell_tx: Option<Sender<ShellCommand>>, start_url: &str, after_update: bool) -> Arc<Self> {
         let mut settings = Settings::load();
+        let addons_time = addons::list_time(); // (before the list is read)
         if is_private() {
             // Nothing is kept, and what you type stays here until you press Enter.
             settings = Settings { remember_tabs: false, restore_tabs: false, update_check: false, search_suggestions: false, ..settings };
@@ -742,11 +754,13 @@ impl Components {
         if comps.shell_tx.is_some() && !cfg!(test) {
             // What is open, written down shortly after it changes.
             let c = Arc::downgrade(&comps);
+            let mut watch = AddonWatch { seen: addons_time, ..Default::default() };
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(1500));
                 let Some(c) = c.upgrade() else { break };
                 c.save_tabs(false);
                 c.save_visits(false);
+                c.withdraw_addons(&mut watch);
             });
             // Background update check: shortly after start, then at most daily.
             let c = Arc::clone(&comps);
@@ -765,6 +779,64 @@ impl Components {
             });
         }
         comps
+    }
+
+    /// A private window with add-ons: takes away what you don't allow any more. It is found out by
+    /// looking whether the list has changed, so nobody has to tell the window. Every private
+    /// window that is open does this for its own tabs.
+    fn withdraw_addons(&self, watch: &mut AddonWatch) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !cfg!(windows) || !is_private() || tor::port().is_some() || !self.addons.any() {
+            return;
+        }
+        let now = addons::list_time();
+        let due = watch.due || watch.seen != now || self.addons.any_leaving();
+        // (one that is just being loaded would be there again after it was taken away)
+        if !due || !self.addons.settled.load(Relaxed) {
+            return;
+        }
+        (watch.seen, watch.due) = (now, true);
+        let allowed = match addons::allowed(&data_dir()) {
+            Some(list) => list,
+            None if watch.unread < 2 => {
+                watch.unread += 1;
+                return;
+            }
+            None => Vec::new(),
+        };
+        watch.unread = 0;
+        let unwanted = self.addons.unwanted(&allowed);
+        if unwanted.is_empty() {
+            watch.due = false;
+            return;
+        }
+        // Its little window, and its pages in tabs.
+        let windows: Vec<u64> = self.windows.lock().unwrap().iter().map(|(w, _)| *w).collect();
+        for w in &windows {
+            self.tell(*w, ShellCommand::AddonWindow { url: None, right: 0 });
+        }
+        let its_page = |t: &TabInfo| unwanted.iter().any(|a| !a.engine_id.is_empty() && t.url.starts_with(&format!("chrome-extension://{}/", a.engine_id)));
+        let pages: Vec<(u64, u64)> = self.tabs.lock().unwrap().iter().filter(|t| its_page(t)).map(|t| (t.id, t.win)).collect();
+        for (id, win) in pages {
+            if self.tabs_in(win).len() == 1 {
+                self.open_tab(win, self.start_url.clone()); // (a window needs one)
+            }
+            self.close(id, false);
+        }
+        let gone = self.addons.withdraw(&unwanted, |a| {
+            self.engine(addons::EngineOp::Remove(a.engine_id.clone()))?;
+            addons::unmark(&a.key)
+        });
+        watch.due = gone < unwanted.len();
+        if gone == 0 {
+            return;
+        }
+        // Its scripts go on in the pages they are in already.
+        let awake: Vec<(u64, u64)> = self.tabs.lock().unwrap().iter().filter(|t| !t.asleep && t.url.starts_with("http")).map(|t| (t.id, t.win)).collect();
+        for (tab_id, win) in awake {
+            self.tell(win, ShellCommand::TabAction { tab_id, action: "reload".into() });
+        }
+        self.touch();
     }
 
     /// Asks the window to do something with an add-on, and waits for the outcome.
@@ -1712,7 +1784,8 @@ fn quarantine(path: &std::path::Path, why: &str) {
 
 /// The port of the WolfLite that a private window was opened from; 0 in any other window.
 /// A private window is a process of its own. It has your settings and bookmarks, starts
-/// without your history, tabs and add-ons, and writes nothing down.
+/// without your history and tabs, with only the add-ons you allowed there, and writes nothing
+/// down. (Such an add-on's own data stays: see addons/mod.rs.)
 static PRIVATE_OF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The channel of that WolfLite, if it has one (an older version only has the port).
@@ -2130,6 +2203,15 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // Add-ons you have.
         "/api/addons" => {
             let list = comps.addons.list.lock().unwrap().clone();
+            let list: Vec<_> = list
+                .iter()
+                .map(|a| {
+                    let mut v = serde_json::to_value(a).unwrap_or_default();
+                    v["in_private"] = a.permitted().into();
+                    v["private_no"] = comps.addons.why_not_private(a).into();
+                    v
+                })
+                .collect();
             json_ok(serde_json::json!({ "supported": cfg!(windows), "private": is_private(), "tor": tor::port().is_some(), "addons": list }))
         }
 
@@ -2157,7 +2239,8 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "ok": true }))
         }
 
-        // May it run in private windows? (From the next one on.)
+        // May it run in private windows? (Once those that are open have been closed.)
+        "/api/addons/private" if !cfg!(windows) && !cfg!(test) => json_err("add-ons only work in WolfLite for Windows so far"),
         "/api/addons/private" => match comps.addons.set_private(query_get(&params, "key").unwrap_or(""), query_get(&params, "on") == Some("1")) {
             Ok(()) => json_ok(serde_json::json!({ "ok": true })),
             Err(e) => json_err(&e),
@@ -3012,9 +3095,20 @@ impl ServerHandle {
         a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on, x.stale())).collect()
     }
 
-    /// This private window can't have any: another one is open that was started without.
-    pub fn no_addons(&self) {
-        self.comps.addons.list.lock().unwrap().clear();
+    /// This private window can only have these: another one is open that was started with them.
+    pub fn only_addons(&self, keys: &[String]) {
+        self.comps.addons.only(keys);
+    }
+
+    /// The keys of the add-ons this window has.
+    pub fn addon_keys(&self) -> Vec<String> {
+        self.comps.addons.list.lock().unwrap().iter().map(|a| a.key.clone()).collect()
+    }
+
+    /// For when the engine has all the add-ons it was given at the start.
+    pub fn addons_settled(&self) -> impl FnOnce() + 'static {
+        let c = Arc::clone(&self.comps);
+        move || c.addons.settled.store(true, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// For when the engine gives an add-on another id than it had.

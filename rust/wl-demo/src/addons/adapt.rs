@@ -293,6 +293,16 @@ fn asks(m: &Value) -> Vec<String> {
     out
 }
 
+/// Why the add-on in this folder can't be allowed in private windows, if so.
+pub fn why_not_private(dir: &Path) -> Option<&'static str> {
+    let Some(m) = read_json(&dir.join("manifest.json")) else { return Some("WolfLite can't read what it does.") };
+    if m["incognito"] == "not_allowed" {
+        return Some("Its maker doesn't allow it in private windows.");
+    }
+    let outlasts = strings(&m["permissions"]).iter().any(|p| matches!(p.as_str(), "downloads" | "nativeMessaging" | "debugger"));
+    outlasts.then_some("It can save files or work outside its own storage, which would outlast a private window.")
+}
+
 /// Reads the package unpacked in `dir`, changes what has to be changed, and says what it is.
 /// `Err` says why it can't work in WolfLite.
 pub fn adapt(dir: &Path) -> Result<About, String> {
@@ -430,8 +440,12 @@ pub fn simplify(dir: &Path) -> Result<(), String> {
     let path = dir.join("manifest.json");
     let mut m = read_json(&path).ok_or("no manifest")?;
     if let Some(o) = m.as_object_mut() {
-        for key in ["commands", "omnibox", "chrome_url_overrides", "externally_connectable", "user_scripts", "minimum_chrome_version", "incognito", "storage"] {
+        for key in ["commands", "omnibox", "chrome_url_overrides", "externally_connectable", "user_scripts", "minimum_chrome_version", "storage"] {
             o.remove(key);
+        }
+        // (its maker's no to private windows is kept)
+        if o.get("incognito").is_some_and(|v| v != "not_allowed") {
+            o.remove("incognito");
         }
     }
     std::fs::write(path, serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
@@ -551,6 +565,26 @@ mod tests {
         let d2 = unpacked("side", &[("manifest.json", r#"{ "manifest_version": 2, "name": "N", "version": "1", "sidebar_action": {}, "permissions": ["nativeMessaging"] }"#)]);
         assert_eq!(adapt(&d2).unwrap().notes.len(), 2);
         let _ = (std::fs::remove_dir_all(d), std::fs::remove_dir_all(d2));
+    }
+
+    #[test]
+    fn some_can_not_be_allowed_in_private_windows() {
+        for (extra, why) in [
+            (r#""incognito": "spanning", "permissions": ["tabs", "storage"], "optional_permissions": ["downloads"]"#, None),
+            (r#""incognito": "not_allowed""#, Some("maker")),
+            (r#""permissions": ["downloads"]"#, Some("outlast")),
+            (r#""permissions": ["tabs", "nativeMessaging"]"#, Some("outlast")),
+            (r#""permissions": ["debugger"]"#, Some("outlast")),
+        ] {
+            let d = unpacked("private", &[("manifest.json", &format!(r#"{{ "manifest_version": 3, "name": "N", "version": "1", {extra} }}"#))]);
+            for step in [|_: &Path| Ok(()), |d: &Path| adapt(d).map(drop), |d: &Path| simplify(d)] {
+                step(&d).unwrap();
+                assert_eq!(why_not_private(&d).is_some(), why.is_some(), "{extra}");
+                assert!(why.is_none_or(|w| why_not_private(&d).unwrap().contains(w)), "{extra}");
+            }
+            let _ = std::fs::remove_dir_all(d);
+        }
+        assert!(why_not_private(Path::new("/nowhere")).is_some());
     }
 
     #[test]

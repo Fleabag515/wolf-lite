@@ -280,10 +280,7 @@ fn forget_shared_cache() {
     }
 }
 
-/// Lies in a private window's folder if add-ons run there.
-const WITH_ADDONS: &str = "with-addons";
-
-/// Do add-ons run in this private window?
+/// Do add-ons run in this private window? (What says so is wl_demo::addons::MARKER.)
 #[cfg_attr(not(windows), allow(dead_code))]
 static PRIVATE_ADDONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -297,14 +294,22 @@ fn forget(window: u32, tor: bool) {
     let in_use = || dir.join("EBWebView").join("lockfile").exists();
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        if !in_use() && dir.join(WITH_ADDONS).exists() {
-            wl_demo::addons::keep_private_data(&dir.join("EBWebView").join("Default"));
-            let _ = std::fs::remove_file(dir.join(WITH_ADDONS));
+        if !in_use() && dir.join(wl_demo::addons::MARKER).exists() {
+            wl_demo::addons::keep_private_data(&dir);
+            let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
         }
         if !in_use() && std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
             return;
         }
     }
+}
+
+/// Do extensions run in the engine, and does it keep nothing on disk (InPrivate)? It can't be
+/// both. A window that goes through Tor never has any, whatever else is said.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn engine_mode(private: bool, tor: bool, addons: bool) -> (bool, bool) {
+    let extensions = !tor && (!private || addons);
+    (extensions, !extensions)
 }
 
 /// How the engine is started: the same for every webview, or it refuses to make one.
@@ -338,8 +343,8 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     }
     // With add-ons a private window's pages aren't in memory only, because the engine runs none
     // there: they are in its own folder, which is deleted when it closes.
-    let addons = PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed);
-    builder.with_browser_extensions_enabled(!private || addons).with_incognito(private && !addons).with_additional_browser_args(args)
+    let (extensions, incognito) = engine_mode(private, wl_demo::tor::port().is_some(), PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
+    builder.with_browser_extensions_enabled(extensions).with_incognito(incognito).with_additional_browser_args(args)
 }
 #[cfg(not(windows))]
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
@@ -694,7 +699,7 @@ fn main() {
                     // pages load is asking for trouble.
                     #[cfg(windows)]
                     if std::mem::take(&mut addons_due) {
-                        addons::sync(&w.chrome, server.addons(), server.addon_renamer());
+                        addons::sync(&w.chrome, server.addons(), server.addon_renamer(), server.addons_settled());
                     }
                     if let Some(old) = instead.take() {
                         let channel = instead_channel.clone();
@@ -1095,7 +1100,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
             .with_initialization_script(&packed!("dim.js").text())
             .with_initialization_script(&packed!("youtube.js").text())
-            .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
+            .with_initialization_script(&if cfg!(windows) && !wl_demo::is_private() { packed!("stores.js").text() } else { String::new() })
             .with_document_title_changed_handler(move |title| server.page_title(id, &title))
             .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone(), guard.clone())),
         window,
@@ -1291,19 +1296,26 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
         let addons = |on| PRIVATE_ADDONS.store(on, std::sync::atomic::Ordering::Relaxed);
         if engine.join("lockfile").exists() {
             // Another private window is open: this one shares its cookies, and how it was started.
-            let on = dir.join(WITH_ADDONS).exists();
-            addons(on);
-            if !on {
-                server.no_addons();
-            }
+            // What you allowed since then has to wait until all of them have closed.
+            let with = wl_demo::addons::marked(&dir);
+            addons(with.is_some());
+            server.only_addons(&with.unwrap_or_default());
             return;
         }
         let _ = std::fs::remove_dir_all(&dir);
+        if dir.exists() {
+            // What is still in there can't be told from what add-ons may see: so there are none.
+            let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
+            server.only_addons(&[]);
+        }
         let dns = json!({ "dns_over_https": { "mode": "secure", "templates": "https://cloudflare-dns.com/dns-query https://dns.quad9.net/dns-query" } });
         let _ = std::fs::create_dir_all(&engine).and_then(|()| std::fs::write(engine.join("Local State"), dns.to_string()));
-        if !server.addons().is_empty() && std::fs::write(dir.join(WITH_ADDONS), "").is_ok() {
+        let keys = server.addon_keys();
+        if !keys.is_empty() && wl_demo::addons::mark(&dir, &keys).is_ok() {
             addons(true);
-            wl_demo::addons::bring_private_data(&engine.join("Default"));
+            wl_demo::addons::bring_private_data(&dir);
+        } else {
+            server.only_addons(&[]);
         }
     }
     #[cfg(not(windows))]
@@ -1945,6 +1957,16 @@ mod tests {
         assert_eq!(at(-60, -15), Some((0, 0)));
         assert_eq!(at(1800, 1050), Some((1720, 980)));
         assert_eq!(at(-900, 300), None);
+    }
+
+    #[test]
+    fn add_ons_run_only_where_they_may() {
+        for tor in [false, true] {
+            for addons in [false, true] {
+                assert_eq!(engine_mode(true, tor, addons), if addons && !tor { (true, false) } else { (false, true) });
+                assert_eq!(engine_mode(false, tor, addons), if tor { (false, true) } else { (true, false) });
+            }
+        }
     }
 
     /// (GLib remembers it for the whole process. No other test here uses it.)
