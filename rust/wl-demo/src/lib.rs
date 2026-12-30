@@ -436,10 +436,10 @@ pub enum ShellCommand {
     /// wolf-shell/src/popup_guard.rs). Sent by the shell itself.
     PopupWaited { tab_id: u64 },
     /// The page wanted to go to an http address: the tab goes to `url` instead, if try `n` is
-    /// still what it is about (see [`https_first`]). `chosen`: you chose this way. Sent by the
-    /// shell itself.
-    SecureGo { tab_id: u64, url: String, n: u64, chosen: bool },
-    /// The time for try `n` is up. Sent by the shell itself.
+    /// still what it is about (see [`https_first`]). `chosen`: you chose this way. `again`: see
+    /// where it is done. Sent by the shell itself.
+    SecureGo { tab_id: u64, url: String, n: u64, chosen: bool, again: bool },
+    /// The time for try `n` is up: it had no answer, or didn't even begin. Sent by the shell itself.
     SecureLate { tab_id: u64, n: u64 },
     /// There is no secure connection: show warning `id`. `again`: see where it is done. Sent by
     /// the shell itself.
@@ -3130,6 +3130,11 @@ impl ServerHandle {
             self.comps.https.lock().unwrap().must(on, url)
         }
     }
+    /// The same for a small window of a website, which must not find out where you continued to.
+    pub fn secure_could(&self, url: &str) -> bool {
+        let on = self.comps.https_first();
+        self.comps.https.lock().unwrap().could(on, url)
+    }
     pub fn secure_met(&self, tab_id: u64, url: &str, redirected: bool, clicked: bool) -> https_first::Next {
         let on = self.comps.https_first();
         let shown = self.comps.tabs.lock().unwrap().iter().find(|t| t.id == tab_id).map(|t| t.url.clone()).unwrap_or_default();
@@ -3152,6 +3157,12 @@ impl ServerHandle {
     }
     pub fn secure_late(&self, tab_id: u64, n: u64) -> Option<(String, u64)> {
         self.secure(|h| h.late(tab_id, n))
+    }
+    pub fn secure_again(&self, tab_id: u64, url: &str) -> Option<(String, u64)> {
+        self.comps.https.lock().unwrap().again(tab_id, url)
+    }
+    pub fn secure_waiting(&self, tab_id: u64) -> Option<u64> {
+        self.comps.https.lock().unwrap().waiting(tab_id)
     }
     pub fn secure_current(&self, tab_id: u64, n: u64) -> bool {
         self.comps.https.lock().unwrap().current(tab_id, n)

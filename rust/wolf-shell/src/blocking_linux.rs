@@ -15,7 +15,7 @@ use wry::WebViewExtUnix;
 thread_local! {
     /// The rules, once they are compiled. (Kept until WolfLite ends.)
     static FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
-    /// For HTTPS first: keeps the page itself, not the frames in it, from going to an http address.
+    /// For HTTPS first: has the page itself, not the frames in it, go to https instead of http.
     static HTTP_FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
     /// Of the tabs that are open.
     static TABS: RefCell<Vec<glib::WeakRef<UserContentManager>>> = const { RefCell::new(Vec::new()) };
@@ -43,10 +43,10 @@ pub fn set(folder: &std::path::Path, rules: String) {
     compile(folder, c"wolflite", rules, ready);
 }
 
-/// The same for the one that [`stop_http`] switches. Once, at the start.
+/// The same for the one that [`upgrade`] switches. Once, at the start.
 pub fn set_http(folder: &std::path::Path) {
-    let rules = r#"[{"trigger":{"url-filter":"^http://","resource-type":["document"],"load-context":["top-frame"]},"action":{"type":"block"}}]"#;
-    compile(folder, c"wolflite-http", rules.into(), http_ready);
+    let rules = r#"[{"trigger":{"url-filter":"^http://","resource-type":["document"],"load-context":["top-frame"]},"action":{"type":"make-https"}}]"#;
+    compile(folder, c"wolflite-https", rules.into(), http_ready);
 }
 
 type Ready = unsafe extern "C" fn(*mut glib::gobject_ffi::GObject, *mut gio::ffi::GAsyncResult, gpointer);
@@ -75,16 +75,18 @@ unsafe fn compiled(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi
 }
 
 /// (Not given to the tabs here: each gets it when it is about to go to an http address. Given
-/// to one that is on its way to one already, it could stop what may go through.)
+/// to one that is on its way to one already, it could change what may stay as it is.)
 unsafe extern "C" fn http_ready(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, _: gpointer) {
-    let filter = compiled(store, result, "http pages are only stopped once they have answered");
+    let filter = compiled(store, result, "secure connections are only tried once a site has answered without");
     HTTP_FILTER.with(|f| f.set(filter));
 }
 
-/// The page is about to go to an http address: is WebKit to stop it? It then does so before
-/// anything is sent, on a redirect too. This is for the whole tab, so a frame that goes
+/// The page is about to go to an http address: is WebKit to take https instead? It then does so
+/// before anything is sent, on a redirect too, and it stays the page's own navigation: the
+/// website gets no script of WolfLite's to see, no cookies or referrer it wouldn't have got, and
+/// the history is as it would have been. This is for the whole tab, so a frame that goes
 /// somewhere at the same moment may switch it back: tab_events_linux.rs looks at the answer too.
-pub fn stop_http(page: &webkit2gtk::WebView, on: bool) {
+pub fn upgrade(page: &webkit2gtk::WebView, on: bool) {
     let filter = HTTP_FILTER.with(Cell::get);
     let Some(manager) = page.user_content_manager().filter(|_| !filter.is_null()) else { return };
     unsafe {

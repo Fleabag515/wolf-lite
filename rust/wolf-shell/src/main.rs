@@ -1496,21 +1496,31 @@ fn handle_command(
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 send_tab(entry, &url);
+                // (a page can keep the tab from leaving: see SecureLate)
+                if let Some(n) = state.server.secure_waiting(tab_id) {
+                    secure_first::be_patient(state.proxy.clone(), tab_id, n);
+                }
             }
         }
 
-        C::SecureGo { tab_id, url, n, chosen } => {
+        C::SecureGo { tab_id, url, n, chosen, again } => {
             let Some(entry) = tabs.get(&tab_id).filter(|_| state.server.secure_current(tab_id, n)) else { return };
             // (else the pop-up guard would take it for your choice)
             if !chosen {
                 entry.guard.instead(&url);
             }
-            send_tab(entry, &url);
+            go_securely(entry, state, url, n, chosen, again);
         }
 
         C::SecureLate { tab_id, n } => {
-            if let (Some(entry), Some((id, n))) = (tabs.get(&tab_id), state.server.secure_late(tab_id, n)) {
+            let Some(entry) = tabs.get(&tab_id) else { return };
+            if let Some((id, n)) = state.server.secure_late(tab_id, n) {
                 show_warning(entry, state, &id, n, false);
+            } else if state.server.secure_waiting(tab_id) == Some(n) {
+                // It never began: the page that is there keeps the tab. So its address is back.
+                if let Ok(shown) = entry.webview.url() {
+                    state.server.page_loads(tab_id, &shown, true);
+                }
             }
         }
 
@@ -1716,6 +1726,32 @@ fn send_tab(entry: &TabEntry, url: &str) {
         return;
     }
     let _ = entry.webview.evaluate_script(&format!("location.href = {};", js_str(url)));
+}
+
+/// Sends a tab to the https address of try `n`, which the page there wanted to reach over http.
+/// The website must not get anything out of that: to it, a script run in the usual way is a click
+/// of yours, with which it may open windows and fill the screen.
+fn go_securely(entry: &TabEntry, state: &ShellState, url: String, n: u64, chosen: bool, again: bool) {
+    entry.guard.expect(&url);
+    // (WebKit goes there by itself: see tab_events_linux.rs. This is for when it did not.)
+    if cfg!(target_os = "linux") || again {
+        let _ = entry.webview.load_url(&url);
+        return;
+    }
+    if !chosen {
+        // The page's own doing takes its place in the history, or going back would lead to
+        // where it is sent on again. (If the page itself then stops that, it stays.)
+        return entry.run(&format!("location.replace({})", js_str(&url)));
+    }
+    // A link you clicked. (Which page it was on is not told: the link may have asked for that,
+    // and to an http address it isn't told either.) Where no script can do this, or the page
+    // stops it, it is loaded as usual a moment later.
+    entry.run(&format!("Object.assign(document.createElement('a'), {{ href: {}, rel: 'noreferrer' }}).click()", js_str(&url)));
+    let (proxy, tab_id) = (state.proxy.clone(), entry.id);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        let _ = proxy.send_event(wl_demo::ShellCommand::SecureGo { tab_id, url, n, chosen, again: true });
+    });
 }
 
 /// Shows that there is no secure connection (warning `id` of try `n`), unless the tab has gone

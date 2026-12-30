@@ -351,14 +351,19 @@ what the engine does (`tab_events.rs`, `tab_events_linux.rs`). It is off in Tor 
 
 - **Decide within the engine's event**, never later in the event loop: "cancelled" is reported
   right after, and would be taken for the end of the new try.
-- **Linux needs both the content filter and the check of the main answer**
-  (`blocking_linux::stop_http`, `Way::answer`). The filter stops the page before anything is sent,
-  but it holds for the whole tab, and a frame that loads at the same moment can switch it off
-  again. Then the request goes out, and its answer is dropped.
-- WebKit reports what the filter stopped as `WebKitPolicyError` 104, which isn't in its public list
-  (seen with WebKitGTK 2.52.6).
+- **Never send the tab on with a script run in the usual way** (`evaluate_script`): to the page that
+  is a click of yours, and it could open windows and go fullscreen. `smoke-https.py` checks it (`/trap`).
+- **On Linux WebKit goes to https by itself**: a content filter with `make-https`
+  (`blocking_linux::upgrade`), so cookies, referrer and history are as for any link. The filter holds
+  for the whole tab, and a frame that loads at the same moment can switch it off, so the main answer
+  is checked as well (`Way::answer`): one that came over http is dropped, and https is loaded instead.
+- **On Windows** the navigation is cancelled and started anew without a click
+  (`go_securely` in `main.rs`).
+- A small window of a website never goes to an http address itself, even if you continued to that
+  host: a tab opens instead. Else the website could find out where you continued.
 - **Windows was only ever compiled**, not run: the order of WebView2's events on errors, forms told
-  by their Content-Type header, and leaving its error page with `location.replace` are unproven.
+  by their Content-Type header, leaving its error page with `location.replace`, and going to https
+  without a click (`Runtime.evaluate`, then `load_url` after 700 ms) are unproven.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

@@ -4,22 +4,31 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::glib::translate::ToGlibPtr;
 use gtk::{gio, glib, prelude::*};
-use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecision, PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequest, URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use webkit2gtk::{LoadEvent, NavigationAction, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequest, URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
 use wry::WebViewExtUnix;
 
-use wl_demo::https_first::Why;
-use wl_demo::ServerHandle;
+use wl_demo::https_first::{same, secure_version, Why};
 
 use crate::secure_first::Attempts;
 use crate::{blocking_linux, scheme_linux};
 
-/// For HTTPS first: what is known of the way the page itself is on.
+/// Where the page, or a frame in it, is about to go. (WebKit doesn't say which of them.)
+struct Next {
+    said: Instant,
+    url: String,
+    /// Back, forward or again.
+    again: bool,
+    /// An http address, to be tried with https first.
+    insecure: bool,
+}
+
+/// What is known of the way the page itself is on.
 #[derive(Default)]
 struct Way {
-    /// It was led to this http address, which is to be tried securely first.
-    led: RefCell<Option<String>>,
+    next: RefCell<Vec<Next>>,
+    /// Http addresses of which one may be where it goes, if it can't be told from the frames'.
+    maybe: RefCell<Vec<String>>,
     /// The status of the answer.
     status: Cell<u32>,
     /// WolfLite itself ended it.
@@ -32,52 +41,55 @@ fn is_get(request: &Option<URIRequest>) -> bool {
 }
 
 impl Way {
-    /// The page, or a frame in it, is about to go somewhere. Has WebKit stop the page itself
-    /// before http. Returns whether the page itself was led to an address that is opened as it is.
-    fn goes(&self, page: &WebView, decision: &PolicyDecision, server: &ServerHandle) -> bool {
-        let Some(mut action) = decision.dynamic_cast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()) else { return false };
+    /// The page, or a frame in it, is about to go somewhere. Has WebKit take https instead of
+    /// http, if it is the page and `insecure` says so. If this is where the page itself was led
+    /// to: the address, and whether that is so.
+    fn goes(&self, page: &WebView, action: &mut NavigationAction, insecure: impl Fn(&str) -> bool) -> Option<(String, bool)> {
         let request = action.request();
-        let url = request.as_ref().and_then(|r| r.uri()).unwrap_or_default();
-        let on = is_get(&request) && server.secure_must(&url);
+        let url = request.as_ref().and_then(|r| r.uri()).unwrap_or_default().to_string();
+        let on = is_get(&request) && insecure(&url);
         if url.starts_with("http://") {
-            blocking_linux::stop_http(page, on);
+            blocking_linux::upgrade(page, on);
         }
+        let again = matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload);
         // (only of the page itself does WebKit give the new address already)
         let led = action.is_redirect() && page.uri().is_some_and(|u| u == url);
-        if led && on {
-            *self.led.borrow_mut() = Some(url.to_string());
-        }
-        led && !on
+        let mut next = self.next.borrow_mut();
+        next.retain(|n| n.said.elapsed() < Duration::from_secs(1));
+        next.push(Next { said: Instant::now(), url: url.clone(), again, insecure: on });
+        led.then_some((url, on))
     }
 
-    /// An answer for the page itself. If it came over http and shouldn't have, because a frame
-    /// had switched off the filter: the address, and whether the page was led there.
-    fn answer(&self, d: &ResponsePolicyDecision, server: &ServerHandle) -> Option<(String, bool)> {
+    /// The page itself is on its way now: to one of these. If it surely is to an http address
+    /// that is to be tried with https first, returns that too.
+    fn begins(&self) -> (Vec<Next>, Option<String>) {
+        self.status.set(0);
+        self.stopped.set(false);
+        let mut next = self.next.take();
+        next.retain(|n| n.said.elapsed() < Duration::from_secs(1));
+        let mut http: Vec<String> = next.iter().filter(|n| n.insecure).map(|n| n.url.clone()).collect();
+        let sure = if next.len() == 1 { http.pop() } else { None };
+        *self.maybe.borrow_mut() = http;
+        (next, sure)
+    }
+
+    /// It came to this https address, or failed there. Is it one of those it may have gone to?
+    fn was(&self, secure: &str) -> Option<String> {
+        self.maybe.take().into_iter().find(|u| secure_version(u).is_some_and(|s| same(&s, secure)))
+    }
+
+    /// An answer for the page itself. The address, if it came over http and shouldn't have,
+    /// because a frame had switched off the filter.
+    fn answer(&self, d: &ResponsePolicyDecision, insecure: impl Fn(&str) -> bool) -> Option<String> {
         self.status.set(d.response().map_or(0, |r| r.status_code()));
         let request = d.request();
-        let url = request.as_ref().and_then(|r| r.uri()).unwrap_or_default();
-        if !is_get(&request) || !server.secure_must(&url) {
-            return None;
+        let url = request.as_ref().and_then(|r| r.uri()).unwrap_or_default().to_string();
+        let bad = is_get(&request) && insecure(&url);
+        if bad {
+            self.stopped.set(true);
         }
-        self.stopped.set(true);
-        Some((url.into(), self.led.take().is_some()))
+        bad.then_some(url)
     }
-
-    /// Was it the filter that stopped the page? Then the same, for this error and address.
-    fn filtered(&self, error: &glib::Error, url: &str, server: &ServerHandle) -> Option<(String, bool)> {
-        if !by_filter(error) {
-            return None;
-        }
-        // (after a redirect the error is about the address before that)
-        self.led.take().map(|u| (u, true)).or_else(|| server.secure_must(url).then(|| (url.to_string(), false)))
-    }
-}
-
-/// 104 is what WebKit says when a content filter blocked the page itself
-/// (WebKitPolicyError; not in its public list, which is why `kind` takes it for another one).
-fn by_filter(error: &glib::Error) -> bool {
-    let raw: *const glib::ffi::GError = error.to_glib_none().0;
-    error.is::<PolicyError>() && unsafe { (*raw).code } == 104
 }
 
 /// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
@@ -97,13 +109,10 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
     }
     // Ctrl+click and the middle button open a link in a new tab.
     let open = open_tab.clone();
-    // Where the page, or a frame in it, was about to go (it isn't said which of them), and
-    // whether that is back, forward or again.
-    let next = Rc::new(RefCell::new(Vec::<(Instant, String, bool)>::new()));
     // The address of the page that is there.
     let shown = Rc::new(RefCell::new(String::new()));
     let way = Rc::new(Way::default());
-    let (said, now, g, w, s) = (next.clone(), shown.clone(), guard.clone(), way.clone(), secure.clone());
+    let (now, g, w, s) = (shown.clone(), guard.clone(), way.clone(), secure.clone());
     page.connect_decide_policy(move |page, decision, kind| {
         // An answer came. Here it is known whether it is for the page itself.
         if let Some(d) = decision.dynamic_cast_ref::<ResponsePolicyDecision>().filter(|d| d.is_main_frame_main_resource()) {
@@ -112,16 +121,16 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
             let not_there = scheme_linux::is_scheme(&to) && !scheme_linux::may_go(page, &to, false);
             if !not_there && g.may_leave(&now.borrow(), &to, 0, true, false) {
                 s.answered(false);
-                let Some((to, led)) = w.answer(d, &s.server) else { return false };
+                let Some(to) = w.answer(d, |u| s.server.secure_must(u)) else { return false };
                 decision.ignore();
-                s.stopped_at(&to, led);
+                s.came_over_http(&to);
                 return true;
             }
             decision.ignore();
             return true;
         }
         let action = decision.dynamic_cast_ref::<NavigationPolicyDecision>().filter(|_| kind == PolicyDecisionType::NavigationAction).and_then(|d| d.navigation_action());
-        let (Some(action), true) = (action, kind == PolicyDecisionType::NavigationAction) else { return false };
+        let (Some(mut action), true) = (action, kind == PolicyDecisionType::NavigationAction) else { return false };
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let again = matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload);
         let aside = action.mouse_button() == 2 || action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
@@ -130,13 +139,18 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
         } else if scheme_linux::is_scheme(&url) && !scheme_linux::may_go(page, &url, again) {
             // (refused below)
         } else if allowed(url.clone()) {
-            if w.goes(page, decision, &s.server) {
-                s.answered(true);
+            match w.goes(page, &mut action, |u| s.server.secure_must(u)) {
+                Some((url, true)) if !s.upgraded(&url, true) => {
+                    // (it sends you back: refused below, and there is a warning)
+                    w.stopped.set(true);
+                }
+                led => {
+                    if led.is_some_and(|(_, insecure)| !insecure) {
+                        s.answered(true);
+                    }
+                    return false;
+                }
             }
-            let mut said = said.borrow_mut();
-            said.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
-            said.push((Instant::now(), url, again));
-            return false;
         }
         decision.ignore();
         true
@@ -144,28 +158,31 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
     // Going to an ad without being asked is stopped here. (Not above, where a frame that goes
     // to one can't be told from the page itself.) By now the ad's site may have been asked for
     // the page, but nothing of it is shown or run.
-    let (g, w, s, now) = (guard.clone(), way.clone(), secure.clone(), shown.clone());
+    let (g, w, s) = (guard.clone(), way.clone(), secure.clone());
     page.connect_load_changed(move |page, event| {
         let to = page.uri().unwrap_or_default().to_string();
         match event {
             LoadEvent::Started => {
-                let (from, mut asked) = (shown.borrow().clone(), next.take());
-                asked.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
-                w.led.take();
-                w.status.set(0);
-                w.stopped.set(false);
-                s.began(&asked.iter().map(|(_, url, _)| url.as_str()).collect::<Vec<_>>());
-                let again = asked.iter().any(|(.., again)| *again);
+                let from = shown.borrow().clone();
+                let (asked, http) = w.begins();
+                let fine = match &http {
+                    Some(url) => s.upgraded(url, false),
+                    None => {
+                        s.began(&asked.iter().map(|n| n.url.as_str()).collect::<Vec<_>>());
+                        true
+                    }
+                };
+                let again = asked.iter().any(|n| n.again);
                 // (For the first page of a tab, the address is there.) If the page itself goes
                 // somewhere, WebKit still gives the one it had: what was said above counts. If a
                 // frame did at the same time, the way begins without an address, and what
                 // comes of it is looked at when the answer is there.
                 let to = match &asked[..] {
                     _ if from.is_empty() => to,
-                    [(_, only, _)] => only.clone(),
+                    [only] => only.url.clone(),
                     _ => from.clone(),
                 };
-                if !g.may_leave(&from, &to, 0, false, again) {
+                if !g.may_leave(&from, &to, 0, false, again) || !fine {
                     w.stopped.set(true);
                     page.stop_loading();
                 }
@@ -176,7 +193,9 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
                 }
             }
             LoadEvent::Committed => {
-                s.server.secure_arrived(s.tab_id, &to);
+                if w.was(&to).is_none_or(|url| s.upgraded(&url, false)) {
+                    s.server.secure_arrived(s.tab_id, &to);
+                }
                 *shown.borrow_mut() = to;
             }
             _ => {}
@@ -188,22 +207,18 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
         s.answered(false);
         false
     });
-    let s = secure.clone();
-    page.connect_load_failed_with_tls_errors(move |_, _, _, _| s.failed(Why::Certificate));
-    let (g, w, s) = (guard.clone(), way, secure.clone());
+    let (w, s) = (way.clone(), secure.clone());
+    page.connect_load_failed_with_tls_errors(move |_, url, _, _| {
+        w.was(url).is_some_and(|u| !s.upgraded(&u, false)) || s.failed(Why::Certificate)
+    });
+    let (w, s) = (way, secure.clone());
     // (`true`: WebKit shows no error page)
     page.connect_load_failed(move |_, _, url, error| {
         if w.stopped.get() {
             s.over();
-            return by_filter(error);
+            return false;
         }
-        if by_filter(error) {
-            let Some((to, led)) = w.filtered(error, url, &s.server) else { return false };
-            if led && !g.may_leave(&now.borrow(), &to, 0, true, false) {
-                s.over();
-            } else {
-                s.stopped_at(&to, led);
-            }
+        if w.was(url).is_some_and(|u| !s.upgraded(&u, false)) {
             return true;
         }
         let interrupted = error.matches(PolicyError::FrameLoadInterruptedByPolicyChange);
@@ -239,7 +254,7 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
             return None;
         }
         // (whether a script's window is a small one isn't known yet)
-        let link = link || is_get(&action.request()) && secure.server.secure_must(&url); // (as a tab, it is tried securely)
+        let link = link || is_get(&action.request()) && secure.server.secure_could(&url); // (as a tab, it is tried securely)
         if link || guard.never(&from, &url, clicked) {
             if guard.may_open(&from, &url, clicked, !link) {
                 open_tab(url);
@@ -259,11 +274,16 @@ fn script_window(from: &WebView, url: String, secure: &Attempts, open_tab: impl 
     let same = from.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()).map(|w| w.size());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.add(&page);
-    // If it wants to go to an http address that is to be tried securely first, that is done in a
-    // tab, and the window closes. (It has the filters of the tab it came from.)
+    // If it wants to go to an http address that could be tried with https first, that is done in
+    // a tab, and the window closes, once and for all. That is so too if you have continued to
+    // that host: the website, which has hold of this window, must not find out.
     let instead = {
         let (guard, opener, open_tab, window) = (guard.clone(), opener.clone(), open_tab.clone(), window.clone());
+        let done = Cell::new(false);
         Rc::new(move |to: String| {
+            if done.replace(true) {
+                return;
+            }
             if guard.may_open(&opener, &to, true, true) { // (the window it had was allowed)
                 open_tab(to);
             }
@@ -274,23 +294,33 @@ fn script_window(from: &WebView, url: String, secure: &Attempts, open_tab: impl 
     let way = Rc::new(Way::default());
     let (w, server, i) = (way.clone(), secure.server.clone(), instead.clone());
     page.connect_decide_policy(move |page, decision, kind| {
-        if let Some(d) = decision.dynamic_cast_ref::<ResponsePolicyDecision>().filter(|d| d.is_main_frame_main_resource()) {
-            let Some((to, _)) = w.answer(d, &server) else { return false };
-            decision.ignore();
-            i(to);
-            return true;
-        }
-        if kind == PolicyDecisionType::NavigationAction {
-            w.goes(page, decision, &server);
-        }
-        false
-    });
-    let server = secure.server.clone();
-    page.connect_load_failed(move |_, _, url, error| {
-        let Some((to, _)) = way.filtered(error, url, &server) else { return false };
-        instead(to);
+        let insecure = |u: &str| server.secure_could(u);
+        let to = if let Some(d) = decision.dynamic_cast_ref::<ResponsePolicyDecision>().filter(|d| d.is_main_frame_main_resource()) {
+            w.answer(d, insecure)
+        } else if kind == PolicyDecisionType::NavigationAction {
+            let action = decision.dynamic_cast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action());
+            action.and_then(|mut a| w.goes(page, &mut a, insecure)).filter(|(_, insecure)| *insecure).map(|(url, _)| url)
+        } else {
+            None
+        };
+        let Some(to) = to else { return false };
+        decision.ignore();
+        i(to);
         true
     });
+    let (w, i) = (way.clone(), instead.clone());
+    page.connect_load_changed(move |page, event| {
+        if event == LoadEvent::Started {
+            if let Some(to) = w.begins().1 {
+                page.stop_loading();
+                i(to);
+            }
+        }
+    });
+    let failed = Rc::new(move |url: &str| way.was(url).map(|to| instead(to)).is_some());
+    let f = failed.clone();
+    page.connect_load_failed_with_tls_errors(move |_, url, _, _| f(url));
+    page.connect_load_failed(move |_, _, url, _| failed(url));
     let w = window.clone();
     page.connect_ready_to_show(move |page| {
         // (without a size of its own, WebKit says that of the window it comes from; whether it

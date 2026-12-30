@@ -368,7 +368,8 @@ pub fn install(
                 Err(_) => false,
             };
             let user = user.as_bool();
-            let insecure = secure.as_ref().is_some_and(|s| s.server.secure_must(&uri));
+            // (also if you continued to its host: a website must not find out by this)
+            let insecure = secure.as_ref().is_some_and(|s| s.server.secure_could(&uri));
             if !secure.as_ref().map_or(user, |s| s.guard.may_open(&page_of(core.as_ref()), &uri, user, sized && !insecure)) {
                 return args.SetHandled(true);
             }

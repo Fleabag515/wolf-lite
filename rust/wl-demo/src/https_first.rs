@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use url::{Host, Url};
 
-/// A page that jumps back to the same http address this often within `LATELY` gets the warning.
+/// The next time after so many within `LATELY`, a site whose secure page jumps back to http gets
+/// the warning.
 const JUMPS: usize = 2;
 const LATELY: Duration = Duration::from_secs(10);
-/// One address may lead on over so many others.
+/// One address may lead on over so many others, and pages may send the tab around so often.
 const HOPS: usize = 10;
 const WARNINGS: usize = 200;
 
@@ -87,7 +88,7 @@ pub struct HttpsFirst {
     /// Hosts you continued to without a secure connection. Never written down.
     continued: HashSet<String>,
     warnings: VecDeque<(String, Warning)>,
-    /// The http addresses each tab was kept from a moment ago.
+    /// The hosts each tab was kept from reaching over http a moment ago.
     lately: HashMap<u64, Vec<(String, Instant)>>,
     last: u64,
 }
@@ -121,7 +122,7 @@ fn host(url: &str) -> String {
 }
 
 /// The same address, whatever follows its '#'?
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     let page = |u: &str| {
         let mut u = Url::parse(u).ok()?;
         u.set_fragment(None);
@@ -141,6 +142,12 @@ impl HttpsFirst {
         on && secure_version(url).is_some() && !self.continued.contains(&host(url))
     }
 
+    /// The same, whether you continued to its host or not. For a website's small windows: if
+    /// that made a difference, the website could tell.
+    pub fn could(&self, on: bool, url: &str) -> bool {
+        on && secure_version(url).is_some()
+    }
+
     fn number(&mut self) -> u64 {
         self.last += 1;
         self.last
@@ -157,7 +164,7 @@ impl HttpsFirst {
     }
 
     fn note(&mut self, tab: u64, url: &str, now: Instant) {
-        self.lately.entry(tab).or_default().push((url.to_string(), now));
+        self.lately.entry(tab).or_default().push((host(url), now));
     }
 
     /// WolfLite sends the tab to this address. `shown`: the page that is there. Returns where
@@ -173,7 +180,7 @@ impl HttpsFirst {
     }
 
     /// The engine was stopped on its way to an http address. `redirected`: another address led
-    /// there. `clicked`: you just clicked a link.
+    /// there. `clicked`: you just clicked something.
     #[allow(clippy::too_many_arguments)]
     pub fn met(&mut self, on: bool, tab: u64, url: &str, redirected: bool, clicked: bool, shown: &str, now: Instant) -> Next {
         if !self.must(on, url) {
@@ -194,12 +201,27 @@ impl HttpsFirst {
         }
         let lately = self.lately.entry(tab).or_default();
         lately.retain(|(_, t)| now.duration_since(*t) < LATELY);
-        if lately.iter().filter(|(u, _)| u == url).count() >= JUMPS {
+        // Only its own secure page can send you back. (The address may be another one each time.)
+        let h = host(url);
+        let back = shown.starts_with("https:") && host(shown) == h && lately.iter().filter(|(l, _)| *l == h).count() >= JUMPS;
+        if back || lately.len() >= HOPS {
             return self.back(tab, Vec::new(), url);
         }
         self.note(tab, url, now);
         let (url, n) = self.enter(tab, url, Vec::new(), shown);
         Next::Go { url, n }
+    }
+
+    /// The answer to `url` came over http although the engine was to try https: where to send the
+    /// tab once more, if that is what it is about.
+    pub fn again(&self, tab: u64, url: &str) -> Option<(String, u64)> {
+        let t = self.tries.get(&tab).filter(|t| t.started && !t.warned && t.tried.last().is_some_and(|(_, u)| u == url))?;
+        Some((t.secure.clone(), t.n))
+    }
+
+    /// The number of a try that the engine hasn't begun yet.
+    pub fn waiting(&self, tab: u64) -> Option<u64> {
+        self.tries.get(&tab).filter(|t| !t.started && !t.here).map(|t| t.n)
     }
 
     /// It was sent back to `url`. What is left of the try sees to it that the address bar says
@@ -214,7 +236,10 @@ impl HttpsFirst {
 
     fn warn(&mut self, url: &str, why: Why) -> String {
         let id = crate::random_name();
-        self.warnings.push_back((id.clone(), Warning { url: url.to_string(), host: host(url), why }));
+        // (as it is parsed: a character that turns the direction of the text around, say, could
+        // make it look like another address)
+        let plain = Url::parse(url).map_or_else(|_| url.to_string(), String::from);
+        self.warnings.push_back((id.clone(), Warning { url: plain, host: host(url), why }));
         if self.warnings.len() > WARNINGS {
             self.warnings.pop_front();
         }
@@ -457,6 +482,71 @@ mod tests {
         assert_eq!(goes(jump(&mut h, false, now)), HTTPS);
         assert_eq!(goes(jump(&mut h, false, now + Duration::from_secs(11))), HTTPS, "that was a while ago");
         assert_eq!(goes(h.met(true, 2, HTTP, false, false, HTTPS, now)), HTTPS, "another tab");
+    }
+
+    #[test]
+    fn another_address_each_time_is_no_way_round_that() {
+        let (mut h, now) = new();
+        h.begin(true, 1, "http://bank.example/", "", now);
+        let mut jump = |i: u32| h.met(true, 1, &format!("http://bank.example/?{i}"), false, false, &format!("https://bank.example/?{}", i - 1), now);
+        goes(jump(1));
+        let next = jump(2);
+        assert_eq!(about(&h, next), Warning { url: "http://bank.example/?2".into(), host: "bank.example".into(), why: Why::Back });
+        // Nor are two sites that send you to each other.
+        let (mut h, now) = new();
+        let mut jump = |i: usize| h.met(true, 1, ["http://a.example/", "http://b.example/"][i % 2], false, false, ["https://b.example/", "https://a.example/"][i % 2], now);
+        (0..10).for_each(|i| drop(goes(jump(i))));
+        let next = jump(10);
+        assert_eq!(about(&h, next).why, Why::Back);
+    }
+
+    #[test]
+    fn only_the_site_itself_can_send_you_back() {
+        let (mut h, now) = new();
+        for from in ["https://shortener.example/x", "http://bank.example/", "wolf://localhost/start", "", "https://shortener.example/x"] {
+            assert_eq!(goes(h.met(true, 1, HTTP, false, false, from, now)), HTTPS, "{from}");
+        }
+    }
+
+    #[test]
+    fn a_try_that_never_begins_is_known() {
+        let (mut h, now) = new();
+        h.begin(true, 1, HTTP, "https://other.example/", now);
+        let n = h.waiting(1).unwrap();
+        assert!(h.current(1, n));
+        assert_eq!(h.bar(1, "https://other.example/"), None, "with the old address back, nothing is said of it");
+        assert!(h.started(1, &[HTTPS]).unwrap() > n, "it may still begin");
+        assert_eq!(h.waiting(1), None);
+        h.begin(true, 1, HTTP, "https://bank.example/a?b=c", now);
+        assert_eq!(h.waiting(1), None, "a jump within the page");
+    }
+
+    #[test]
+    fn an_answer_that_came_over_http_is_asked_for_again() {
+        let (mut h, _, n) = on_its_way();
+        assert_eq!(h.again(1, "http://other.example/"), None);
+        assert_eq!(h.again(2, HTTP), None);
+        assert_eq!(h.again(1, HTTP), Some((HTTPS.into(), n)));
+        h.failed(1, Why::Slow);
+        assert_eq!(h.again(1, HTTP), None);
+    }
+
+    #[test]
+    fn small_windows_are_told_nothing_of_where_you_continued() {
+        let (mut h, ..) = on_its_way();
+        let (id, _) = h.failed(1, Why::Refused).unwrap();
+        h.go_on(&id);
+        assert_eq!((h.must(true, HTTP), h.could(true, HTTP)), (false, true));
+        assert!(!h.could(false, HTTP) && !h.could(true, "http://10.1.2.3/") && !h.could(true, HTTPS));
+    }
+
+    #[test]
+    fn an_address_cannot_pretend_to_be_another() {
+        let (mut h, now) = new();
+        h.begin(true, 1, "http://closes.example/<b>\u{202e}gnp.exe", "", now);
+        h.started(1, &["https://closes.example/<b>\u{202e}gnp.exe"]).unwrap();
+        let (id, _) = h.failed(1, Why::Refused).unwrap();
+        assert_eq!(h.warning(&id).unwrap().url, "http://closes.example/%3Cb%3E%E2%80%AEgnp.exe");
     }
 
     #[test]
