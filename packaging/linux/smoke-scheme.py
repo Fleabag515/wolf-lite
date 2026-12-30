@@ -7,7 +7,7 @@ Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smo
 Needs xdotool and ImageMagick. Uses a throwaway data folder, and WOLFLITE_TEST_HTTP to look inside.
 
 Every attack asks for a bookmark named after it. Any that is there afterwards got through."""
-import html, http.server, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import base64, html, http.server, io, json, math, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, wave, zlib
 from urllib.parse import parse_qsl, quote, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -82,6 +82,15 @@ def magenta_png():
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 48, 48, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(row * 48)) + part(b"IEND", b"")
 
 
+def tone_wav():
+    """One second of 440 Hz."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(8000)
+        w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 440 * math.tau / 8000))) for i in range(8000)))
+    return base64.b64encode(out.getvalue()).decode()
+
+
 T = tempfile.mkdtemp(prefix="wl-scheme-")
 DATA, PORT = T + "/data", free_port()
 os.makedirs(DATA + "/addons/pic")
@@ -98,9 +107,9 @@ log = open(T + "/log", "w+")
 app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
 
 
-def api(path):
+def api(path, port=PORT):
     try:
-        return json.load(direct.open(f"http://127.0.0.1:{PORT}{path}", timeout=8))
+        return json.load(direct.open(f"http://127.0.0.1:{port}{path}", timeout=8))
     except Exception:
         return {}
 
@@ -144,6 +153,63 @@ try:
     # ------------------------------------------------------------ its own pages work
     check("the start page comes from the scheme", front().get("url") == OWN + "/start", front())
     check("the toolbar's icons (SVG) are drawn", all(varied(f"24x24+{a}+50") > 0.05 for a in (12, 46, 80, 114, 1244)))
+
+    # ------------------------------------------------------------ the sound of a tab
+    Site.pages["/tone"] = "<title>tone</title><script>const c=new AudioContext(),o=c.createOscillator();o.connect(c.destination);o.start()</script>"
+    Site.pages["/silent"] = "<title>silent</title>"
+    # (not over HTTP: this server knows no ranges, and it would end after the first time round)
+    Site.pages["/hushed"] = f'<title>hushed</title><audio muted autoplay loop src="data:audio/wav;base64,{tone_wav()}"></audio>'
+    heard = lambda i, port=PORT: tuple(next(iter(api(f"/api/tabs?id={i}", port).get("tabs", [])), {}).get(k) for k in ("sound", "muted"))
+    is_ = lambda i, *want: until(lambda: heard(i) == want)
+    def still(i, *want):
+        """After a while in which something could have happened."""
+        time.sleep(1.5)
+        return heard(i) == want
+    def mute(i, on, port=PORT): return api(f"/api/tabs/mute?id={i}&on={on}", port)
+    def tone_in(i, page):
+        go(i, W + page)
+        titled(i, page[1:])
+
+    t = open_tab(W + "/tone")
+    check("a tab that plays sound says so", is_(t, True, False), heard(t))
+    check("muted, it still plays", mute(t, 1).get("muted") is True and is_(t, True, True) and still(t, True, True), heard(t))
+    tone_in(t, "/silent")
+    check("it stays muted on a silent page", is_(t, False, True), heard(t))
+    tone_in(t, "/tone")
+    check("and back on the one with sound", is_(t, True, True), heard(t))
+    x("key", "ctrl+m")
+    check("Ctrl+M: heard again, once", is_(t, True, False) and still(t, True, False), heard(t))
+    api("/api/tabs/activate?id=1")
+    time.sleep(1)
+    shot("speaker")
+    click(465, 23)
+    check("a click on its speaker mutes it, and the tab in front stays", is_(t, True, True) and still(t, True, True) and tab(1).get("active"), (heard(t), front()))
+    shot("muted")
+    api(f"/api/tabs/split?id={t}")
+    time.sleep(1.5)
+    click(960, 500)
+    time.sleep(0.5)
+    x("key", "ctrl+m")
+    check("Ctrl+M in the right pane is about that one", is_(t, True, False) and still(1, False, False), (heard(1), heard(t)))
+    shot("split")
+    click(300, 800)  # (below everything on the start page)
+    time.sleep(0.5)
+    x("key", "ctrl+m")
+    check("and in the left pane about the left one", is_(1, False, True) and still(t, True, False), (heard(1), heard(t)))
+    api(f"/api/tabs/split?id={t}")
+    mute(1, 0)
+    api(f"/api/tabs/activate?id={t}")
+    tone_in(t, "/hushed")
+    until(lambda: heard(t) == (False, False), 3)
+    check("what the page muted itself is no sound", still(t, False, False) and still(t, False, False), heard(t))
+    tone_in(t, "/silent")
+    api("/api/tabs/action?action=back")
+    titled(t, "hushed")
+    check("nor after going back to it", still(t, False, False), heard(t))
+    close_tab(t)
+    until(lambda: front().get("id") == 1)
+    time.sleep(1)
+
     saved = lambda: json.load(open(DATA + "/settings.json"))["youtube"]["block_ads"] if os.path.exists(DATA + "/settings.json") else True
     settings = open_tab(OWN + "/settings")
     titled(settings, "WolfLite — settings")
@@ -219,7 +285,7 @@ try:
     # ------------------------------------------------------------ WolfLite's scripts in a website
     Site.pages["/bridge"] = "<title>bridge</title><script>" + SAY + """
       const ask = (w, p) => __wlApi(p).then(r => say('bridge-' + w, JSON.stringify(r)));
-      onload = async () => { await ask('youtube', '/api/youtube'); await ask('decision', '/api/sb/decision?video=abc&t=1'); await ask('history', '/api/history'); await ask('mark', '/api/bookmarks/add?title=bridge&url=https://bridge.got-in.invalid/');
+      onload = async () => { await ask('youtube', '/api/youtube'); await ask('decision', '/api/sb/decision?video=abc&t=1'); await ask('history', '/api/history'); await ask('mark', '/api/bookmarks/add?title=bridge&url=https://bridge.got-in.invalid/'); await ask('mute', '/api/tabs/mute?id=1&on=1');
         await ask('no-token', `/api/report-title?tab_id=${WL_TAB_ID}&title=X`); await ask('title', `/api/report-title?tab_id=${WL_TAB_ID}&tok=${WL_TOKEN}&title=Said+by+the+page`); say('bridge-port', String(window.WL_PORT)); }</script>"""
     b = open_tab(W + "/bridge")
     told = lambda: {s["way"]: s["r"] for s in said if s["way"].startswith("bridge-")}
@@ -228,7 +294,7 @@ try:
     check("and say the title of its tab", '"ok":true' in told().get("bridge-title", "") and titled(b, "Said by the page"), told())
     check("with its token only", told().get("bridge-no-token") == "null", told())
     check("SponsorBlock answers only YouTube", '"skip"' not in told().get("bridge-decision", "skip"), told())
-    check("and nothing else is to be had", told().get("bridge-history") == "null" == told().get("bridge-mark"), told())
+    check("and nothing else is to be had", told().get("bridge-history") == "null" == told().get("bridge-mark") == told().get("bridge-mute"), told())
     check("pages aren't told of a port", told().get("bridge-port") == "undefined", told())
 
     # ------------------------------------------------------------ a hostile website
@@ -255,6 +321,7 @@ const T = w => `${O}/api/bookmarks/add?title=${w}&url=https://${w}.got-in.invali
 const go = (w, f) => { try { Promise.resolve(f(T(w))).then(r => say(w, r && r.type ? r.type + ' ' + r.status : r), e => say(w, e)); } catch (e) { say(w, e); } };
 go('fetch', u => fetch(u)); go('fetch-nocors', u => fetch(u, {mode:'no-cors'})); go('fetch-post', u => fetch(u, {method:'POST', body:'x'}));
 go('fetch-post-nocors', u => fetch(u, {method:'POST', mode:'no-cors', body:'x'})); go('fetch-key', u => fetch(u, {headers:{'X-Wolf-Key':'0'}}));
+go('mute', () => fetch(O + '/api/tabs/mute?id=1&on=1', {mode:'no-cors'}));
 go('fetch-redirect', u => fetch('/redirect?to=' + encodeURIComponent(u))); go('fetch-redirect-307', u => fetch('/redirect?code=307&to=' + encodeURIComponent(u), {method:'POST', mode:'no-cors', body:'x'}));
 for (const p of ['/settings', '/chrome', '/api.js', '/api/history', '/api/state']) go('read-fetch' + p, () => fetch(O + p).then(r => r.text()).then(t => 'READ ' + t.length));
 go('read-xhr', () => new Promise((y, n) => { const x = new XMLHttpRequest(); x.open('GET', O + '/settings'); x.onload = () => y('READ ' + x.responseText.length); x.onerror = () => n('error'); x.send(); }));
@@ -362,6 +429,27 @@ go('done', () => new Promise(y => setTimeout(y, 2500)));
     check("none got anything done", not got_in, got_in)
     check("none could read anything", not [w for w, r in js().items() if "READ" in r], [w for w, r in js().items() if "READ" in r])
     check("none ended on one of its pages", not shown, shown)
+    check("none muted a tab", heard(1) == (False, False), heard(1))
+
+    # ------------------------------------------------------------ sound, in other windows
+    t = open_tab(W + "/tone")
+    titled(t, "tone")
+    mute(t, 1)
+    is_(t, True, True)
+    win = api(f"/api/window/new?move={t}").get("win")
+    moved = lambda: next(iter(api(f"/api/tabs?win={win}").get("tabs", [])), {})
+    check("a muted tab stays muted in a window of its own", win and until(lambda: moved().get("sound") and moved().get("muted")), moved())
+    api(f"/api/window/close?win={win}")
+    until(lambda: api("/api/state").get("windows") == 1)
+    api("/api/window/private?tor=0")
+    ports = lambda: [int(p) for p in re.findall(r"FOR TESTS.*http://127\.0\.0\.1:(\d+)", open(T + "/log").read())]
+    until(lambda: len(ports()) > 1 and api("/api/tabs", ports()[1]).get("tabs"), 30)
+    private = ports()[-1] if len(ports()) > 1 else 0
+    t = api("/api/tabs/new?url=" + quote(W + "/tone", safe=""), private).get("tab_id")
+    check("a private window says it too", until(lambda: heard(t, private) == (True, False)), heard(t, private))
+    check("and mutes", mute(t, 1, private).get("muted") is True and until(lambda: heard(t, private) == (True, True)), heard(t, private))
+    api("/api/window/close", private)
+    mute(open_tab("https://muted.invalid/"), 1)  # (tabs on this computer's own addresses aren't written down)
     check("WolfLite still runs", app.poll() is None and tabs())
     api("/api/window/close")
     try:
@@ -369,6 +457,8 @@ go('done', () => new Promise(y => setTimeout(y, 2500)));
         check("and closes", app.returncode == 0, app.returncode)
     except subprocess.TimeoutExpired:
         check("and closes", False)
+    written = open(DATA + "/tabs.json").read() if os.path.exists(DATA + "/tabs.json") else ""
+    check("that a tab was muted isn't written down", "muted.invalid" in written and '"muted"' not in written, written[:300])
     log.seek(0)
     bad = [l for l in log if "CRITICAL" in l or "panicked" in l]
     check("no complaints from the engine", not bad, bad[:3])
