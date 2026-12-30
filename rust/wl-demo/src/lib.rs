@@ -500,7 +500,8 @@ impl SbState {
         SbState {
             // Unit tests never reach the real service: nothing listens on port 9.
             client: if cfg!(test) { SbClient::with_endpoint("http://127.0.0.1:9") } else { SbClient::new() },
-            cache: Mutex::new(SegmentCache::load(&cache_path()).unwrap_or_default()),
+            // (Skipping only in videos you watched in other windows would connect the two.)
+            cache: Mutex::new(if tor::port().is_some() { Default::default() } else { SegmentCache::load(&cache_path()).unwrap_or_default() }),
             config: Mutex::new(SkipConfig::default()),
             asked: Mutex::new(Default::default()),
         }
@@ -509,9 +510,10 @@ impl SbState {
     /// A video is playing whose segments aren't cached: look them up on a
     /// background thread (the same hash-prefix query), at most once per
     /// `SB_RETRY_SECS`. Returns whether a lookup started. Nothing is sent
-    /// when every skip category is turned off.
+    /// when every skip category is turned off, or from a window that hides your address:
+    /// the question would go around Tor.
     pub fn lookup_soon(self: &Arc<Self>, video_id: &str) -> bool {
-        if !is_video_id(video_id) || self.config.lock().unwrap().enabled.is_empty() {
+        if tor::port().is_some() || !is_video_id(video_id) || self.config.lock().unwrap().enabled.is_empty() {
             return false;
         }
         let now = now_unix();
@@ -2103,7 +2105,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // Add-ons you have.
         "/api/addons" => {
             let list = comps.addons.list.lock().unwrap().clone();
-            json_ok(serde_json::json!({ "supported": cfg!(windows) && !is_private(), "addons": list }))
+            json_ok(serde_json::json!({ "supported": cfg!(windows), "private": is_private(), "tor": tor::port().is_some(), "addons": list }))
         }
 
         // Mozilla's catalogue: ?q=words, or without them some well-known ones.
@@ -2449,6 +2451,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let tab_id: u64 = query_get(&params, "tab_id").and_then(|v| v.parse().ok()).unwrap_or(0);
             if !comps.token_ok(tab_id, query_get(&params, "tok").unwrap_or("")) || !req.origin.as_deref().is_some_and(sb_origin_ok) {
                 return Response::text(403, "application/json", r#"{"error":"not allowed"}"#);
+            }
+            if tor::port().is_some() {
+                return json_ok(serde_json::json!({ "action": "none", "reason": "off" }));
             }
             let video = query_get(&params, "video").unwrap_or("");
             let t: f64 = query_get(&params, "t")

@@ -1219,7 +1219,7 @@ async function loadAddons() {
   if (!d || JSON.stringify(d) === addonsJson) return;
   addonsJson = JSON.stringify(d);
   addons = d.addons;
-  $('getaddons').hidden = !d.supported;
+  $('getaddons').hidden = !d.supported || d.private;
   document.body.classList.toggle('with-addons', addons.length > 0);
   const chips = addons.filter(a => a.on).map(a => {
     const c = document.createElement('div'), name = document.createElement('span');
