@@ -171,8 +171,8 @@ fn ipc_flag() -> &'static str {
     if cfg!(target_os = "linux") { "window.WL_IPC=true;" } else { "" }
 }
 
-/// Where the web engine keeps its files. A private window's holds nothing about you (its
-/// pages live in memory) and is deleted when the window closes.
+/// Where the web engine keeps its files. A private window's is deleted when the window closes.
+/// (Windows: its pages live in memory, and aren't in there. Linux: the folder is in memory.)
 fn engine_dir(private: bool) -> std::path::PathBuf {
     if private {
         private_dir(std::process::id(), wl_demo::tor::port().is_some())
@@ -188,7 +188,39 @@ fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
         return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else { "private".into() });
     }
     let memory = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
-    memory.unwrap_or_else(wl_demo::data_dir).join(format!("wolflite-private-{window}"))
+    memory.unwrap_or_else(wl_demo::data_dir).join(format!("{PRIVATE_WINDOW}{window}"))
+}
+
+/// Has WebKit keep a private window's cache in the folder that goes with the window. (wry only
+/// says where the rest goes, so it would be in the user's cache folder, on disk, for good.)
+/// To be called before any thread is started and before anything asks GLib for that folder:
+/// GLib remembers its first answer, and WebKit asks GLib. The variable is then put back, so that
+/// what else asks for it (fonts, video plug-ins, programs started from here) finds its usual cache.
+#[cfg(target_os = "linux")]
+fn cache_in_memory() {
+    const NAME: &str = "XDG_CACHE_HOME";
+    let usual = std::env::var_os(NAME);
+    std::env::set_var(NAME, engine_dir(true).join("cache"));
+    gtk::glib::user_cache_dir();
+    match usual {
+        Some(dir) => std::env::set_var(NAME, dir),
+        None => std::env::remove_var(NAME),
+    }
+}
+
+/// Up to version 0.4.2 private windows had the same cache as the others. What they left there
+/// can't be told apart, so all of it goes, once. (To be called before the web engine starts.)
+#[cfg(target_os = "linux")]
+fn drop_shared_cache() {
+    let done = wl_demo::data_dir().join("cache-was-shared");
+    // (a test run with its own data folder leaves the user's cache alone)
+    let not_ours = std::env::var_os("WOLFLITE_DATA_DIR").is_some() && std::env::var_os("XDG_CACHE_HOME").is_none();
+    let Some(name) = gtk::glib::prgname().filter(|n| !n.is_empty() && !not_ours && !done.exists()) else { return };
+    let cache = gtk::glib::user_cache_dir().join(name.as_str());
+    let gone = ["WebKitCache", "CacheStorage"].map(|d| cache.join(d)).iter().all(|d| std::fs::remove_dir_all(d).is_ok() || !d.exists());
+    if gone {
+        let _ = wl_demo::write_atomic(&done, b"");
+    }
 }
 
 /// Lies in a private window's folder if add-ons run there.
@@ -199,6 +231,8 @@ const WITH_ADDONS: &str = "with-addons";
 static PRIVATE_ADDONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const TOR_WINDOW: &str = "private-tor-";
+/// (Linux)
+const PRIVATE_WINDOW: &str = "wolflite-private-";
 
 /// `wolf-shell --forget WINDOW [--tor]`: started when a private window closes, to delete that
 /// folder as soon as the engine has let go of it. Another private window may still be using
@@ -439,6 +473,8 @@ fn main() {
         }
     }
     if private {
+        #[cfg(target_os = "linux")]
+        cache_in_memory();
         wl_demo::go_private(opened_from, opener_channel);
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
@@ -550,6 +586,10 @@ fn main() {
     DIM_NOW.store(dim_key(dim, dim_media), std::sync::atomic::Ordering::Relaxed);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
+    #[cfg(target_os = "linux")]
+    if !private {
+        drop_shared_cache();
+    }
     let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(Some(engine_dir(private)))));
     let tell = event_loop.create_proxy();
     let making = server.clone();
@@ -938,6 +978,9 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     #[cfg(target_os = "linux")]
     {
         drag_linux::install(&chrome);
+        if tor {
+            blocking_linux::ask_only_tor(&chrome);
+        }
         // (The scheme can only be registered once there is a webview, and has to be before
         // the first one loads anything.)
         scheme_linux::install(&chrome, &url, &state.server);
@@ -1210,6 +1253,13 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
     }
     #[cfg(not(windows))]
     let _ = std::fs::remove_dir_all(&dir);
+    #[cfg(target_os = "linux")]
+    for f in dir.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let window = f.file_name().to_str().and_then(|n| n.strip_prefix(PRIVATE_WINDOW)?.parse::<u32>().ok());
+        if window.is_some_and(|w| !std::path::Path::new(&format!("/proc/{w}")).exists()) {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
 }
 
 /// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).

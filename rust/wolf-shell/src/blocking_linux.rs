@@ -72,10 +72,17 @@ unsafe extern "C" fn ready(store: *mut glib::gobject_ffi::GObject, result: *mut 
     }
 }
 
+/// In a window behind Tor: looking up names ahead of time wouldn't ask Tor.
+pub fn ask_only_tor(webview: &wry::WebView) {
+    if let Some(s) = WebViewExt::settings(&webview.webview()) {
+        s.set_enable_dns_prefetching(false);
+    }
+}
+
 /// For a new tab.
 pub fn install(webview: &wry::WebView) {
-    if let (Some(s), true) = (WebViewExt::settings(&webview.webview()), wl_demo::tor::port().is_some()) {
-        s.set_enable_dns_prefetching(false); // (it wouldn't ask Tor)
+    if wl_demo::tor::port().is_some() {
+        ask_only_tor(webview);
     }
     let Some(manager) = webview.webview().user_content_manager() else { return };
     add(&manager);
