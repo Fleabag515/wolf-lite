@@ -54,24 +54,29 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          $env:WOLFLITE_DATA_DIR = "$PWD\smoke-data"
+          # (only with a port and a data folder of its own does WolfLite take its port's key from outside)
+          $env:WOLFLITE_DATA_DIR = "$PWD\smoke-data"; $env:WOLFLITE_PORT = "8090"; $env:WOLFLITE_TEST_KEY = [guid]::NewGuid().ToString("N")
+          $key = @{ "X-Wolf-Key" = $env:WOLFLITE_TEST_KEY }
           $p = Start-Process -PassThru "$PWD\rust\target\release\wolf-shell.exe"
           $api = "http://127.0.0.1:8090"; $fails = 0
           function Check($name, $ok) { if ($ok) { "PASS: $name" } else { "FAIL: $name"; $script:fails++ } }
           $up = $false
-          foreach ($i in 1..40) { try { Invoke-RestMethod "$api/api/tabs" | Out-Null; $up = $true; break } catch { Start-Sleep -Milliseconds 500 } }
+          foreach ($i in 1..40) { try { Invoke-RestMethod "$api/api/tabs" -Headers $key | Out-Null; $up = $true; break } catch { Start-Sleep -Milliseconds 500 } }
           Check "component server up" $up
           if ($up) {
-            Invoke-RestMethod "$api/api/tabs/new?url=https://example.com" | Out-Null
+            Invoke-RestMethod "$api/api/tabs/new?url=https://example.com" -Headers $key | Out-Null
             $title = $false
-            foreach ($i in 1..30) { if ((Invoke-RestMethod "$api/api/tabs").tabs.title -contains "Example Domain") { $title = $true; break }; Start-Sleep 1 }
+            foreach ($i in 1..30) { if ((Invoke-RestMethod "$api/api/tabs" -Headers $key).tabs.title -contains "Example Domain") { $title = $true; break }; Start-Sleep 1 }
             Check "external https page loaded and reported its title" $title
-            Check "split view" ((Invoke-RestMethod "$api/api/tabs/split?id=1").ok)
-            Check "dim api" ((Invoke-RestMethod "$api/api/dim/set?on=1&strength=20").level -eq 20)
-            Check "import scan" ($null -ne (Invoke-RestMethod "$api/api/import/scan"))
-            Check "update api" ($null -ne (Invoke-RestMethod "$api/api/update").current)
+            Check "split view" ((Invoke-RestMethod "$api/api/tabs/split?id=1" -Headers $key).ok)
+            Check "dim api" ((Invoke-RestMethod "$api/api/dim/set?on=1&strength=20" -Headers $key).level -eq 20)
+            Check "import scan" ($null -ne (Invoke-RestMethod "$api/api/import/scan" -Headers $key))
+            Check "update api" ($null -ne (Invoke-RestMethod "$api/api/update" -Headers $key).current)
+            # nor may anything else on this computer that doesn't know the key
+            try { Invoke-WebRequest "$api/api/history" -UseBasicParsing | Out-Null; Check "request without the key blocked" $false }
+            catch { Check "request without the key blocked" ($_.Exception.Response.StatusCode.value__ -eq 403) }
             # a web page must not be able to read the app's data
-            try { Invoke-WebRequest "$api/api/history" -Headers @{ "Sec-Fetch-Site" = "cross-site"; "Origin" = "https://evil.example" } -UseBasicParsing | Out-Null; Check "cross-site request blocked" $false }
+            try { Invoke-WebRequest "$api/api/history" -Headers @{ "Sec-Fetch-Site" = "cross-site"; "Origin" = "https://evil.example"; "X-Wolf-Key" = $key["X-Wolf-Key"] } -UseBasicParsing | Out-Null; Check "cross-site request blocked" $false }
             catch { Check "cross-site request blocked" ($_.Exception.Response.StatusCode.value__ -eq 403) }
             Check "data written to the data dir" (Test-Path "$PWD\smoke-data\settings.json")
           }

@@ -183,3 +183,11 @@ test("WolfLite's own pages ask with the key from their tag, or else the one the 
   same(ask(undefined, "given", { method: "POST", headers: { A: "b" } }), ["/api/tabs", { method: "POST", headers: { A: "b", "X-Wolf-Key": "given" } }]);
   same(ask(undefined, undefined), ["/api/tabs", undefined]);
 });
+
+test("the release's own test sends the key with whatever it asks of the port, and without it no release is made", () => {
+  const steps = fs.readFileSync(path.join(__dirname, "..", "..", "..", ".github", "workflows", "release-shell.yml"), "utf8");
+  for (const set of ["WOLFLITE_DATA_DIR", "WOLFLITE_PORT", "WOLFLITE_TEST_KEY"]) assert.ok(steps.includes(`$env:${set} = `), set);
+  const asked = steps.match(/Invoke-(RestMethod|WebRequest) "\$api\/api\/[^"]*"(?: -Headers (?:\$key|@\{[^}]*"X-Wolf-Key"[^}]*\}))?/g);
+  assert.ok(asked.length >= 8);
+  same(asked.filter((a) => !a.includes("-Headers")), ['Invoke-WebRequest "$api/api/history"'], "only the one that is to be refused");
+});

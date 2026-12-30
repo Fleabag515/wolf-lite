@@ -35,4 +35,4 @@ A brand-new profile gets one reload from YouTube itself on its first page (about
 
 ## What these don't cover
 
-The app itself: the pop-out player, hover previews and a signed-in profile. For those, a test copy of WolfLite can be driven through its local API with no mouse or keys: `/api/tabs/navigate` opens an address, and `/api/watching` reports the playing video's position and length.
+The app itself: the pop-out player, hover previews and a signed-in profile. For those, a test copy of WolfLite can be driven through its local API with no mouse or keys (start it with `WOLFLITE_DATA_DIR`, and on Windows with `WOLFLITE_PORT` and `WOLFLITE_TEST_KEY` too, and send that key as the header `X-Wolf-Key` with every call; on Linux with `WOLFLITE_TEST_HTTP` instead of those two, and no key): `/api/tabs/navigate` opens an address, and `/api/watching` reports the playing video's position and length.
