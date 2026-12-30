@@ -39,7 +39,7 @@ pub enum Claim {
     HandedOver,
 }
 
-fn asked_for() -> Option<u16> {
+pub fn asked_for() -> Option<u16> {
     std::env::var("WOLFLITE_PORT").ok().and_then(|v| v.parse().ok()).filter(|p| *p > 1023)
 }
 fn file() -> std::path::PathBuf {
@@ -59,7 +59,8 @@ fn ports() -> Vec<u16> {
     candidates(asked_for(), wl_demo::load_json(&file()))
 }
 
-/// `hand_over` is asked about a port that is taken: whether a WolfLite has it, and has taken
+/// By now no WolfLite answers on the channel (see launch.rs), but one from before there was a
+/// channel may run. `hand_over` is asked about a port that is taken: whether a WolfLite has it, and has taken
 /// over what this one was started for.
 pub fn claim(hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
     claim_one_of(&ports(), hand_over)
