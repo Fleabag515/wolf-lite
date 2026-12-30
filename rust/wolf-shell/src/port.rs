@@ -74,6 +74,8 @@ type Tell = std::sync::mpsc::Sender<wl_demo::ShellCommand>;
 #[cfg(not(target_os = "linux"))]
 pub fn serve(l: Served, private: bool, tell: Tell, after_update: bool) -> io::Result<wl_demo::ServerHandle> {
     serve_on(&l, !private)?;
+    #[cfg(target_os = "macos")]
+    wl_demo::own::ask_for_key_on_port();
     let server = wl_demo::serve(l, Some(tell), after_update)?;
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
     Ok(server)
@@ -231,7 +233,7 @@ pub fn serve_on(listener: &TcpListener, keep: bool) -> io::Result<()> {
 pub fn give_up(why: &io::Error) -> ! {
     let text = match asked_for().filter(|_| !cfg!(target_os = "linux")) {
         Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
-        _ if cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer.\n\nWait a moment and try again. If that doesn't help and you see no WolfLite window, log out and in again.\n\n({why})"),
+        _ if cfg!(target_os = "linux") || cfg!(target_os = "macos") && why.kind() == io::ErrorKind::Other => format!("WolfLite is running already, but it does not answer.\n\nWait a moment and try again. If that doesn't help and you see no WolfLite window, log out and in again.\n\n({why})"),
         None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
     };
     eprintln!("WolfLite can't start: {text}");
@@ -259,7 +261,9 @@ fn show(text: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("WolfLite can't start"), MB_OK | MB_ICONERROR) };
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn show(_text: &str) {}
+fn show(text: &str) {
+    crate::app_macos::say("WolfLite can't start", text);
+}
 
 #[cfg(test)]
 mod tests {

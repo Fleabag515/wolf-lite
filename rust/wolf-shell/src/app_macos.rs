@@ -1,0 +1,190 @@
+//! macOS: the menu bar, the shortcut keys and some small things only this system has.
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::ptr::null_mut;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::Sel;
+use objc2::sel;
+use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::{MainThreadMarker, NSString};
+use wry::WebViewExtMacOS;
+
+use wl_demo::ShellCommand;
+
+/// The menu bar. Without one, Cmd+C, Cmd+V and so on do nothing in a page. What WolfLite's own
+/// keys do is in [`watch_keys`].
+pub fn menu() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let item = |title: &str, action: Option<Sel>, key: &str| unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &NSString::from_str(title), action, &NSString::from_str(key)) };
+    let bar = NSMenu::new(mtm);
+    let add = |title: &str, items: &[(&str, Sel, &str)]| {
+        let menu = unsafe { NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(title)) };
+        for (name, action, key) in items {
+            let entry = if name.is_empty() { NSMenuItem::separatorItem(mtm) } else { item(name, Some(*action), key) };
+            menu.addItem(&entry);
+        }
+        let top = item(title, None, "");
+        top.setSubmenu(Some(&menu));
+        bar.addItem(&top);
+        menu
+    };
+    let line = ("", sel!(self), "");
+    add("WolfLite", &[
+        ("Hide WolfLite", sel!(hide:), "h"),
+        ("Show All", sel!(unhideAllApplications:), ""),
+        line,
+        ("Quit WolfLite", sel!(terminate:), "q"),
+    ]);
+    // (a capital letter means with Shift)
+    add("Edit", &[
+        ("Undo", sel!(undo:), "z"),
+        ("Redo", sel!(redo:), "Z"),
+        line,
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Paste and Match Style", sel!(pasteAsPlainText:), "V"),
+        ("Select All", sel!(selectAll:), "a"),
+    ]);
+    let windows = add("Window", &[("Minimize", sel!(miniaturize:), "m"), ("Zoom", sel!(zoom:), "")]);
+    let app = NSApplication::sharedApplication(mtm);
+    app.setMainMenu(Some(&bar));
+    unsafe { app.setWindowsMenu(Some(&windows)) };
+}
+
+thread_local! {
+    /// WolfLite's windows, by the number the system gives them.
+    static WINDOWS: RefCell<Vec<(isize, crate::Teller)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Sees each key before the page does, for the window that `any` is in. (Windows in
+/// tab_events.rs, Linux in shortcuts.rs.)
+pub fn watch_keys(any: &wry::WebView, proxy: crate::Teller) {
+    let first = WINDOWS.with_borrow_mut(|w| {
+        w.push((unsafe { any.ns_window().windowNumber() }, proxy));
+        w.len() == 1
+    });
+    if !first {
+        return;
+    }
+    let seen = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let e = unsafe { event.as_ref() };
+        let (typed, flags, again, number) = unsafe { (e.charactersIgnoringModifiers(), e.modifierFlags(), e.isARepeat(), e.windowNumber()) };
+        let has = |f| flags.contains(f);
+        let typed = typed.and_then(|t| t.to_string().chars().next()).unwrap_or('\0');
+        let Some(key) = key(typed, has(NSEventModifierFlags::NSEventModifierFlagCommand), has(NSEventModifierFlags::NSEventModifierFlagControl), has(NSEventModifierFlags::NSEventModifierFlagShift), has(NSEventModifierFlags::NSEventModifierFlagOption)) else {
+            return event.as_ptr();
+        };
+        let Some(proxy) = WINDOWS.with_borrow(|w| w.iter().find(|(n, _)| *n == number).map(|(_, p)| p.clone())) else { return event.as_ptr() };
+        // Holding the keys down repeats them: close one tab, not every tab.
+        if !again || key == "next" || key == "prev" || key == "page:bigger" || key == "page:smaller" {
+            let _ = proxy.send_event(ShellCommand::Shortcut { key: key.to_string() });
+        }
+        null_mut()
+    });
+    // (It is there until WolfLite ends.)
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &seen) });
+}
+
+/// What a key press stands for: a toolbar shortcut, or "page:" and what to do with the page.
+fn key(typed: char, cmd: bool, ctrl: bool, shift: bool, option: bool) -> Option<&'static str> {
+    // (Shift+Tab types a character of its own)
+    if ctrl && !cmd && matches!(typed, '\t' | '\u{19}') {
+        return crate::shortcuts::shortcut(9, true, shift, option);
+    }
+    if !cmd || ctrl || option {
+        return None;
+    }
+    Some(match (typed, shift) {
+        ('r', false) => "page:reload",
+        ('+' | '=', _) => "page:bigger",
+        ('-', false) => "page:smaller",
+        ('0', false) => "page:usual",
+        ('[', false) => "page:back",
+        (']', false) => "page:forward",
+        ('p', false) => "page:print",
+        _ => return crate::shortcuts::shortcut(typed.to_ascii_uppercase() as u32, true, shift, false).filter(|_| typed.is_ascii_alphanumeric()),
+    })
+}
+
+/// Is a mouse button down?
+pub fn mouse_held() -> bool {
+    unsafe { NSEvent::pressedMouseButtons() != 0 }
+}
+
+/// Does the system have memory to spare? (1: it is under no pressure.)
+pub fn room_to_spare() -> bool {
+    let (mut level, mut len) = (0i32, std::mem::size_of::<i32>());
+    let got = unsafe { libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&raw mut level).cast(), &mut len, null_mut(), 0) };
+    got == 0 && level == 1
+}
+
+/// A name for what the engine keeps for this data folder: the same every time.
+pub fn store_id(folder: &Path) -> [u8; 16] {
+    // (FNV-1a. It has to tell a few folders apart, no more.)
+    let hash = folder.to_string_lossy().bytes().fold(0x6c62272e07bb014262b821756295c58d_u128, |h, b| (h ^ b as u128).wrapping_mul(0x0000000001000000000000000000013b));
+    hash.to_be_bytes()
+}
+
+/// Shows a message before there is a window.
+pub fn say(title: &str, text: &str) {
+    let script = "on run a\ndisplay alert (item 1 of a) message (item 2 of a) as critical\nend run";
+    let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", script, title, text]).output();
+}
+
+/// Opens an address with the program the system has for it (a mail program, say).
+pub fn open_elsewhere(url: &objc2_foundation::NSURL) {
+    let _: bool = unsafe { objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(url) };
+}
+
+/// An alert for `page` in the window it is in. `done` hears whether the first button was
+/// pressed, and what was typed.
+pub fn ask(page: &objc2_web_kit::WKWebView, title: &str, text: &str, field: Option<String>, can_refuse: bool, done: impl Fn(bool, String) + 'static) {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let (Some(mtm), Some(window)) = (MainThreadMarker::new(), page.window()) else { return done(false, String::new()) };
+    let s = |t: &str| NSString::from_str(&t.chars().take(4000).collect::<String>());
+    unsafe {
+        let alert: Retained<NSAlert> = NSAlert::new(mtm);
+        alert.setMessageText(&s(title));
+        alert.setInformativeText(&s(text));
+        alert.addButtonWithTitle(&s("OK"));
+        if can_refuse {
+            alert.addButtonWithTitle(&s("Cancel"));
+        }
+        let field = field.map(|t| {
+            let f = NSTextField::textFieldWithString(&s(&t), mtm);
+            f.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0)));
+            alert.setAccessoryView(Some(&f));
+            f
+        });
+        let ended = RcBlock::new(move |button| done(button == NSAlertFirstButtonReturn, field.as_ref().map(|f| f.stringValue().to_string()).unwrap_or_default()));
+        alert.beginSheetModalForWindow_completionHandler(&window, Some(&ended));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_of_a_mac_do_what_ctrl_does_elsewhere() {
+        let cmd = |c, shift| key(c, true, false, shift, false);
+        assert_eq!((cmd('t', false), cmd('T', true), cmd('w', false), cmd('l', false), cmd('1', false)), (Some("t"), Some("reopen"), Some("w"), Some("l"), Some("1")));
+        assert_eq!((cmd('r', false), cmd('+', true), cmd('=', false), cmd('0', false), cmd('p', false), cmd('P', true)), (Some("page:reload"), Some("page:bigger"), Some("page:bigger"), Some("page:usual"), Some("page:print"), Some("private")));
+        assert_eq!((key('\t', false, true, false, false), key('\u{19}', false, true, true, false)), (Some("next"), Some("prev")));
+        for (c, cmd, ctrl, option) in [('t', false, false, false), ('t', false, true, false), ('t', true, false, true), ('c', true, false, false), ('q', true, false, false), ('\u{f700}', true, false, false), ('\t', false, false, false)] {
+            assert_eq!(key(c, cmd, ctrl, false, option), None, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn each_data_folder_has_a_store_of_its_own() {
+        let id = |p: &str| store_id(Path::new(p));
+        assert_eq!(id("/a/b"), id("/a/b"));
+        assert!(id("/a/b") != id("/a/c") && id("/a/b") != [0; 16]);
+    }
+}
