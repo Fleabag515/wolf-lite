@@ -182,13 +182,102 @@ fn engine_dir(private: bool) -> std::path::PathBuf {
 }
 
 /// Windows: all private windows share one, and with it their cookies; one that goes through
-/// Tor has its own. Linux: each has its own, in a folder that is itself in memory.
+/// Tor has its own. Linux: each has its own, in a folder that is itself in memory (never the
+/// one with WolfLite's data).
 fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
     if cfg!(windows) {
         return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else { "private".into() });
     }
     let memory = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
-    memory.unwrap_or_else(wl_demo::data_dir).join(format!("wolflite-private-{window}"))
+    let shared = || Some(std::path::PathBuf::from(SHARED_MEMORY)).filter(|d| d.is_dir());
+    memory.or_else(shared).unwrap_or_else(std::env::temp_dir).join(format!("{PRIVATE_WINDOW}{window}"))
+}
+
+const PRIVATE_WINDOW: &str = "wolflite-private-";
+const SHARED_MEMORY: &str = "/dev/shm";
+
+/// Linux: the web engine is only told where to keep a page's own data. Its cache, and the list
+/// of sites to open encrypted, go where GLib says that this user's files go. So for a private
+/// window GLib is made to remember the window's own folder for that.
+///
+/// To be called before there is any thread, GTK or web engine. The variables are then what they
+/// were, because programs that are started from here must not get them.
+#[cfg(target_os = "linux")]
+fn keep_engine_files_together(dir: &std::path::Path) {
+    use gtk::glib;
+    wl_demo::data_dir(); // (goes by one of them too, and remembers the answer)
+    const NAMES: [&str; 3] = ["XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS"];
+    let before = NAMES.map(std::env::var_os);
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let home = set("XDG_DATA_HOME").unwrap_or_else(|| glib::home_dir().join(".local/share").into());
+    // Your themes and icons are still found: your own folder is now the first of the system's.
+    let mut dirs = home;
+    dirs.push(":");
+    dirs.push(set("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()));
+    let (cache, data) = (dir.join("cache"), dir.join("data"));
+    std::env::set_var("XDG_CACHE_HOME", &cache);
+    std::env::set_var("XDG_DATA_HOME", &data);
+    std::env::set_var("XDG_DATA_DIRS", dirs);
+    let done = glib::user_cache_dir() == cache && glib::user_data_dir() == data;
+    glib::system_data_dirs();
+    for (name, value) in NAMES.iter().zip(before) {
+        match value {
+            Some(v) => std::env::set_var(name, v),
+            None => std::env::remove_var(name),
+        }
+    }
+    // The graphics driver writes down the shaders of pages, too.
+    std::env::set_var("MESA_SHADER_CACHE_DISABLE", "true");
+    std::env::set_var("__GL_SHADER_DISK_CACHE", "0");
+    if !done {
+        eprintln!("WolfLite: no private window: the web engine would keep files outside its folder");
+        std::process::exit(1);
+    }
+}
+
+/// What private windows that crashed left behind. At every start.
+fn sweep_private() {
+    #[cfg(target_os = "linux")]
+    {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        // (the last one: from an older version)
+        for place in runtime.into_iter().chain([SHARED_MEMORY.into(), std::env::temp_dir(), wl_demo::data_dir()]) {
+            for f in std::fs::read_dir(place).into_iter().flatten().flatten() {
+                let window = f.file_name().to_str().and_then(|n| n.strip_prefix(PRIVATE_WINDOW)?.parse::<u32>().ok());
+                if window.is_some_and(|w| !std::path::Path::new("/proc").join(w.to_string()).exists()) {
+                    let _ = std::fs::remove_dir_all(f.path());
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        // (a window that is just opening isn't using its folder yet)
+        let left = |f: &std::fs::DirEntry| {
+            let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() > 60));
+            old && f.file_name().to_string_lossy().starts_with(TOR_WINDOW) && !f.path().join("EBWebView").join("lockfile").exists()
+        };
+        for f in std::fs::read_dir(wl_demo::data_dir()).into_iter().flatten().flatten().filter(left) {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
+}
+
+/// Linux: private windows of 0.4.2 and before shared the web engine's cache with the others.
+/// What they left there can't be told apart, so all of it goes, once.
+#[cfg(target_os = "linux")]
+fn forget_shared_cache() {
+    use gtk::glib;
+    if is_test_copy() || std::env::var_os("WOLFLITE_DATA_DIR").is_some() {
+        return;
+    }
+    let cache = glib::user_cache_dir().join("wolf-shell");
+    let done = cache.join(".private-apart");
+    if !done.exists() {
+        let _ = std::fs::remove_dir_all(&cache);
+        let _ = std::fs::remove_file(glib::user_data_dir().join("wolf-shell").join("hsts-storage.sqlite"));
+        let _ = std::fs::create_dir_all(&cache).and_then(|()| std::fs::write(done, ""));
+    }
 }
 
 /// Lies in a private window's folder if add-ons run there.
@@ -443,6 +532,8 @@ fn main() {
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
         }
+        #[cfg(target_os = "linux")]
+        keep_engine_files_together(&engine_dir(true));
     }
     // Tidy up after a previous update, and if we were just relaunched by one,
     // wait for the old instance to end before starting our server.
@@ -513,7 +604,10 @@ fn main() {
             launch::serve(launch::which().name, l, server.clone())
         })
     };
+    sweep_private();
     if !private {
+        #[cfg(target_os = "linux")]
+        forget_shared_cache();
         sync_start_menu(wl_demo::Settings::load().start_menu);
         // What a private window that crashed left behind.
         #[cfg(windows)]
@@ -1179,14 +1273,6 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
     #[cfg(windows)]
     {
         if wl_demo::tor::port().is_some() {
-            // (a window that is just opening isn't using its folder yet)
-            let left = |f: &std::fs::DirEntry| {
-                let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() > 60));
-                old && f.file_name().to_string_lossy().starts_with(TOR_WINDOW) && !f.path().join("EBWebView").join("lockfile").exists()
-            };
-            for f in std::fs::read_dir(wl_demo::data_dir()).into_iter().flatten().flatten().filter(left) {
-                let _ = std::fs::remove_dir_all(f.path());
-            }
             return; // Tor looks up the names
         }
         let engine = dir.join("EBWebView");
@@ -1209,7 +1295,17 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
         }
     }
     #[cfg(not(windows))]
-    let _ = std::fs::remove_dir_all(&dir);
+    {
+        // (whoever made it, nobody else is to look into it)
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut new = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+        if let Err(e) = new.create(&dir) {
+            eprintln!("WolfLite: no private window: no folder for it at {}: {e}", dir.display());
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
@@ -1837,6 +1933,23 @@ mod tests {
         assert_eq!(at(-60, -15), Some((0, 0)));
         assert_eq!(at(1800, 1050), Some((1720, 980)));
         assert_eq!(at(-900, 300), None);
+    }
+
+    /// (GLib remembers it for the whole process. No other test here uses it.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_private_windows_engine_keeps_its_files_in_one_folder() {
+        std::env::set_var("WOLFLITE_DATA_DIR", std::env::temp_dir().join(format!("wolflite-shell-test-{}", std::process::id())));
+        std::env::set_var("XDG_CACHE_HOME", "/before/cache");
+        std::env::remove_var("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_DIRS", "/one:/two");
+        let dir = std::path::Path::new("/run/a-private-window");
+        keep_engine_files_together(dir);
+        assert_eq!((gtk::glib::user_cache_dir(), gtk::glib::user_data_dir()), (dir.join("cache"), dir.join("data")));
+        let system = gtk::glib::system_data_dirs();
+        assert!(system[0].ends_with(".local/share") && system[1..] == ["/one", "/two"].map(std::path::PathBuf::from), "{system:?}");
+        let now = |n: &str| std::env::var(n).ok();
+        assert_eq!((now("XDG_CACHE_HOME").as_deref(), now("XDG_DATA_HOME"), now("XDG_DATA_DIRS").as_deref()), (Some("/before/cache"), None, Some("/one:/two")), "as they were");
     }
 
     #[test]
