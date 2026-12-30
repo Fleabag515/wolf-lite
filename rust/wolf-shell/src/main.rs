@@ -46,6 +46,7 @@ mod drag_linux;
 #[cfg(target_os = "linux")]
 mod scheme_linux;
 mod popup_guard;
+mod secure_first;
 mod shortcuts;
 mod toolbar;
 mod launch;
@@ -373,6 +374,7 @@ fn on_page_load(
     guard: std::rc::Rc<popup_guard::Guard>,
 ) -> impl Fn(wry::PageLoadEvent, String) + 'static {
     let own = std::cell::Cell::new(None);
+    let committed = std::cell::Cell::new(false);
     move |ev: wry::PageLoadEvent, url: String| {
         // From one of WolfLite's pages to a website, or back.
         let is_own = own_page(&url).is_some();
@@ -389,10 +391,14 @@ fn on_page_load(
         }
         if !finished {
             guard.new_page();
+            committed.set(true);
         }
+        // (WebKit also says "finished" with the address of the page that is still there, after
+        // a way that led nowhere. And the engine's error page has the address of what failed.)
+        let visit = finished && committed.replace(false) && !server.secure_pending(tab_id, &url);
         // This runs before the title event for the new page is handled, so the server already
         // knows the new address when that page's title arrives.
-        server.page_loads(tab_id, &url, !finished);
+        server.page_loads(tab_id, &url, !visit);
     }
 }
 
@@ -572,6 +578,12 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
+    // (Not if a private window's folder would be on the disk: what is looked at once the answer
+    // is there does without.)
+    #[cfg(target_os = "linux")]
+    if wl_demo::tor::port().is_none() && (!private || !engine_dir(true).starts_with(wl_demo::data_dir())) {
+        blocking_linux::set_http(&engine_dir(private));
+    }
 
     toolbar::keep_checking(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
@@ -994,19 +1006,20 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         window,
         &state.container,
     )?;
+    let secure = std::rc::Rc::new(secure_first::Attempts { tab_id: id, server: state.server.clone(), proxy: state.proxy.clone(), guard: guard.clone() });
     #[cfg(windows)]
     {
         // A page that changed its own address (YouTube going to the next video) counts as a
         // visit; a jump within the page only changes the tab's address.
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        tab_events::install(&webview, id, state.proxy.clone(), Some(secure), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, secure, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
         // (Not with the builder's `with_url`: wry loads the first pages of all webviews one after
         // another, so a site that hangs would keep every other new tab from loading, for good if
@@ -1482,15 +1495,28 @@ fn handle_command(
 
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
-                entry.guard.expect(&url);
-                // (a website may not send itself there, and a script would do it in its name)
-                #[cfg(target_os = "linux")]
-                if own_page(&url).is_some() {
-                    scheme_linux::send_to(&entry.webview, &url);
-                    return;
-                }
-                let js = format!("location.href = {};", js_str(&url));
-                let _ = entry.webview.evaluate_script(&js);
+                send_tab(entry, &url);
+            }
+        }
+
+        C::SecureGo { tab_id, url, n, chosen } => {
+            let Some(entry) = tabs.get(&tab_id).filter(|_| state.server.secure_current(tab_id, n)) else { return };
+            // (else the pop-up guard would take it for your choice)
+            if !chosen {
+                entry.guard.instead(&url);
+            }
+            send_tab(entry, &url);
+        }
+
+        C::SecureLate { tab_id, n } => {
+            if let (Some(entry), Some((id, n))) = (tabs.get(&tab_id), state.server.secure_late(tab_id, n)) {
+                show_warning(entry, state, &id, n, false);
+            }
+        }
+
+        C::ShowWarning { tab_id, id, n, again } => {
+            if let Some(entry) = tabs.get(&tab_id) {
+                show_warning(entry, state, &id, n, again);
             }
         }
 
@@ -1515,6 +1541,13 @@ fn handle_command(
 
         wl_demo::ShellCommand::TabAction { tab_id, action } => {
             if let Some(entry) = tabs.get(&tab_id) {
+                if action == "back-or-start" {
+                    entry.guard.expect("");
+                    if !go_back(&entry.webview) {
+                        send_tab(entry, state.server.start_address());
+                    }
+                    return;
+                }
                 let js = match action.as_str() {
                     "back" => "history.back()",
                     "fwd" => "history.forward()",
@@ -1665,6 +1698,81 @@ fn handle_command(
             state.chrome_h = height;
             apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
         }
+    }
+}
+
+/// Sends a tab somewhere. The page itself does it: with `load_url` it would count as typed, and
+/// a link on another website would bring along cookies that are only for that (SameSite=Strict).
+fn send_tab(entry: &TabEntry, url: &str) {
+    entry.guard.expect(url);
+    // (a website may not send itself there, and a script would do it in its name)
+    #[cfg(target_os = "linux")]
+    if own_page(url).is_some() {
+        return scheme_linux::send_to(&entry.webview, url);
+    }
+    #[cfg(target_os = "linux")]
+    if !scheme_linux::has_page(&entry.webview) {
+        let _ = entry.webview.load_url(url);
+        return;
+    }
+    let _ = entry.webview.evaluate_script(&format!("location.href = {};", js_str(url)));
+}
+
+/// Shows that there is no secure connection (warning `id` of try `n`), unless the tab has gone
+/// elsewhere in the meantime.
+fn show_warning(entry: &TabEntry, state: &ShellState, id: &str, n: u64, again: bool) {
+    if !state.server.secure_current(entry.id, n) {
+        return;
+    }
+    let url = state.server.warning_address(id);
+    entry.guard.expect(&url);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = again;
+        scheme_linux::send_to(&entry.webview, &url);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // WebView2 puts its own error page into the history, where going back would lead to it:
+        // the warning takes its place. If that doesn't work from there, it is loaded as usual a
+        // moment later. (Once it is there, the try is gone, and nothing happens then.)
+        if !again && entry.webview.url().is_ok_and(|at| state.server.secure_pending(entry.id, &at)) {
+            entry.run(&format!("location.replace({})", js_str(&url)));
+            let (proxy, tab_id, id) = (state.proxy.clone(), entry.id, id.to_string());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(700));
+                let _ = proxy.send_event(wl_demo::ShellCommand::ShowWarning { tab_id, id, n, again: true });
+            });
+        } else {
+            let _ = entry.webview.load_url(&url);
+        }
+    }
+}
+
+/// Goes back, if there is anything to go back to.
+fn go_back(webview: &wry::WebView) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::WebViewExt;
+        use wry::WebViewExtUnix;
+        let page = webview.webview();
+        let can = page.can_go_back();
+        if can {
+            page.go_back();
+        }
+        can
+    }
+    #[cfg(windows)]
+    {
+        use wry::WebViewExtWindows;
+        let mut can = windows::Win32::Foundation::BOOL(0);
+        let went = unsafe { webview.controller().CoreWebView2().and_then(|c| c.CanGoBack(&mut can).and_then(|()| if can.as_bool() { c.GoBack() } else { Ok(()) })) };
+        went.is_ok() && can.as_bool()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = webview;
+        false
     }
 }
 

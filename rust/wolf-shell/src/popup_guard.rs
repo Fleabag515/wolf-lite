@@ -195,6 +195,15 @@ impl Guard {
         may
     }
 
+    /// Did you choose the way the tab is on, or click the link it began with?
+    pub fn chosen(&self) -> bool {
+        self.s.borrow().way.is_some_and(|(_, chosen)| chosen)
+    }
+    /// Did you click a link just now?
+    pub fn clicked_link(&self) -> bool {
+        self.s.borrow().click.as_ref().is_some_and(|c| c.on.is_link() && c.up.elapsed() < JUST_NOW)
+    }
+
     /// Another page is there.
     pub fn new_page(&self) {
         self.waited();

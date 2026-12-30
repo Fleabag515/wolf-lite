@@ -19,6 +19,7 @@ use std::time::{Duration, UNIX_EPOCH};
 pub mod addons;
 pub mod blocking;
 pub mod bookmarks;
+pub mod https_first;
 pub mod own;
 pub mod popups;
 pub mod suggest;
@@ -62,6 +63,7 @@ fn page(route: &str) -> Option<(&'static str, Packed)> {
         "/import" => (HTML, packed!("import.html")),
         "/bookmarks" => (HTML, packed!("bookmarks.html")),
         "/addons" => (HTML, packed!("addons.html")),
+        "/insecure" => (HTML, packed!("insecure.html")),
         "/ui.css" => ("text/css; charset=utf-8", packed!("ui.css")),
         "/api.js" => ("text/javascript; charset=utf-8", packed!("api.js")),
         "/suggest.js" => ("text/javascript; charset=utf-8", packed!("suggest.js")),
@@ -123,6 +125,9 @@ pub struct Settings {
     pub block_popups: bool,
     #[serde(default)]
     pub popup_sites: Vec<String>,
+    /// Try an http address with https first, and say so if there is no such thing (https_first.rs).
+    #[serde(default = "default_true")]
+    pub https_first: bool,
 }
 
 /// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
@@ -253,6 +258,7 @@ impl Default for Settings {
             bookmarks_bar: None,
             block_popups: true,
             popup_sites: Vec::new(),
+            https_first: true,
         }
     }
 }
@@ -429,6 +435,15 @@ pub enum ShellCommand {
     /// Time to say whether a new window that a page asked for a moment ago opens (see
     /// wolf-shell/src/popup_guard.rs). Sent by the shell itself.
     PopupWaited { tab_id: u64 },
+    /// The page wanted to go to an http address: the tab goes to `url` instead, if try `n` is
+    /// still what it is about (see [`https_first`]). `chosen`: you chose this way. Sent by the
+    /// shell itself.
+    SecureGo { tab_id: u64, url: String, n: u64, chosen: bool },
+    /// The time for try `n` is up. Sent by the shell itself.
+    SecureLate { tab_id: u64, n: u64 },
+    /// There is no secure connection: show warning `id`. `again`: see where it is done. Sent by
+    /// the shell itself.
+    ShowWarning { tab_id: u64, id: String, n: u64, again: bool },
     /// Time to see whether the toolbar is still there. Sent by the shell itself.
     ToolbarCheck,
     /// Its process has ended. Sent by the shell itself.
@@ -629,6 +644,8 @@ pub struct Components {
     ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
     /// What was blocked on the page in each tab (popups.rs).
     blocked: Mutex<std::collections::HashMap<u64, popups::Blocked>>,
+    /// (Never locked together with `settings` or `tabs`.)
+    https: Mutex<https_first::HttpsFirst>,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -729,6 +746,7 @@ impl Components {
             addons: if is_private() && cfg!(windows) && tor::port().is_none() { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             blocked: Default::default(),
+            https: Default::default(),
             news: Default::default(),
             start_url: start_url.to_string(),
             old_ports,
@@ -835,6 +853,32 @@ impl Components {
         }
     }
 
+    /// Are http addresses tried with https first?
+    fn https_first(&self) -> bool {
+        tor::port().is_none() && self.settings.lock().unwrap().https_first
+    }
+
+    /// WolfLite is about to send a tab to `url` (`shown`: the page that is there, if any).
+    /// Returns where it goes instead, which is noted as the tab's address.
+    fn aim(&self, tab_id: u64, url: &str, shown: &str) -> String {
+        let on = self.https_first();
+        let to = self.https.lock().unwrap().begin(on, tab_id, url, shown, std::time::Instant::now());
+        if let Some(t) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            t.url = to.clone();
+        }
+        to
+    }
+
+    /// This tab as it is written down and opened again: with the address that was asked for, if
+    /// there is no page from it yet, or never will be.
+    fn kept(&self, t: &TabInfo) -> TabInfo {
+        let t = t.shown();
+        match self.https.lock().unwrap().asked_for(t.id, &t.url) {
+            Some(url) => TabInfo { url, ..t },
+            None => t,
+        }
+    }
+
     /// Opens a new tab in front of a window.
     fn open_tab(&self, win: u64, url: String) -> u64 {
         // A new tab the window has ready is only shown.
@@ -859,6 +903,7 @@ impl Components {
             win
         };
         self.tabs.lock().unwrap().push(TabInfo::start_page(id, win, &url));
+        let url = self.aim(id, &url, "");
         self.front.store(win, std::sync::atomic::Ordering::Relaxed);
         if let Some(tx) = &self.shell_tx {
             let _ = tx.send(ShellCommand::NewWindow { win, tab_id: id, url, token: self.token_for(id), at });
@@ -874,11 +919,13 @@ impl Components {
             *tabs = stay;
             gone
         };
+        let kept: Vec<TabInfo> = gone.iter().map(|t| self.kept(t)).collect();
         let mut memory = self.memory.lock().unwrap();
-        for (at, t) in gone.iter().enumerate().rev() {
-            memory.note_closed(&t.shown(), at);
+        for (at, t) in kept.iter().enumerate().rev() {
+            memory.note_closed(t, at);
         }
         drop(memory);
+        gone.iter().for_each(|t| self.https.lock().unwrap().forget(t.id));
         let mut tokens = self.tab_tokens.lock().unwrap();
         for id in gone.iter().map(|t| t.id).chain(self.ready_tab.lock().unwrap().remove(&win)) {
             tokens.remove(&id);
@@ -907,6 +954,7 @@ impl Components {
             self.tell(win, ShellCommand::ActivateTab { tab_id: id });
             return;
         };
+        let url = self.aim(id, &url, "");
         self.tell(win, ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
         // In split view a tab that is made now takes the left pane; re-assert the layout
         // so the right pane stays visible (FIFO after NewTab).
@@ -946,15 +994,12 @@ impl Components {
         self.tab_tokens.lock().unwrap().remove(&id);
         self.blocked.lock().unwrap().remove(&id);
         let mut activate: Option<u64> = None;
-        let win = {
+        let (win, at, closed) = {
             let mut tabs = self.tabs.lock().unwrap();
             let i = tabs.iter().position(|t| t.id == id)?;
             let win = tabs[i].win;
             let at = tabs[..i].iter().filter(|t| t.win == win).count();
             let closed = tabs.remove(i);
-            if note {
-                self.memory.lock().unwrap().note_closed(&closed.shown(), at);
-            }
             // The tab that moves into its place is shown next, or the one before it if it was
             // the last one.
             if closed.active {
@@ -965,8 +1010,13 @@ impl Components {
                     activate = Some(next.id);
                 }
             }
-            win
+            (win, at, closed)
         };
+        if note {
+            let closed = self.kept(&closed);
+            self.memory.lock().unwrap().note_closed(&closed, at);
+        }
+        self.https.lock().unwrap().forget(id);
         // Split view ends with either of its tabs, also if the one shown next is the other.
         let split_ended = {
             let mut tabs = self.tabs.lock().unwrap(); // (always before split_with)
@@ -996,6 +1046,8 @@ impl Components {
     /// a window. In another window than its own it is loaded anew and shown, and its old
     /// window closes if it was the only one there. Returns its number, which is another one then.
     fn move_tab(&self, id: u64, win: u64, index: usize) -> Option<u64> {
+        let tab = self.tabs.lock().unwrap().iter().find(|t| t.id == id).cloned()?;
+        let url = self.kept(&tab).url;
         let place = |tabs: &[TabInfo]| tabs.iter().enumerate().filter(|(_, t)| t.win == win).nth(index).map_or(tabs.len(), |(i, _)| i);
         let (from, new) = {
             let mut tabs = self.tabs.lock().unwrap();
@@ -1006,7 +1058,7 @@ impl Components {
                 tabs.insert(at, tab);
                 return Some(id);
             }
-            let (from, url, title, new) = (tabs[i].win, tabs[i].address(), tabs[i].title.clone(), self.new_tab_id());
+            let (from, title, new) = (tabs[i].win, tabs[i].title.clone(), self.new_tab_id());
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
             let at = place(&tabs);
             tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None });
@@ -1036,7 +1088,10 @@ impl Components {
 
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
-        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win) })
+        let front = self.tabs.lock().unwrap().iter().find(|t| t.win == win && t.active).map(|t| (t.id, t.url.clone()));
+        // (is there a page from the address of the tab in front? see https_first.rs)
+        let attempt = front.and_then(|(id, url)| self.https.lock().unwrap().bar(id, &url));
+        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win), "attempt": attempt })
     }
 
     /// What was blocked on the page in front.
@@ -1045,8 +1100,7 @@ impl Components {
         self.blocked.lock().unwrap().get(&front).map(popups::Blocked::told)
     }
 
-    /// Changes the settings about pop-ups.
-    fn set_popups(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         let mut st = self.settings.lock().unwrap();
         let mut new = st.clone();
         change(&mut new);
@@ -1094,7 +1148,8 @@ impl Components {
         if !self.settings.lock().unwrap().remember_tabs && !self.restarting.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let (open, watched) = (self.shown_tabs(), self.watched.lock().unwrap().clone());
+        let open: Vec<TabInfo> = self.tabs.lock().unwrap().clone();
+        let (open, watched) = (open.iter().map(|t| self.kept(t)).collect::<Vec<_>>(), self.watched.lock().unwrap().clone());
         if let Err(e) = self.memory.lock().unwrap().save(&open, &watched, now) {
             eprintln!("WolfLite: could not save the open tabs: {e}");
         }
@@ -1929,6 +1984,10 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     let params = parse_query(query_raw);
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
+    // (nobody else knows the number of a warning)
+    if route == "/insecure" && query_get(&params, "n").is_none_or(|n| comps.https.lock().unwrap().warning(n).is_none()) {
+        return Response::text(404, "text/plain; charset=utf-8", "There is nothing here.");
+    }
     if let Some((kind, page)) = page(route) {
         if matches!(req.via, Via::Scheme { .. }) && kind.starts_with("text/html") {
             return Response::text(200, kind, &own::with_key(&page.text()));
@@ -2268,12 +2327,13 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         "/api/tabs/navigate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let url = query_get(&params, "url").unwrap_or("").to_string();
+            let url = query_get(&params, "url").unwrap_or("");
             let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
-                tab.url = url.clone();
-                tab.win
+                (std::mem::replace(&mut tab.url, url.to_string()), tab.win, tab.asleep)
             });
-            if let Some(there) = there {
+            // (one that is asleep goes there when it wakes up)
+            if let Some((shown, there, false)) = there {
+                let url = comps.aim(id, url, &shown);
                 comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
             }
             json_ok(serde_json::json!({ "ok": true }))
@@ -2331,7 +2391,10 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 }
             }
             let url = match moved {
-                Some(id) => comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(TabInfo::address),
+                Some(id) => {
+                    let tab = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).cloned();
+                    tab.map(|t| comps.kept(&t).url)
+                }
                 None => query_get(&params, "url").filter(|u| is_openable_url(u)).map(str::to_string),
             };
             if is_private() {
@@ -2526,7 +2589,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/popups" | "/api/popups/set" => {
             let (on, gone) = (query_get(&params, "on"), query_get(&params, "remove"));
             let done = if route == "/api/popups/set" {
-                comps.set_popups(|st| {
+                comps.change_settings(|st| {
                     st.block_popups = on.map_or(st.block_popups, |v| v == "1");
                     st.popup_sites.retain(|s| Some(s.as_str()) != gone);
                 })
@@ -2543,7 +2606,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let front = comps.active_in(win).unwrap_or(0);
             let Some(b) = comps.blocked.lock().unwrap().remove(&front) else { return json_err("nothing was blocked here") };
             if route == "/api/popups/allow" {
-                let done = comps.set_popups(|st| if !st.popup_sites.contains(&b.site) { st.popup_sites.push(b.site) });
+                let done = comps.change_settings(|st| if !st.popup_sites.contains(&b.site) { st.popup_sites.push(b.site) });
                 return match done {
                     Ok(()) => json_ok(serde_json::json!({ "ok": true })),
                     Err(e) => json_err(&e),
@@ -2553,11 +2616,39 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 return json_err("not a web address");
             }
             if b.redirect {
-                comps.tell(win, ShellCommand::NavigateTab { tab_id: front, url: b.url });
+                let shown = comps.tabs.lock().unwrap().iter().find(|t| t.id == front).map(|t| t.url.clone()).unwrap_or_default();
+                let url = comps.aim(front, &b.url, &shown);
+                comps.tell(win, ShellCommand::NavigateTab { tab_id: front, url });
             } else {
                 comps.open_tab(win, b.url);
             }
             json_ok(serde_json::json!({ "ok": true }))
+        }
+
+        // HTTPS first (https_first.rs): GET state, /set?on=0|1 to change.
+        "/api/https-first" | "/api/https-first/set" => {
+            let on = query_get(&params, "on").filter(|_| route == "/api/https-first/set");
+            let done = on.map_or(Ok(()), |v| comps.change_settings(|st| st.https_first = v == "1"));
+            let on = comps.settings.lock().unwrap().https_first;
+            json_ok(serde_json::json!({ "on": on, "tor": tor::port().is_some(), "error": done.err() }))
+        }
+
+        // The page that warns, ?n=ID: what it says ...
+        "/api/https-first/page" => match comps.https.lock().unwrap().warning(query_get(&params, "n").unwrap_or("")) {
+            Some(w) => json_ok(serde_json::json!({ "url": w.url, "host": w.host, "why": w.why.name(), "private": is_private() })),
+            None => json_err("no such warning"),
+        },
+        // ... and its two buttons.
+        "/api/https-first/continue" => match comps.https.lock().unwrap().go_on(query_get(&params, "n").unwrap_or("")) {
+            Some(url) => json_ok(serde_json::json!({ "ok": true, "url": url })),
+            None => json_err("no such warning"),
+        },
+        "/api/https-first/back" => {
+            let n = query_get(&params, "n").unwrap_or("");
+            let shows = |url: &str| url.split_once("/insecure?n=").is_some_and(|(before, id)| !n.is_empty() && id == n && before == comps.start_url.trim_end_matches("/start"));
+            let tab = comps.tabs.lock().unwrap().iter().find(|t| shows(&t.url)).map(|t| (t.win, t.id));
+            let Some((win, tab_id)) = tab else { return json_err("no tab shows it") };
+            json_ok(serde_json::json!({ "ok": comps.tell(win, ShellCommand::TabAction { tab_id, action: "back-or-start".into() }) }))
         }
 
         "/api/settings" => {
@@ -2951,7 +3042,7 @@ impl ServerHandle {
     /// server started (requests are answered before the window is there) is not it: the
     /// window is told about that one separately, and would load it twice.
     pub fn first_tabs(&self) -> Vec<(u64, u64, String, String)> {
-        self.first.iter().map(|(win, id, url)| (*win, *id, url.clone(), self.comps.token_for(*id))).collect()
+        self.first.iter().map(|(win, id, url)| (*win, *id, self.comps.aim(*id, url, ""), self.comps.token_for(*id))).collect()
     }
 
     /// You are using this window now.
@@ -3029,6 +3120,63 @@ impl ServerHandle {
             self.comps.touch();
         }
     }
+
+    // HTTPS first: what https_first.rs has for the shell.
+
+    /// Is this address to be tried with https first?
+    pub fn secure_must(&self, url: &str) -> bool {
+        url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("http:")) && {
+            let on = self.comps.https_first();
+            self.comps.https.lock().unwrap().must(on, url)
+        }
+    }
+    pub fn secure_met(&self, tab_id: u64, url: &str, redirected: bool, clicked: bool) -> https_first::Next {
+        let on = self.comps.https_first();
+        let shown = self.comps.tabs.lock().unwrap().iter().find(|t| t.id == tab_id).map(|t| t.url.clone()).unwrap_or_default();
+        self.secure(|h| h.met(on, tab_id, url, redirected, clicked, &shown, std::time::Instant::now()))
+    }
+    pub fn secure_started(&self, tab_id: u64, going: &[&str]) -> Option<u64> {
+        self.secure(|h| h.started(tab_id, going))
+    }
+    pub fn secure_answered(&self, tab_id: u64, led_on: bool) {
+        self.secure(|h| h.answered(tab_id, led_on));
+    }
+    pub fn secure_arrived(&self, tab_id: u64, url: &str) {
+        self.secure(|h| h.arrived(tab_id, url));
+    }
+    pub fn secure_over(&self, tab_id: u64) {
+        self.secure(|h| h.over(tab_id));
+    }
+    pub fn secure_failed(&self, tab_id: u64, why: https_first::Why) -> Option<(String, u64)> {
+        self.secure(|h| h.failed(tab_id, why))
+    }
+    pub fn secure_late(&self, tab_id: u64, n: u64) -> Option<(String, u64)> {
+        self.secure(|h| h.late(tab_id, n))
+    }
+    pub fn secure_current(&self, tab_id: u64, n: u64) -> bool {
+        self.comps.https.lock().unwrap().current(tab_id, n)
+    }
+    /// Is this address only what was tried, with no page from it?
+    pub fn secure_pending(&self, tab_id: u64, url: &str) -> bool {
+        self.comps.https.lock().unwrap().bar(tab_id, url).is_some()
+    }
+    fn secure<T>(&self, f: impl FnOnce(&mut https_first::HttpsFirst) -> T) -> T {
+        let r = f(&mut self.comps.https.lock().unwrap());
+        self.comps.touch();
+        r
+    }
+    pub fn start_address(&self) -> &str {
+        &self.comps.start_url
+    }
+    /// The page that shows this warning ...
+    pub fn warning_address(&self, id: &str) -> String {
+        format!("{}insecure?n={id}", self.comps.start_url.trim_end_matches("start"))
+    }
+    /// ... and is this one of them?
+    pub fn is_warning(&self, url: &str) -> bool {
+        url.starts_with(&self.warning_address("")) && self.comps.https.lock().unwrap().warning_at(url).is_some()
+    }
+
     /// Are pop-up ads blocked, and is this page one of a site that may do as it likes?
     pub fn popup_rules(&self, page: &str) -> (bool, bool) {
         let st = self.comps.settings.lock().unwrap();
@@ -4502,5 +4650,146 @@ Sec-Fetch-Site: cross-site
         // cross-site pages cannot trigger it
         let r = request(port, &format!("GET /api/tabs/action?action=reload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 403"));
+    }
+
+    /// Fails the try in a tab: the number of its warning.
+    fn warned(server: &ServerHandle, tab: u64, secure: &str) -> String {
+        server.secure_started(tab, &[secure]).unwrap();
+        server.secure_failed(tab, https_first::Why::Refused).unwrap().0
+    }
+
+    #[test]
+    fn the_https_first_switch_is_on_unless_you_say_otherwise_and_for_the_app_only() {
+        let _turn = tabs::tests::turn();
+        isolate();
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().https_first && Settings::default().https_first);
+        let _ = std::fs::remove_file(Settings::path());
+        let server = start();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        assert_eq!(get("/api/https-first"), serde_json::json!({ "on": true, "tor": false, "error": null }));
+        assert!(server.secure_must("http://bank.example/") && server.secure_must("HTTP://bank.example/"));
+        assert_eq!(get("/api/https-first?on=0")["on"], true, "only /set changes it");
+        assert_eq!(get("/api/https-first/set?on=0")["on"], false);
+        assert!(!Settings::load().https_first && !server.secure_must("http://bank.example/"));
+        let id = get("/api/tabs/new?url=http%3A%2F%2Fbank.example%2F")["tab_id"].clone();
+        assert_eq!(get(&format!("/api/tabs?id={id}"))["tabs"][0]["url"], "http://bank.example/", "off, all is as it was");
+        assert_eq!(get("/api/https-first/set?on=1")["on"], true);
+        for route in ["", "/set?on=0", "/page?n=1", "/continue?n=1", "/back?n=1"] {
+            for from in ["Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n", "Sec-Fetch-Site: none\r\n"] {
+                let r = self::get(server.port, &format!("/api/https-first{route}"), from);
+                assert!(r.starts_with("HTTP/1.1 403"), "{route} {r}");
+            }
+        }
+        assert!(get("/api/tabs/action?action=back-or-start")["error"].is_string());
+    }
+
+    #[test]
+    fn the_warning_is_there_for_whoever_knows_its_number_only() {
+        let _turn = tabs::tests::turn();
+        let (tx, rx) = mpsc::channel();
+        isolate();
+        let server = ServerHandle::new(0, "wolf://localhost/start", Some(tx), false);
+        let api = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let tab = api("/api/tabs/new?url=http%3A%2F%2Fbank.example%2Fa%3Fb%23c")["tab_id"].as_u64().unwrap();
+        let id = warned(&server, tab, "https://bank.example/a?b#c");
+        for (n, status) in [("", 404), ("?n=", 404), ("?n=0123456789abcdef0123456789abcdef", 404), (&*format!("?n={id}"), 200)] {
+            for req in [Request::new(format!("/insecure{n}")), Request::from_scheme(format!("/insecure{n}"), false, None, String::new())] {
+                let r = server.answer(&req);
+                assert_eq!(r.status, status, "{n} {:?}", req.via);
+                assert!(HARDENING.iter().all(|h| r.headers.contains(h)));
+            }
+        }
+        let address = server.warning_address(&id);
+        assert_eq!(address, format!("wolf://localhost/insecure?n={id}"));
+        assert!(server.is_warning(&address) && !server.is_warning("wolf://localhost/insecure?n=1") && !server.is_warning(&format!("https://evil.example/insecure?n={id}")));
+        assert_eq!(api(&format!("/api/https-first/page?n={id}")), serde_json::json!({ "url": "http://bank.example/a?b#c", "host": "bank.example", "why": "refused", "private": false }));
+
+        // Its buttons.
+        assert!(api(&format!("/api/https-first/back?n={id}"))["error"].is_string(), "no tab shows it yet");
+        server.page_loads(tab, &address, true);
+        rx.try_iter().for_each(drop);
+        assert_eq!(api(&format!("/api/https-first/back?n={id}"))["ok"], true);
+        let sent = format!("{:?}", rx.try_iter().collect::<Vec<_>>());
+        assert!(sent.contains(&format!("TabAction {{ tab_id: {tab}, action: \"back-or-start\" }}")), "{sent}");
+        for route in ["page", "continue", "back"] {
+            assert!(api(&format!("/api/https-first/{route}?n=1"))["error"].is_string());
+        }
+        assert_eq!(api(&format!("/api/https-first/continue?n={id}"))["url"], "http://bank.example/a?b#c");
+        assert!(!server.secure_must("http://bank.example/") && server.secure_must("http://other.example/"));
+    }
+
+    #[test]
+    fn whatever_wolflite_opens_goes_to_https_first() {
+        let _turn = tabs::tests::turn();
+        let (port, sent, mut server) = start_with_window();
+        let get = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        server.open_first("http://first.example/x");
+        assert_eq!(server.first_tabs()[0].2, "https://first.example/x");
+        assert_eq!(get("/api/tabs")["tabs"][0]["url"], "https://first.example/x");
+        assert_eq!(get("/api/state")["attempt"], "trying");
+        server.secure_started(1, &["https://first.example/x"]).unwrap();
+        server.secure_arrived(1, "https://first.example/x");
+        assert!(get("/api/state")["attempt"].is_null());
+
+        let first = |v: Vec<String>| v.into_iter().next().unwrap_or_default();
+        get("/api/tabs/new?url=http%3A%2F%2Fa.example%2F");
+        assert_eq!(first(sent()), "load 2 https://a.example/");
+        get("/api/tabs/navigate?id=2&url=http%3A%2F%2Fb.example%2F");
+        assert!(first(sent()).contains("NavigateTab { tab_id: 2, url: \"https://b.example/\" }"));
+        assert_eq!(get("/api/tabs?id=2")["tabs"][0]["url"], "https://b.example/");
+        get("/api/tabs/navigate?id=2&url=http%3A%2F%2F192.168.1.1%2F");
+        assert!(first(sent()).contains("http://192.168.1.1/"));
+        server.popup_blocked(2, "https://films.example/", "http://ads.example/", true);
+        get("/api/popups/open");
+        assert!(first(sent()).contains("NavigateTab { tab_id: 2, url: \"https://ads.example/\" }"));
+        get("/api/tabs/new?url=http%3A%2F%2Fc.example%2F");
+        sent();
+        get("/api/window/new?url=http%3A%2F%2Fw.example%2F");
+        assert_eq!(first(sent()), "window 2 with 4 https://w.example/");
+        server.in_front(1);
+        server.told_as(false, wl_channel::Command::Open { url: Some("http://told.example/".into()), private: false }).unwrap();
+        assert_eq!(first(sent()), "load 5 https://told.example/");
+        get("/api/tabs/close?id=5");
+        sent();
+        get("/api/tabs/reopen");
+        assert_eq!(first(sent()), "load 6 https://told.example/", "(kept as http: see the next test)");
+        get("/api/tabs/move?id=6&win=2");
+        assert!(sent().contains(&"in 2: load 7 https://told.example/".into()));
+        assert_eq!(server.comps.https.lock().unwrap().asked_for(7, "https://told.example/").as_deref(), Some("http://told.example/"));
+    }
+
+    #[test]
+    fn a_tab_without_its_page_is_kept_with_the_address_you_asked_for() {
+        let _turn = tabs::tests::turn();
+        let file = data_dir().join("tabs.json");
+        let _ = std::fs::remove_file(&file);
+        Settings { restore_tabs: true, ..Settings::default() }.save().unwrap();
+        let (port, _sent, server) = start_with_window();
+        let get = |port: u16, p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        for u in ["warned", "trying", "secure", "closed"] {
+            get(port, &format!("/api/tabs/new?url=http%3A%2F%2F{u}.example%2F"));
+        }
+        let id = warned(&server, 2, "https://warned.example/");
+        server.page_loads(2, &server.warning_address(&id), true);
+        server.secure_started(4, &["https://secure.example/"]).unwrap();
+        server.secure_arrived(4, "https://secure.example/");
+        get(port, "/api/tabs/close?id=5");
+        assert_eq!(server.comps.memory.lock().unwrap().closed[0].url, "http://closed.example/");
+        assert_eq!(get(port, &format!("/api/https-first/continue?n={id}"))["ok"], true);
+        server.closing();
+        let written = std::fs::read_to_string(&file).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let open: Vec<_> = v["open"].as_array().unwrap().iter().map(|t| t["url"].as_str().unwrap()).collect();
+        assert_eq!(open, ["http://warned.example/", "http://trying.example/", "https://secure.example/"]);
+        let settings = std::fs::read_to_string(Settings::path()).unwrap();
+        assert!(!written.contains(&id) && !written.contains("continued") && !settings.contains("warned.example"));
+
+        // Woken up on the next start, they are tried securely again, whatever you continued to.
+        let (port, sent, server) = start_with_window();
+        assert!(server.secure_must("http://warned.example/"));
+        get(port, "/api/tabs/activate?id=1");
+        assert!(sent().contains(&"load 1 https://warned.example/".into()));
+        let _ = std::fs::remove_file(&file);
+        Settings::default().save().unwrap();
     }
 }

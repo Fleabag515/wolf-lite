@@ -15,6 +15,8 @@ use wry::WebViewExtUnix;
 thread_local! {
     /// The rules, once they are compiled. (Kept until WolfLite ends.)
     static FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
+    /// For HTTPS first: keeps the page itself, not the frames in it, from going to an http address.
+    static HTTP_FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
     /// Of the tabs that are open.
     static TABS: RefCell<Vec<glib::WeakRef<UserContentManager>>> = const { RefCell::new(Vec::new()) };
 }
@@ -38,31 +40,73 @@ fn add(manager: &UserContentManager) {
 /// Compiles the rules (into `folder`), and has every tab use them once they are ready. To be
 /// called again when the sites that are let off have changed.
 pub fn set(folder: &std::path::Path, rules: String) {
+    compile(folder, c"wolflite", rules, ready);
+}
+
+/// The same for the one that [`stop_http`] switches. Once, at the start.
+pub fn set_http(folder: &std::path::Path) {
+    let rules = r#"[{"trigger":{"url-filter":"^http://","resource-type":["document"],"load-context":["top-frame"]},"action":{"type":"block"}}]"#;
+    compile(folder, c"wolflite-http", rules.into(), http_ready);
+}
+
+type Ready = unsafe extern "C" fn(*mut glib::gobject_ffi::GObject, *mut gio::ffi::GAsyncResult, gpointer);
+
+fn compile(folder: &std::path::Path, name: &std::ffi::CStr, rules: String, ready: Ready) {
     let folder = folder.join("filters");
     let _ = std::fs::create_dir_all(&folder);
     let Ok(folder) = CString::new(folder.to_string_lossy().into_owned()) else { return };
     let rules = glib::Bytes::from_owned(rules.into_bytes());
     unsafe {
-        // (the store is let go of in `ready`)
+        // (the store is let go of in `compiled`)
         let store = webkit::webkit_user_content_filter_store_new(folder.as_ptr());
-        webkit::webkit_user_content_filter_store_save(store, c"wolflite".as_ptr(), rules.to_glib_none().0, null_mut(), Some(ready), null_mut());
+        webkit::webkit_user_content_filter_store_save(store, name.as_ptr(), rules.to_glib_none().0, null_mut(), Some(ready), null_mut());
     }
 }
 
-unsafe extern "C" fn ready(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, _: gpointer) {
+unsafe fn compiled(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, without: &str) -> *mut webkit::WebKitUserContentFilter {
     let mut error = null_mut();
     let filter = webkit::webkit_user_content_filter_store_save_finish(store.cast(), result, &mut error);
     glib::gobject_ffi::g_object_unref(store);
     if filter.is_null() {
         let e: glib::Error = from_glib_full(error);
-        eprintln!("WolfLite: ads are not blocked: {e}");
+        eprintln!("WolfLite: {without}: {e}");
+    }
+    filter
+}
+
+/// (Not given to the tabs here: each gets it when it is about to go to an http address. Given
+/// to one that is on its way to one already, it could stop what may go through.)
+unsafe extern "C" fn http_ready(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, _: gpointer) {
+    let filter = compiled(store, result, "http pages are only stopped once they have answered");
+    HTTP_FILTER.with(|f| f.set(filter));
+}
+
+/// The page is about to go to an http address: is WebKit to stop it? It then does so before
+/// anything is sent, on a redirect too. This is for the whole tab, so a frame that goes
+/// somewhere at the same moment may switch it back: tab_events_linux.rs looks at the answer too.
+pub fn stop_http(page: &webkit2gtk::WebView, on: bool) {
+    let filter = HTTP_FILTER.with(Cell::get);
+    let Some(manager) = page.user_content_manager().filter(|_| !filter.is_null()) else { return };
+    unsafe {
+        webkit::webkit_user_content_manager_remove_filter(manager.to_glib_none().0, filter);
+        if on {
+            webkit::webkit_user_content_manager_add_filter(manager.to_glib_none().0, filter);
+        }
+    }
+}
+
+unsafe extern "C" fn ready(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, _: gpointer) {
+    let filter = compiled(store, result, "ads are not blocked");
+    if filter.is_null() {
         return;
     }
     let old = FILTER.with(|f| f.replace(filter));
     TABS.with(|t| {
         t.borrow_mut().retain(|m| {
             let Some(m) = m.upgrade() else { return false };
-            webkit::webkit_user_content_manager_remove_all_filters(m.to_glib_none().0);
+            if !old.is_null() {
+                webkit::webkit_user_content_manager_remove_filter(m.to_glib_none().0, old);
+            }
             add(&m);
             true
         });

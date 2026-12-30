@@ -71,6 +71,11 @@ pub fn shows_own(page: &WebView) -> bool {
     VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| own::path(&v.shows).is_some()))
 }
 
+/// Is there a page at all? (Before the first one, there is none to run a script in.)
+pub fn has_page(webview: &wry::WebView) -> bool {
+    VIEWS.with(|v| v.borrow().get(&name_of(&webview.webview())).is_some_and(|v| !v.shows.is_empty()))
+}
+
 /// Shows one of WolfLite's own pages in a tab.
 pub fn send_to(webview: &wry::WebView, url: &str) {
     VIEWS.with(|v| {

@@ -23,9 +23,20 @@
 //!   there. The shell is told each new address (SourceChanged), and it's recorded in
 //!   history like any page you visit. A jump within a page (#section) only updates
 //!   the address bar.
+//! - **Addresses without encryption.** A page that goes to one is stopped, and the tab goes to
+//!   the same with https (wl_demo::https_first), which is told how that ends.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Frame2, ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_4,
+    ICoreWebView2, ICoreWebView2Frame2, ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2_10, ICoreWebView2_14, ICoreWebView2_4, ICoreWebView2_5, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED, COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED, COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED,
     COREWEBVIEW2_NAVIGATION_KIND, COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
@@ -33,14 +44,17 @@ use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler,
+    BasicAuthenticationRequestedEventHandler, ClientCertificateRequestedEventHandler, ContentLoadingEventHandler, NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
 };
-use windows::core::{Interface, PWSTR};
+use windows::core::{w, Interface, PWSTR};
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
+use wl_demo::blocking::host;
+use wl_demo::https_first::Why;
 use wry::WebViewExtWindows;
 
-use crate::{address_change, popup_guard::Guard, shortcuts::shortcut};
+use crate::{address_change, popup_guard::Guard, secure_first::Attempts, shortcuts::shortcut};
 
 /// How a new window that a page may open does.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,9 +65,10 @@ pub enum NewWindow {
     Popup,
 }
 
-pub fn new_window(uri: &str, sized: bool) -> NewWindow {
+/// `insecure`: it is to be tried with https first, which only happens in a tab.
+pub fn new_window(uri: &str, sized: bool, insecure: bool) -> NewWindow {
     let l = uri.to_ascii_lowercase();
-    if !sized && (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("chrome-extension://")) {
+    if insecure || !sized && (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("chrome-extension://")) {
         NewWindow::Tab
     } else {
         NewWindow::Popup
@@ -65,8 +80,148 @@ fn page_of(core: Option<&ICoreWebView2>) -> String {
     core.and_then(|c| unsafe { c.Source(&mut page) }.ok()).map(|()| take_pwstr(page)).unwrap_or_default()
 }
 
+/// How a way ended that led to no page, as WebView2 tells it.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    /// The site did answer.
+    Answered,
+    /// No fault of the site: you stopped it, there is no such name, or you are offline.
+    Over,
+    /// A download, or an error: the error page shows which.
+    Unclear,
+    Failed(Why),
+}
+
+fn ending(status: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32) -> Ending {
+    match status {
+        _ if http != 0 => Ending::Answered,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => Ending::Failed(Why::Certificate),
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED => Ending::Over,
+        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN | COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => Ending::Unclear,
+        _ => Ending::Failed(Why::Refused),
+    }
+}
+
+/// The way on which https is tried first, if the tab is on one.
+#[derive(Default)]
+struct Way {
+    /// Its navigation id (0: none).
+    trying: Cell<u64>,
+    /// The address it is at.
+    at: RefCell<String>,
+    error_page: Cell<bool>,
+    /// It ended, and only an error page can say that it failed.
+    unclear: Cell<bool>,
+}
+
+impl Way {
+    /// Is it at this host?
+    fn at_host(&self, url: &str) -> bool {
+        self.trying.get() != 0 && host(&self.at.borrow()) == host(url)
+    }
+}
+
+/// Tells how the ways end that `watch` lets begin.
+unsafe fn follow(core: &ICoreWebView2, secure: &Rc<Attempts>, way: &Rc<Way>) -> windows::core::Result<()> {
+    let mut token = EventRegistrationToken::default();
+    let (s, w) = (secure.clone(), way.clone());
+    core.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |core, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut error, mut id) = (BOOL(0), 0u64);
+        args.IsErrorPage(&mut error)?;
+        args.NavigationId(&mut id)?;
+        if !error.as_bool() {
+            s.server.secure_arrived(s.tab_id, &page_of(core.as_ref()));
+        } else if id == w.trying.get() {
+            w.error_page.set(true);
+            if w.unclear.take() {
+                s.failed(Why::Refused);
+            }
+        }
+        Ok(())
+    })), &mut token)?;
+    let (s, w) = (secure.clone(), way.clone());
+    core.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut fine, mut id, mut status, mut http) = (BOOL(0), 0u64, COREWEBVIEW2_WEB_ERROR_STATUS::default(), 0i32);
+        args.IsSuccess(&mut fine)?;
+        args.NavigationId(&mut id)?;
+        if fine.as_bool() || id != w.trying.get() {
+            return Ok(());
+        }
+        args.WebErrorStatus(&mut status)?;
+        if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+            args.HttpStatusCode(&mut http)?;
+        }
+        match ending(status, http) {
+            Ending::Answered => {}
+            Ending::Over => {
+                s.over();
+                w.trying.set(0);
+            }
+            Ending::Unclear if !w.error_page.get() => {
+                s.over();
+                w.unclear.set(true);
+            }
+            Ending::Unclear => drop(s.failed(Why::Refused)),
+            Ending::Failed(why) => drop(s.failed(why)),
+        }
+        Ok(())
+    })), &mut token)?;
+    // (An older WebView2 doesn't have these. What NavigationCompleted says has to do then.)
+    if let Ok(core) = core.cast::<ICoreWebView2_14>() {
+        let (s, w) = (secure.clone(), way.clone());
+        core.add_ServerCertificateErrorDetected(&ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            args.RequestUri(&mut uri)?;
+            if w.at_host(&take_pwstr(uri)) {
+                args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)?;
+                s.failed(Why::Certificate);
+            }
+            Ok(())
+        })), &mut token)?;
+    }
+    // A site that asks for a password or a certificate has answered: the time must not run out
+    // while you look for it. (What it asks for is WebView2's to show.)
+    if let Ok(core) = core.cast::<ICoreWebView2_10>() {
+        let (s, w) = (secure.clone(), way.clone());
+        core.add_BasicAuthenticationRequested(&BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            if w.at_host(&take_pwstr(uri)) {
+                s.answered(false);
+            }
+            Ok(())
+        })), &mut token)?;
+    }
+    if let Ok(core) = core.cast::<ICoreWebView2_5>() {
+        let (s, w) = (secure.clone(), way.clone());
+        core.add_ClientCertificateRequested(&ClientCertificateRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut at = PWSTR::null();
+            args.Host(&mut at)?;
+            if w.at_host(&take_pwstr(at)) {
+                s.answered(false);
+            }
+            Ok(())
+        })), &mut token)?;
+    }
+    Ok(())
+}
+
 /// Has the guard hear what clicks land on, and asks it when the tab is about to go elsewhere.
-unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::core::Result<()> {
+unsafe fn watch(core: &ICoreWebView2, secure: Rc<Attempts>) -> windows::core::Result<()> {
+    let guard = secure.guard.clone();
     let mut token = EventRegistrationToken::default();
     fn hear(guard: &Guard, args: Option<ICoreWebView2WebMessageReceivedEventArgs>) {
         let mut text = PWSTR::null();
@@ -91,6 +246,10 @@ unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::cor
             })), &mut EventRegistrationToken::default())
         })), &mut token)?;
     }
+    let way = Rc::new(Way::default());
+    if let Err(e) = follow(core, &secure, &way) {
+        eprintln!("WolfLite: secure connections: {e}");
+    }
     core.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |core, args| {
         let Some(args) = args else { return Ok(()) };
         let (mut uri, mut id, mut led_on, mut stopped) = (PWSTR::null(), 0u64, BOOL(0), BOOL(0));
@@ -107,8 +266,38 @@ unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::cor
             args.NavigationKind(&mut k)?;
             kind = k;
         }
-        if !guard.may_leave(&page_of(core.as_ref()), &take_pwstr(uri), id, led_on.as_bool(), kind != COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT) {
+        let (uri, led_on, ours) = (take_pwstr(uri), led_on.as_bool(), id == way.trying.get());
+        if !guard.may_leave(&page_of(core.as_ref()), &uri, id, led_on, kind != COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT) {
             args.SetCancel(true)?;
+            if ours {
+                secure.over();
+            }
+            return Ok(());
+        }
+        // (a warning that there isn't: a website tries something)
+        if crate::own_page(&uri) == Some("/insecure") && !secure.server.is_warning(&uri) {
+            return args.SetCancel(true);
+        }
+        if secure.server.secure_must(&uri) {
+            // A form that is sent goes out as it is: to try again would lose or repeat it.
+            let mut form = BOOL(0);
+            args.RequestHeaders()?.Contains(w!("Content-Type"), &mut form)?;
+            if form.as_bool() {
+                return Ok(());
+            }
+            args.SetCancel(true)?;
+            way.trying.set(0); // (or "cancelled", which comes next, would end the new try)
+            secure.stopped_at(&uri, led_on);
+        } else if led_on {
+            if ours {
+                secure.answered(true);
+                *way.at.borrow_mut() = uri;
+            }
+        } else {
+            way.trying.set(if secure.began(&[&uri]) { id } else { 0 });
+            *way.at.borrow_mut() = uri;
+            way.error_page.set(false);
+            way.unclear.set(false);
         }
         Ok(())
     })), &mut token)
@@ -119,13 +308,13 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 }
 
 /// Hooks these up for tab `tab_id`'s webview. `open_tab` opens a new tab at the given
-/// address. `moved(url, visit)` is called when the page changes its own address
+/// address. `secure`: for a tab (an add-on's little window has none). `moved(url, visit)` is called when the page changes its own address
 /// (`visit` as in [`address_change`]).
 pub fn install(
     webview: &wry::WebView,
     tab_id: u64,
     proxy: crate::Teller,
-    guard: Option<std::rc::Rc<Guard>>,
+    secure: Option<Rc<Attempts>>,
     open_tab: impl Fn(String) + 'static,
     moved: impl Fn(&str, bool) + 'static,
 ) {
@@ -159,7 +348,7 @@ pub fn install(
         }
 
         let Ok(core) = controller.CoreWebView2() else { return };
-        if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g)) {
+        if let Some(Err(e)) = secure.clone().map(|s| watch(&core, s)) {
             eprintln!("WolfLite: pop-up ads: {e}");
         }
         let windows = NewWindowRequestedEventHandler::create(Box::new(move |core, args| {
@@ -179,10 +368,11 @@ pub fn install(
                 Err(_) => false,
             };
             let user = user.as_bool();
-            if !guard.as_ref().map_or(user, |g| g.may_open(&page_of(core.as_ref()), &uri, user, sized)) {
+            let insecure = secure.as_ref().is_some_and(|s| s.server.secure_must(&uri));
+            if !secure.as_ref().map_or(user, |s| s.guard.may_open(&page_of(core.as_ref()), &uri, user, sized && !insecure)) {
                 return args.SetHandled(true);
             }
-            match new_window(&uri, sized) {
+            match new_window(&uri, sized, insecure) {
                 NewWindow::Popup => {}
                 NewWindow::Tab => {
                     args.SetHandled(true)?;
@@ -236,9 +426,32 @@ mod tests {
 
     #[test]
     fn links_open_as_tabs_and_sign_in_windows_stay_popups() {
-        assert_eq!(new_window("https://github.com/x", false), NewWindow::Tab);
-        assert_eq!(new_window("HTTP://example.com/", false), NewWindow::Tab);
-        assert_eq!(new_window("https://accounts.example.com/auth", true), NewWindow::Popup);
-        assert_eq!(new_window("about:blank", false), NewWindow::Popup);
+        assert_eq!(new_window("https://github.com/x", false, false), NewWindow::Tab);
+        assert_eq!(new_window("HTTP://example.com/", false, false), NewWindow::Tab);
+        assert_eq!(new_window("https://accounts.example.com/auth", true, false), NewWindow::Popup);
+        assert_eq!(new_window("http://192.168.1.1/", true, false), NewWindow::Popup);
+        assert_eq!(new_window("http://example.com/auth", true, true), NewWindow::Tab, "it is tried securely there");
+        assert_eq!(new_window("about:blank", false, false), NewWindow::Popup);
+    }
+
+    #[test]
+    fn only_a_site_that_is_at_fault_gets_the_warning() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        for (status, end) in [
+            (COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED, Ending::Failed(Why::Certificate)),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS, Ending::Failed(Why::Certificate)),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, Ending::Over),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED, Ending::Over),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, Ending::Over),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED, Ending::Over),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, Ending::Unclear),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, Ending::Unclear),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT, Ending::Failed(Why::Refused)),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, Ending::Failed(Why::Refused)),
+            (COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT, Ending::Failed(Why::Refused)),
+        ] {
+            assert_eq!(ending(status, 0), end, "{status:?}");
+            assert_eq!(ending(status, 404), Ending::Answered);
+        }
     }
 }

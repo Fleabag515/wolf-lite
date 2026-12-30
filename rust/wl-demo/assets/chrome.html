@@ -348,7 +348,7 @@ const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
 const isInternal = (u) => { if (!u) return true; try { return originOf(new URL(u)) === ORIGIN; } catch { return false; } };
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
-const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
+const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import', '/insecure': 'No secure connection' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
 if (window.WL_TOR) $('privately').lastChild.textContent = 'Private, through Tor';
@@ -556,7 +556,7 @@ function show(d) {
   renderTabs();
   if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
-  if (a) { setAddress(a.url); setSecurity(a.url); updateStar(a.url, news); }
+  if (a) { setAddress(a.url); setSecurity(a.url, d.attempt); updateStar(a.url, news); }
   const sp = tabs.some(t => t.split);
   $('splitbtn').classList.toggle('is-on', sp);
   $('splitbtn').setAttribute('aria-pressed', sp);
@@ -734,17 +734,20 @@ function setAddress(url) {
     omni.classList.add('has-view');
   } catch { omni.classList.remove('has-view'); }
 }
-function setSecurity(url) {
+// (attempt: no page has come from that address: 'trying', or 'failed' if none will)
+function setSecurity(url, attempt) {
   const el = $('sec');
   let cls = 'internal', ic = 'search', tip = 'WolfLite page';
   if (!isInternal(url)) {
-    if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
+    if (attempt) { cls = 'other'; ic = 'info'; tip = attempt === 'trying' ? 'Trying a secure connection' : 'Nothing was loaded from this address'; }
+    else if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
     else if (url.startsWith('http://')) { cls = 'insecure'; ic = 'alert'; tip = 'Connection is not secure'; }
     else if (url.startsWith('chrome-extension://')) { cls = 'other'; ic = 'extensions'; tip = 'A page of an add-on'; }
     else { cls = 'other'; ic = 'info'; tip = 'Local or special page'; }
   }
-  if (el.dataset.state === cls) return;
-  el.dataset.state = cls;
+  const now = cls + (attempt || '');
+  if (el.dataset.state === now) return;
+  el.dataset.state = now;
   el.className = 'omni-sec ' + cls;
   el.title = tip;
   $('secicon').setAttribute('href', ICONS + ic);

@@ -290,6 +290,18 @@
     <div class="list-row" id="yt-err" hidden><div class="list-row-meta" style="color: var(--danger)" role="status"></div></div>
   </div>
 
+  <h2 class="overline">Secure connections</h2>
+  <p class="page-note" id="sec-note">A secure connection (https) keeps others on the way, such as the owner of the Wi-Fi you use, from reading or changing what a site shows you and what you type.</p>
+  <div class="list" id="sec-list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Always try a secure connection first</div>
+        <div class="list-row-meta" id="sec-meta">If a site has none, WolfLite tells you before it opens. Addresses on your own network are opened as they are</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="sec-on" aria-label="Always try a secure connection first"><span class="slider"></span></label>
+    </div>
+  </div>
+
   <h2 class="overline">Content blocking</h2>
   <p class="page-note">Requests to about 120 ad and tracking networks are stopped before they leave your computer. If a site doesn't work properly because of that, add it here.</p>
   <div class="list">
@@ -514,6 +526,20 @@ $('save').onclick = async () => {
   };
   show(await api('/api/suggest/setting'));
   on.onchange = async () => show(await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0)));
+})();
+
+// Secure connections
+(async () => {
+  const on = $('sec-on'), meta = $('sec-meta'), base = meta.textContent;
+  const show = (d) => {
+    on.checked = d.on;
+    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
+    meta.style.color = d.error ? 'var(--danger)' : '';
+    $('sec-list').hidden = d.tor;
+    if (d.tor) $('sec-note').textContent = 'This window goes through Tor and only opens secure connections.';
+  };
+  show(await api('/api/https-first'));
+  on.onchange = async () => show(await api('/api/https-first/set?on=' + (on.checked ? 1 : 0)));
 })();
 
 // Pop-ups
