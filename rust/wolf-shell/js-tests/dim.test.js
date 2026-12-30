@@ -12,15 +12,21 @@ const WHITE = "rgb(255, 255, 255)", DARK = "rgb(20, 20, 20)", CLEAR = "rgba(0, 0
 const YELLOW = "rgb(255, 204, 0)", RED = "rgb(255, 0, 51)";
 
 function page(opts = {}) {
-  const log = [], els = [], extra = [], frames = [], unguarded = [], timers = [], docListeners = [];
+  const log = [], els = [], extra = [], frames = [], unguarded = [], timers = [], docListeners = [], winListeners = {};
   let observer = null;
+  class CSSStyleSheet {
+    constructor() { this.text = ""; this.cssRules = []; }
+    replaceSync(t) { this.text = t; this.cssRules = []; }
+    insertRule(r) { this.cssRules.push(r); }
+  }
   // "*", tag names, "[attr]" and lists of those are all the selectors dim.js uses.
   const matching = (list, q) => (q === "*" ? list : list.filter((e) => q.split(",").some((a) => (a[0] === "[" ? e.hasAttribute(a.slice(1, -1)) : e.tagName === a))));
   const inside = (e) => e.kids.reduce((all, k) => all.concat(k, inside(k)), []);
   function el(tag, bg, parent) {
     const attrs = new Map(), styles = new Map();
     const e = {
-      nodeType: 1, tagName: tag, isConnected: true, bg, kids: [],
+      nodeType: 1, tagName: tag, localName: tag.toLowerCase(), isConnected: true, bg, kids: [], get children() { return e.kids; },
+      getElementsByTagName: () => inside(e), getRootNode: () => document,
       hasAttribute: (n) => attrs.has(n), getAttribute: (n) => (attrs.has(n) ? attrs.get(n) : null),
       setAttribute: (n, v) => attrs.set(n, String(v)), removeAttribute: (n) => attrs.delete(n),
       querySelectorAll: (q) => matching(inside(e), q), parentElement: parent || null,
@@ -29,9 +35,10 @@ function page(opts = {}) {
       inline: (p) => styles.get(p),
       style: {
         getPropertyValue: (p) => (styles.has(p) ? styles.get(p) : ""),
+        getPropertyPriority: (p) => (styles.has(p) ? "important" : ""), // (only dim.js sets any here)
         setProperty: (p, v) => {
           log.push("w");
-          if (!extra.some((x) => /transition: none !important/.test(x.textContent))) unguarded.push(p);
+          if (!fadesOff()) unguarded.push(p);
           if (p === "background-color") e.fadeFrom = null;
           styles.set(p, v);
         },
@@ -50,18 +57,16 @@ function page(opts = {}) {
   for (let i = 0; i < (opts.blocks || 2000); i++) blocks.push(el("DIV", i % 10 === 0 ? DARK : WHITE, body));
   const document = {
     nodeType: 9, readyState: "complete", documentElement: html, head, body,
+    adoptedStyleSheets: [],
     querySelectorAll: (q) => matching(els.filter((e) => e.isConnected), q),
     getElementById: (id) => extra.find((x) => x.id === id) || null,
-    createElement: (tag) => {
-      const x = { tag, id: "", textContent: "", sheet: { cssRules: [], insertRule(r) { this.cssRules.push(r); } } };
-      x.remove = () => extra.splice(extra.indexOf(x), 1);
-      return x;
-    },
+    createElementNS: () => ({}), // (what tests if the page is drawn on something dark)
     addEventListener: (type, fn, capture) => docListeners.push({ type, fn, capture }),
   };
-  head.appendChild = html.appendChild = (x) => extra.push(x);
+  const sheetText = () => document.adoptedStyleSheets.map((s) => s.text).join("");
+  const fadesOff = () => /transition: none !important/.test(sheetText());
   const ctx = {
-    document, location: { origin: "https://example.com" }, WL_PORT: 8090, WL_DIM: opts.level || 0, WL_DIM_MEDIA: !!opts.media,
+    document, CSSStyleSheet, length: 0, location: { origin: "https://example.com" }, WL_PORT: 8090, WL_DIM: opts.level || 0, WL_DIM_MEDIA: !!opts.media,
     getComputedStyle: (e, ps) => {
       log.push("r");
       if (ps) return e.before && ps === "::before" ? { content: '""', backgroundColor: e.before, backgroundImage: "none" } : { content: "none", backgroundColor: CLEAR, backgroundImage: "none" };
@@ -69,16 +74,16 @@ function page(opts = {}) {
       if (e.line) Object.assign(cs, { borderTopWidth: "1px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", borderTopColor: e.inline("border-top-color") || e.line });
       return Object.assign(cs, e.paint && { fill: e.inline("fill") || e.paint.fill || "none", stroke: e.inline("stroke") || e.paint.stroke || "none", stopColor: e.inline("stop-color") || e.paint.stop, opacity: "1", fillOpacity: "1", strokeOpacity: "1" });
     },
-    MutationObserver: function (cb) { observer = { cb }; this.observe = () => {}; this.disconnect = () => { observer = null; }; },
+    MutationObserver: function (cb) { observer = { cb }; this.observe = () => {}; this.disconnect = () => { observer = null; }; this.takeRecords = () => []; },
     requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame: () => { frames.length = 0; },
     setTimeout: (f) => timers.push(f),
-    addEventListener() {},
+    addEventListener: (type, fn) => { winListeners[type] = fn; },
   };
-  ctx.window = ctx;
+  ctx.window = ctx.parent = ctx;
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   return {
-    ctx, log, body, blocks, extra, frames, unguarded,
+    ctx, log, body, blocks, fadesOff, frames, unguarded, winListeners,
     add(bg) { const e = el("DIV", bg, body); observer.cb([{ type: "childList", target: body, addedNodes: [e] }]); return e; },
     inside: (parent, bg) => el("DIV", bg, parent),
     // An <svg>, or a shape in one: size [w, h], paint { fill, stroke, stop }.
@@ -89,16 +94,16 @@ function page(opts = {}) {
       return e;
     },
     // The page changed an attribute of an element (its class, unless another is named).
-    changed(e, name = "class") { observer.cb([{ type: "attributes", target: e, attributeName: name }]); },
-    rules: () => ((extra.find((x) => x.id === "wl-dim-style") || {}).sheet || { cssRules: [] }).cssRules,
+    changed(e, name = "class", oldValue = null) { observer.cb([{ type: "attributes", target: e, attributeName: name, oldValue }]); },
+    rules: () => document.adoptedStyleSheets.flatMap((s) => s.cssRules),
     addNode(n) { observer.cb([{ type: "childList", target: html, addedNodes: [n] }]); },
     // A stylesheet finished loading (the load event reaches the document's capture listener).
-    sheetLoaded() { docListeners.filter((l) => l.type === "load" && l.capture).forEach((l) => l.fn({ target: { tagName: "LINK", rel: "stylesheet" } })); },
+    sheetLoaded() { docListeners.filter((l) => l.type === "load" && l.capture).forEach((l) => l.fn({ target: { nodeType: 1, tagName: "LINK", rel: "stylesheet" } })); },
     pending: () => timers.length + frames.length,
     nextFrame() { const f = frames.splice(0); f.forEach((fn) => fn()); },
     runAll() { while (timers.length || frames.length) { timers.splice(0).forEach((fn) => fn()); frames.splice(0).forEach((fn) => fn()); } },
     dimmedCount: () => blocks.filter((b) => b.hasAttribute("data-wl-dim")).length,
-    mediaCss: () => (extra.find((x) => x.id === "wl-dim-media") || {}).textContent,
+    mediaCss: () => (/[^}]*\{ filter[^}]*\}/.exec(sheetText()) || [])[0],
   };
 }
 
@@ -111,7 +116,7 @@ test("turning dimming on changes the whole page at once: every style is read fir
   assert.strictEqual(p.blocks[1].inlineBg(), "rgba(204,204,204,1)", "white at 20%");
   assert.strictEqual(p.blocks[0].inlineBg(), undefined, "dark backgrounds untouched");
   assert.deepStrictEqual(p.unguarded, [], "the site's own fades are off while colors change, so nothing eases in late");
-  assert.ok(!p.extra.some((x) => /transition/.test(x.textContent)), "and back on afterwards");
+  assert.ok(!p.fadesOff(), "and back on afterwards");
 });
 
 test("changing strength re-dims everything in the same call", () => {
@@ -171,13 +176,13 @@ test("images and videos are only dimmed when chosen, by the same strength", () =
   const p = page({ level: 20, blocks: 3 });
   assert.strictEqual(p.mediaCss(), undefined, "off by default");
   p.ctx.__wlDim(20, true);
-  assert.match(p.mediaCss(), /img, video, canvas \{ filter: brightness\(0\.80\) !important; \}/);
+  assert.match(p.mediaCss(), /:where\(img, video, canvas\) \{ filter: brightness\(0\.8\); \}/);
   p.ctx.__wlDim(35);
   assert.match(p.mediaCss(), /brightness\(0\.65\)/, "follows the strength, and the choice is kept");
   p.ctx.__wlDim(0);
   assert.strictEqual(p.mediaCss(), undefined, "dimming off: images back to normal");
   const q = page({ level: 20, media: true, blocks: 3 });
-  assert.match(q.mediaCss(), /brightness\(0\.80\)/, "a new page starts with the saved choice");
+  assert.match(q.mediaCss(), /brightness\(0\.8\)/, "a new page starts with the saved choice");
 });
 
 test("a dimmed element follows the page: YouTube's seek-bar dot is yellow during an ad and red again after", () => {
@@ -316,4 +321,71 @@ test("a site switching to its light look while you are on it is dimmed, all of i
   p.changed(p.ctx.document.documentElement);
   p.nextFrame();
   assert.strictEqual(p.pending(), 0, "any other class on <html> costs nothing more");
+});
+
+test("colors a page writes into a style attribute are followed, other things it writes there are not", () => {
+  const p = page({ level: 20, blocks: 3 });
+  const b = p.blocks[0];                  // dark
+  b.bg = WHITE;
+  b.setAttribute("style", "transform: translate(3px); --x: 12px");
+  p.changed(b, "style", "transform: translate(2px)");
+  assert.strictEqual(p.pending(), 0, "moving an element costs nothing");
+  b.setAttribute("style", "transform: translate(3px); background: #fff");
+  p.changed(b, "style", "transform: translate(3px)");
+  p.nextFrame();
+  assert.strictEqual(b.inlineBg(), "rgba(204,204,204,1)");
+  const root = p.ctx.document.documentElement;
+  p.blocks[1].bg = DARK;
+  root.setAttribute("style", "--bg: 17 17 17");
+  p.changed(root, "style", "--bg: 255 255 255");
+  p.runAll();
+  assert.strictEqual(p.blocks[1].inlineBg(), undefined, "a theme kept in variables on <html>");
+});
+
+test("a color the page sets itself on something dimmed is never overwritten with an older one", () => {
+  const p = page({ level: 20, blocks: 3 });
+  const b = p.blocks[1], priority = b.style.getPropertyPriority;
+  b.style.setProperty("background-color", RED); // as element.style.backgroundColor = ... does: ours is gone
+  b.style.getPropertyPriority = () => "";
+  p.ctx.__wlDim(0);
+  assert.strictEqual(b.inlineBg(), RED);
+  b.style.getPropertyPriority = priority;
+});
+
+test("a background a child has from its dimmed parent (inherit) is not dimmed twice", () => {
+  const p = page({ level: 20, blocks: 2 });
+  const child = p.inside(p.blocks[1], "rgba(204,204,204,1)");
+  p.changed(child);
+  p.nextFrame();
+  assert.strictEqual(child.inlineBg(), undefined);
+});
+
+test("something that changes all the time on <html> is followed less and less often", () => {
+  const p = page({ level: 20, blocks: 2000 }), root = p.ctx.document.documentElement;
+  for (let i = 0; i < 4; i++) { p.changed(root, "data-scroll"); while (p.frames.length) p.nextFrame(); }
+  p.log.length = 0;
+  for (let i = 0; i < 100; i++) { p.changed(root, "data-scroll"); p.nextFrame(); }
+  assert.strictEqual(p.log.length, 0, "not in every frame");
+  assert.ok(p.pending() > 0, "but later");
+});
+
+test("the setting is passed on to frames, and a frame takes it only from the page it is in", () => {
+  const p = page({ level: 20, blocks: 2 }), sent = [];
+  p.ctx.length = 1;
+  p.ctx[0] = { postMessage: (m) => sent.push(JSON.stringify(m)) };
+  p.ctx.__wlDim(35, true);
+  assert.deepStrictEqual(sent, ['{"wlDim":[35,true]}']);
+  const say = (data, source) => p.winListeners.message({ data, source, stopImmediatePropagation() {} });
+  say({ wlDim: "?" }, p.ctx[0]);
+  assert.strictEqual(sent.length, 2, "a new frame asks");
+  say({ wlDim: [0, false] }, p.ctx[0]);
+  assert.strictEqual(p.blocks[1].inlineBg(), "rgba(166,166,166,1)", "a frame can't change the page");
+});
+
+test("paper stays white", () => {
+  const p = page({ level: 20, blocks: 2 });
+  p.winListeners.beforeprint();
+  assert.strictEqual(p.dimmedCount(), 0);
+  p.winListeners.afterprint();
+  assert.strictEqual(p.dimmedCount(), 1);
 });
