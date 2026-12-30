@@ -36,6 +36,9 @@ jobs:
       - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
         if: matrix.os == 'windows-latest'
         run: powershell -NoProfile -ExecutionPolicy Bypass -File ../packaging/windows/test-install.ps1 -Exe target/debug/wolf-shell.exe
+      - name: Add-ons in private windows (only the allowed one, and only for as long)
+        if: matrix.os == 'windows-latest'
+        run: python ../packaging/windows/smoke-private.py target/debug/wolf-shell.exe
       - name: Injected-script tests (Node, run against the real page scripts)
         run: node --test wolf-shell/js-tests/defense.test.js wolf-shell/js-tests/dim.test.js wolf-shell/js-tests/youtube.test.js wolf-shell/js-tests/addons.test.js
       - name: Search latency budget (release — the p95 assert is release-calibrated)
