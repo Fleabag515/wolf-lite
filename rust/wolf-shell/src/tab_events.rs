@@ -150,7 +150,9 @@ pub fn install(
             let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
             args.PhysicalKeyStatus(&mut status)?;
             if !status.WasKeyDown.as_bool() {
-                let _ = proxy.send_event(wl_demo::ShellCommand::Shortcut { key: key.to_string() });
+                // (muting is about this tab, in split view the pane you are in)
+                let key = if key == "m" && tab_id != 0 { format!("m:{tab_id}") } else { key.to_string() };
+                let _ = proxy.send_event(wl_demo::ShellCommand::Shortcut { key });
             }
             Ok(())
         }));

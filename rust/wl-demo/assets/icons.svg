@@ -41,6 +41,7 @@
 <symbol id="play" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.75 3.4v9.2a.5.5 0 0 0 .77.42l7.07-4.6a.5.5 0 0 0 0-.84L5.52 2.98a.5.5 0 0 0-.77.42z"/></symbol>
 <symbol id="pause" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.25 3.5v9M10.75 3.5v9"/></symbol>
 <symbol id="mute" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.25v3.5h2.25L8 12.5v-9L4.75 6.25zM10.75 6.25l3 3.5M13.75 6.25l-3 3.5"/></symbol>
+<symbol id="sound" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.25v3.5h2.25L8 12.5v-9L4.75 6.25zM10.5 6.25a2.5 2.5 0 0 1 0 3.5M12.25 4.5a5 5 0 0 1 0 7"/></symbol>
 <symbol id="win-min" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><path d="M0 5.5h10"/></symbol>
 <symbol id="win-max" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><rect x=".5" y=".5" width="9" height="9" rx="1"/></symbol>
 <symbol id="win-close" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M.5.5l9 9M9.5.5l-9 9"/></symbol>

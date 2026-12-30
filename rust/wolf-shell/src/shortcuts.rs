@@ -14,6 +14,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
         (0x57, false) => Some("w"),     // W: close tab
         (0x4C, false) => Some("l"),     // L: address bar
         (0x4E, false) => Some("n"),     // N: new window
+        (0x4D, false) => Some("m"),     // M: mute this tab
         (0x44, false) => Some("d"),     // D: bookmark this page
         (0x42, true) => Some("bar"),    // Shift+B: the bookmarks bar
         (0x4E | 0x50, true) => Some("private"), // Shift+N, Shift+P: a private window
@@ -82,6 +83,8 @@ mod tests {
         assert_eq!((shortcut(0x44, true, false, false), shortcut(0x42, true, true, false)), (Some("d"), Some("bar")), "bookmarks");
         assert_eq!((shortcut(0x44, true, true, false), shortcut(0x42, true, false, false)), (None, None));
         assert_eq!((shortcut(0x4E, true, true, false), shortcut(0x50, true, true, false)), (Some("private"), Some("private")));
+        assert_eq!(shortcut(0x4D, true, false, false), Some("m"), "mute");
+        assert_eq!((shortcut(0x4D, false, false, false), shortcut(0x4D, true, true, false), shortcut(0x4D, true, false, true)), (None, None, None));
         assert_eq!(shortcut(0x50, true, false, false), None, "Ctrl+P prints");
         assert_eq!(shortcut(0x57, true, true, false), None, "Ctrl+Shift+W is something else");
         assert_eq!(shortcut(0x4C, true, false, true), None, "Ctrl+Alt (AltGr) types a character");

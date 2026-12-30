@@ -401,6 +401,8 @@ pub enum ShellCommand {
     Dim { level: u8, media: bool },
     /// Back / forward / reload the given tab (sent natively, never through the page).
     TabAction { tab_id: u64, action: String },
+    /// Mute the tab's page, or let it be heard again.
+    MuteTab { tab_id: u64, on: bool },
     /// Run JavaScript in one tab's webview (used by the page-to-app bridge).
     EvalScript { tab_id: u64, js: String },
     /// New YouTube settings (JSON) for every open tab's youtube.js.
@@ -456,11 +458,15 @@ pub struct TabInfo {
     /// so its address says nothing about what you are watching.
     #[serde(skip)]
     pub playing: Option<String>,
+    /// It plays sound that can be heard, or could be if the tab weren't muted.
+    pub sound: bool,
+    /// You muted it. Lasts until the tab closes, and isn't written down.
+    pub muted: bool,
 }
 
 impl TabInfo {
     fn start_page(id: u64, win: u64, start_url: &str) -> TabInfo {
-        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None, sound: false, muted: false }
     }
     /// The address to show, copy, bookmark and come back to: the video in YouTube's small
     /// player, or else the page.
@@ -629,6 +635,8 @@ pub struct Components {
     ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
     /// What was blocked on the page in each tab (popups.rs).
     blocked: Mutex<std::collections::HashMap<u64, popups::Blocked>>,
+    /// The engine can't mute a tab.
+    no_mute: std::sync::atomic::AtomicBool,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -699,7 +707,7 @@ impl Components {
             let win = at as u64 + 1;
             // (a file from before there were several windows only says which one was in front)
             let front = (t.front || again.active == Some(i)) && !open.iter().any(|o| o.win == win && o.active);
-            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None });
+            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None, sound: false, muted: false });
         }
         for win in 1..=windows.len().max(1) as u64 {
             if !open.iter().any(|t| t.win == win && t.active) {
@@ -733,6 +741,7 @@ impl Components {
             start_url: start_url.to_string(),
             old_ports,
             ready_tab: Default::default(),
+            no_mute: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
@@ -843,7 +852,7 @@ impl Components {
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
+            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None, sound: false, muted: false });
         }
         self.show_tab(id);
         id
@@ -898,16 +907,19 @@ impl Components {
 
     /// Shows a tab in its window, loading it first if it is still asleep.
     fn show_tab(&self, id: u64) {
-        let (win, asleep) = {
+        let (win, muted, asleep) = {
             let mut tabs = self.tabs.lock().unwrap();
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
-            (t.win, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
+            (t.win, t.muted, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
         };
         let Some(url) = asleep else {
             self.tell(win, ShellCommand::ActivateTab { tab_id: id });
             return;
         };
         self.tell(win, ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
+        if muted {
+            self.tell(win, ShellCommand::MuteTab { tab_id: id, on: true });
+        }
         // In split view a tab that is made now takes the left pane; re-assert the layout
         // so the right pane stays visible (FIFO after NewTab).
         let right = self.split_with.lock().unwrap().get(&win).copied();
@@ -932,7 +944,7 @@ impl Components {
                 // A single tab goes back to its old place, a whole set to the end.
                 let old_place = (n == 1).then(|| tabs.iter().enumerate().filter(|(_, x)| x.win == win).nth(t.at).map(|(i, _)| i)).flatten();
                 let at = old_place.unwrap_or(tabs.len());
-                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
+                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None, sound: false, muted: false });
             }
         }
         if let Some(id) = show {
@@ -1006,10 +1018,10 @@ impl Components {
                 tabs.insert(at, tab);
                 return Some(id);
             }
-            let (from, url, title, new) = (tabs[i].win, tabs[i].address(), tabs[i].title.clone(), self.new_tab_id());
+            let (from, url, title, muted, new) = (tabs[i].win, tabs[i].address(), tabs[i].title.clone(), tabs[i].muted, self.new_tab_id());
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
             let at = place(&tabs);
-            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None });
+            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None, sound: false, muted });
             (from, new)
         };
         self.show_tab(new);
@@ -1019,6 +1031,32 @@ impl Components {
         }
         self.tell(win, ShellCommand::WindowFront);
         Some(new)
+    }
+
+    /// A tab begins to play sound that can be heard, or no longer does.
+    fn sounds(&self, id: u64, on: bool) {
+        let changed = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).is_some_and(|t| std::mem::replace(&mut t.sound, on) != on);
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// Mutes a tab, or lets it be heard again. False if there is no such tab.
+    fn mute(&self, id: u64, on: bool) -> bool {
+        let (win, asleep) = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return false };
+            t.muted = on;
+            (t.win, t.asleep)
+        };
+        if !asleep { // (else `show_tab` does it: there is nothing to mute yet)
+            self.tell(win, ShellCommand::MuteTab { tab_id: id, on });
+        }
+        true
+    }
+
+    fn can_mute(&self) -> bool {
+        !self.no_mute.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Is a mouse button still down? No, if the shell can't tell.
@@ -1036,7 +1074,7 @@ impl Components {
 
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
-        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win) })
+        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win), "can_mute": self.can_mute() })
     }
 
     /// What was blocked on the page in front.
@@ -2076,6 +2114,22 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "ok": true, "activate": activate }))
         }
 
+        // Mutes a tab (?on=1), or lets it be heard again (?on=0).
+        "/api/tabs/mute" => {
+            if !comps.can_mute() {
+                return json_err("this version of the web engine can't mute tabs");
+            }
+            let on = match query_get(&params, "on") {
+                Some("0") => false,
+                Some("1") => true,
+                _ => return json_err("on must be 0 or 1"),
+            };
+            if !comps.mute(query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0), on) {
+                return json_err("no such tab");
+            }
+            json_ok(serde_json::json!({ "ok": true, "muted": on }))
+        }
+
         // ?id=TAB goes to window ?win=, to place ?index= there (see `move_tab`).
         "/api/tabs/move" => {
             let num = |k| query_get(&params, k).and_then(|v| v.parse::<u64>().ok());
@@ -2330,8 +2384,12 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                     return json_err("the drag was cancelled");
                 }
             }
+            let mut muted = false;
             let url = match moved {
-                Some(id) => comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(TabInfo::address),
+                Some(id) => comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(|t| {
+                    muted = t.muted;
+                    t.address()
+                }),
                 None => query_get(&params, "url").filter(|u| is_openable_url(u)).map(str::to_string),
             };
             if is_private() {
@@ -2339,6 +2397,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 return json_ok(serde_json::json!({ "ok": sent }));
             }
             let new = comps.open_window(url, at);
+            if let Some(tab) = comps.active_in(new).filter(|_| muted) {
+                comps.mute(tab, true);
+            }
             if let Some(id) = moved {
                 comps.close(id, false);
             }
@@ -3021,6 +3082,15 @@ impl ServerHandle {
         self.comps.page_says(tab_id, title, None);
         self.comps.touch();
     }
+    /// Does the tab play sound?
+    pub fn tab_plays(&self, tab_id: u64, on: bool) {
+        self.comps.sounds(tab_id, on);
+    }
+    /// This engine can't mute a tab: the toolbar doesn't offer it.
+    pub fn no_mute(&self) {
+        self.comps.no_mute.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.comps.touch();
+    }
     /// A link that opens a new window.
     /// (The shell only passes on one to WolfLite's own pages if it is in one of them.)
     pub fn open_in_new_tab(&self, win: u64, url: String) {
@@ -3269,7 +3339,7 @@ pub(crate) mod tests {
         assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
         // everything else under /api/: closed to web pages
-        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings"] {
+        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/tabs/mute", "/api/update/apply", "/api/settings"] {
             assert!(gate(r, h, Some("https://evil.example"), site).is_err(), "{r}");
             assert!(gate(r, h, None, Some("cross-site")).is_err(), "{r} cross-site no origin");
             assert!(gate(r, h, None, Some("same-site")).is_err(), "{r} same-site");
@@ -3302,7 +3372,7 @@ pub(crate) mod tests {
             for r in PAGE_API {
                 assert_eq!(gate(r, "https://www.youtube.com"), Ok(false), "{r}");
             }
-            for r in ["/api/history", "/api/tab-token", "/api/youtube/set", "/api/state", "/start", "/", ""] {
+            for r in ["/api/history", "/api/tab-token", "/api/youtube/set", "/api/state", "/api/tabs/mute", "/start", "/", ""] {
                 assert!(gate(r, "https://www.youtube.com").is_err() && gate(r, "http://127.0.0.1:8090").is_err(), "{r}");
             }
         }
@@ -4050,6 +4120,134 @@ pub(crate) mod tests {
         assert_eq!(open(port), ["127.0.0.1 (front)"], "just the start page");
         assert_eq!(server.comps.memory.lock().unwrap().last.len(), 1, "still offered");
         assert_eq!(get(port, "/api/update")["updated"], false, "started that way, but no new version came of it");
+    }
+
+    #[test]
+    fn muting_a_tab_tells_the_shell_and_the_toolbar() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let muted = || get("/api/state")["tabs"][0]["muted"].clone();
+        assert_eq!(muted(), false);
+        let r = get("/api/tabs/mute?id=1&on=1");
+        assert_eq!((&r["ok"], &r["muted"]), (&true.into(), &true.into()));
+        assert_eq!(muted(), true);
+        assert_eq!(sent(), ["MuteTab { tab_id: 1, on: true }"]);
+        for (bad, why) in [("id=1", "on must be 0 or 1"), ("id=1&on=2", "on must be 0 or 1"), ("id=99&on=0", "no such tab"), ("on=0", "no such tab")] {
+            assert_eq!(get(&format!("/api/tabs/mute?{bad}"))["error"], why, "{bad}");
+        }
+        assert_eq!((muted(), sent().len()), (true.into(), 0));
+        assert_eq!(get("/api/tabs/mute?id=1&on=0")["muted"], false);
+        assert_eq!((muted(), sent()), (false.into(), vec!["MuteTab { tab_id: 1, on: false }".to_string()]));
+    }
+
+    #[test]
+    fn the_toolbar_hears_of_sound_only_when_it_changes() {
+        let _turn = tabs::tests::turn();
+        let (_, _sent, server) = start_with_window();
+        let state = || json_of(&server.answer(&Request::new("/api/state")));
+        let quiet = state();
+        server.tab_plays(1, true);
+        let loud = state();
+        assert_ne!(loud["mark"], quiet["mark"]);
+        assert_eq!((&quiet["tabs"][0]["sound"], &loud["tabs"][0]["sound"]), (&false.into(), &true.into()));
+        let news = || *server.comps.news.0.lock().unwrap();
+        let before = news();
+        server.tab_plays(1, true);
+        server.tab_plays(99, true);
+        assert_eq!((news(), state()), (before, loud), "nothing new");
+        // It may stop while it is muted.
+        server.comps.mute(1, true);
+        server.tab_plays(1, false);
+        let t = &state()["tabs"][0];
+        assert_eq!((&t["sound"], &t["muted"]), (&false.into(), &true.into()));
+    }
+
+    #[test]
+    fn a_muted_tab_stays_muted_in_another_window() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let muted = |id: &serde_json::Value| get(&format!("/api/tabs?id={id}"))["tabs"][0]["muted"].clone();
+        for u in ["a", "b"] {
+            get(&format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F")); // 2, 3
+        }
+        get("/api/tabs/mute?id=2&on=1");
+        sent();
+        // A window of its own.
+        let win = get("/api/window/new?move=2")["win"].clone();
+        let new = get(&format!("/api/tabs?win={win}"))["tabs"][0]["id"].clone();
+        assert_eq!(muted(&new), true);
+        let all = sent();
+        let at = |what: String| all.iter().position(|c| c.contains(&what)).unwrap_or_else(|| panic!("{what}: {all:?}"));
+        assert!(at(format!("window {win} with {new} ")) < at(format!("in {win}: MuteTab {{ tab_id: {new}, on: true }}")), "{all:?}");
+        // And back.
+        let back = get(&format!("/api/tabs/move?win=1&id={new}&index=0"))["tab_id"].clone();
+        assert_eq!(muted(&back), true);
+        let all = sent();
+        assert_eq!(all[..2], [format!("load {back} https://a.test/"), format!("MuteTab {{ tab_id: {back}, on: true }}")]);
+        // One that isn't muted sends nothing about it.
+        let win = get("/api/window/new?move=3")["win"].clone();
+        let new = get(&format!("/api/tabs?win={win}"))["tabs"][0]["id"].clone();
+        let back = get(&format!("/api/tabs/move?win=1&id={new}&index=0"))["tab_id"].clone();
+        assert_eq!(muted(&back), false);
+        assert!(!sent().iter().any(|c| c.contains("MuteTab")));
+    }
+
+    #[test]
+    fn a_muted_tab_that_sleeps_is_muted_once_it_loads() {
+        let _turn = tabs::tests::turn();
+        let (_, _sent, server) = start_with_window();
+        let ask = |s: &ServerHandle, p: &str| json_of(&s.answer(&Request::new(p)));
+        for u in ["a", "b", "c"] {
+            ask(&server, &format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F"));
+        }
+        server.closing();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| ask(&server, p);
+        get("/api/tabs/reopen?all=1&instead=1"); // 2, 3 and 4, which is in front
+        sent();
+        get("/api/tabs/mute?id=2&on=1");
+        get("/api/tabs/mute?id=3&on=1");
+        assert_eq!(sent(), [""; 0], "there is no page yet");
+        get("/api/tabs/split?id=2");
+        assert_eq!(sent(), ["load 2 https://a.test/", "MuteTab { tab_id: 2, on: true }", "split 4 Some(2)"]);
+        get("/api/tabs/activate?id=3");
+        assert_eq!(sent(), ["load 3 https://b.test/", "MuteTab { tab_id: 3, on: true }", "split 3 Some(2)"]);
+    }
+
+    #[test]
+    fn muting_is_not_written_down() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        get("/api/tabs/new?url=https%3A%2F%2Fa.test%2F"); // 2
+        server.tab_plays(2, true);
+        get("/api/tabs/mute?id=2&on=1");
+        server.comps.save_tabs(false);
+        let saved = std::fs::read_to_string(data_dir().join("tabs.json")).unwrap();
+        assert!(saved.contains("a.test") && !saved.contains("\"muted\"") && !saved.contains("\"sound\""), "{saved}");
+        // A second one of the same page, and it closed and opened again, are new.
+        sent();
+        get("/api/tabs/new?url=https%3A%2F%2Fa.test%2F"); // 3
+        get("/api/tabs/close?id=2");
+        get("/api/tabs/reopen");
+        let tabs = get("/api/tabs")["tabs"].as_array().unwrap().clone();
+        assert_eq!(tabs.iter().filter(|t| t["url"] == "https://a.test/").count(), 2);
+        assert!(tabs.iter().all(|t| t["muted"] == false && t["sound"] == false), "{tabs:?}");
+        assert!(!sent().iter().any(|c| c.contains("MuteTab")));
+    }
+
+    #[test]
+    fn an_engine_that_cannot_mute() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        assert_eq!(get("/api/state")["can_mute"], true);
+        server.no_mute();
+        assert_eq!(get("/api/state")["can_mute"], false);
+        assert_eq!(get("/api/tabs/mute?id=1&on=1")["error"], "this version of the web engine can't mute tabs");
+        assert_eq!((get("/api/tabs")["tabs"][0]["muted"].clone(), sent().len()), (false.into(), 0));
     }
 
     #[test]

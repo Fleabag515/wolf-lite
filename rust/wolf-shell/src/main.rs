@@ -47,6 +47,7 @@ mod drag_linux;
 mod scheme_linux;
 mod popup_guard;
 mod shortcuts;
+mod sound;
 mod toolbar;
 mod launch;
 mod port;
@@ -133,10 +134,11 @@ fn with_bridge<'a>(
     tab_id: u64,
     proxy: Teller,
     guard: std::rc::Rc<popup_guard::Guard>,
+    sound: std::rc::Rc<sound::Sound>,
     server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
-        if guard.heard(req.body()) {
+        if guard.heard(req.body()) || sound.heard(req.body()) {
             return;
         }
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
@@ -161,6 +163,7 @@ fn with_bridge<'a>(
     _tab_id: u64,
     _proxy: Teller,
     _guard: std::rc::Rc<popup_guard::Guard>, // (see tab_events.rs)
+    _sound: std::rc::Rc<sound::Sound>,
     _server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
     builder
@@ -968,6 +971,7 @@ fn port_for_scripts() -> String {
 fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<(wry::WebView, std::rc::Rc<popup_guard::Guard>)> {
     let server = state.server.clone();
     let guard = std::rc::Rc::new(popup_guard::Guard::new(id, state.id, state.server.clone(), state.proxy.clone()));
+    let sound = std::rc::Rc::new(sound::Sound::new(id, state.server.clone()));
     let init = format!(
         "{}window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         port_for_scripts(), js_str(token), state.dim, state.dim_media, ipc_flag()
@@ -975,7 +979,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
+    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), sound.clone(), server.clone());
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
     let builder = builder.with_navigation_handler(allowed);
     let webview = attach(
@@ -995,6 +999,9 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         window,
         &state.container,
     )?;
+    if !sound.install(&webview) {
+        state.server.no_mute();
+    }
     #[cfg(windows)]
     {
         // A page that changed its own address (YouTube going to the next video) counts as a
@@ -1460,6 +1467,14 @@ fn handle_command(
             if key == "l" {
                 let _ = chrome.focus();
             }
+            // Ctrl+M is about the pane you are in. (On Windows tab_events.rs says which.)
+            #[cfg(target_os = "linux")]
+            let key = {
+                use gtk::prelude::WidgetExt;
+                use wry::WebViewExtUnix;
+                let pane = [Some(state.active), state.split_right].into_iter().flatten().find(|id| tabs.get(id).is_some_and(|e| e.webview.webview().is_focus()));
+                pane.filter(|_| key == "m").map_or(key, |id| format!("m:{id}"))
+            };
             let _ = chrome.evaluate_script(&format!("window.__wlShortcut&&window.__wlShortcut({})", js_str(&key)));
         }
 
@@ -1597,6 +1612,12 @@ fn handle_command(
         C::Backdrop { tab_id, url } => {
             if let Some(e) = tabs.get(&tab_id) {
                 let _ = e.webview.set_background_color(state.backdrop.page(&url));
+            }
+        }
+
+        C::MuteTab { tab_id, on } => {
+            if let Some(e) = tabs.get(&tab_id) {
+                sound::mute(&e.webview, on);
             }
         }
 
