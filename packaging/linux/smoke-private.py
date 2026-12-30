@@ -48,10 +48,15 @@ class Site(http.server.BaseHTTPRequestHandler):
         picture = ours.startswith("pic")
         if self.path.startswith("http://") and "127.0.0.1" not in self.path and ".onion" not in self.path:
             return self.send_error(502)
-        out = os.urandom(60000) if picture else f"""<title>loaded</title><body style="background:#fff">{ours * 300}
-            <script>localStorage.x="{ours}";document.cookie="a={ours};max-age=9999";indexedDB.open("{ours}")</script>
+        # (names to look up ahead of time: in the page, in its headers, and added by its script)
+        ahead = f"dns-{uuid.uuid4().hex}.example.com"
+        out = os.urandom(60000) if picture else f"""<title>loaded</title><link rel="dns-prefetch" href="//a.{ahead}"><link rel="preconnect" href="http://b.{ahead}"><body style="background:#fff">{ours * 300}
+            <script>localStorage.x="{ours}";document.cookie="a={ours};max-age=9999";indexedDB.open("{ours}");
+            document.head.append(Object.assign(document.createElement("link"), {{rel: "dns-prefetch", href: "//c.{ahead}"}}))</script>
             <img src="/pic-{ours}.png"><img src="http://{AD}/x.gif"><img src="http://{CONTROL}/x.gif">""".encode()
         self.send_response(200)
+        if not picture:
+            self.send_header("Link", f"<http://d.{ahead}>; rel=dns-prefetch")
         for k, v in {"Content-Type": "image/png" if picture else "text/html", "Content-Length": str(len(out)), "Cache-Control": "max-age=86400"}.items():
             self.send_header(k, v)
         self.end_headers()
@@ -242,9 +247,25 @@ try:
     w.app.wait()
     until(lambda: not ours())
     check("leaves its folder behind", os.path.isdir(mine))
-    w = Window()
+    os.mkdir(T + "/home-normal")  # (what a window that isn't private keeps would look like a trace)
+    w = Window(HOME=T + "/home-normal")
     check("the next start deletes it", until(lambda: not os.path.exists(mine), 10))
     until(lambda: w.api("/api/tabs"), 20)
+    w.close()
+
+    print("-- one that is told to end, as at logout")
+    token = "wl" + uuid.uuid4().hex
+    w = Window("--private-window", f"http://127.0.0.1:{SITE}/{token}")
+    check("the page loads", w.loaded())
+    pid = w.pid()
+    os.kill(pid, signal.SIGTERM)
+    check("it ends", until(lambda: not ours(), 20), ours())
+    check("its folder is gone", not os.path.exists(f"{RUN}/wolflite-private-{pid}") and not left(token), left(token))
+
+    print("-- a runtime folder that isn't there")
+    w = Window("--private-window", f"http://127.0.0.1:{SITE}/{token}", XDG_RUNTIME_DIR=T + "/not-there")
+    check("it opens all the same", w.loaded(), open(w.log.name).read()[-600:])
+    check("with its folder in memory", os.path.isdir(f"/dev/shm/wolflite-private-{w.pid()}"), folders())
     w.close()
 
     print("-- ads")
@@ -269,6 +290,10 @@ try:
     check("no add-ons", w.api("/api/addons").get("addons") == [])
     check("Tor is asked for a site by its name", until(lambda: CONTROL in names()) and token + ".onion" in names(), names())
     use(w, RUN)
+    for n in range(3):
+        w.api(f"/api/tabs/new?url=http://{token}.onion/{token}-{n}")
+    check("more tabs load", until(lambda: len([t for t in w.api("/api/tabs").get("tabs", []) if t["title"] == "loaded"]) == 4, 40))
+    check("Tor is asked for a site to connect to ahead of time", until(lambda: any(n.startswith("b.dns-") for n in names()), 10), names())
     w.api("/api/update/check")
     w.api("/api/suggest/web?q=wolf")
     time.sleep(2)
@@ -276,6 +301,7 @@ try:
     w.close()
     calls = [l for l in open(trace, errors="replace") if "AF_INET" in l]
     away = [l.strip() for l in calls if not re.search(r'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"', l) or re.search(r"port=htons\(53\)", l)]
+    away += [l.strip() for l in open(trace, errors="replace") if "systemd/resolve" in l]  # (another way to a name server)
     check("connections are seen, so this test can see them", len(calls) > 0)
     check("none goes anywhere but to this computer, and none to a name server", not away, away[:6])
     os.remove(socks)

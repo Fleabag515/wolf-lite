@@ -354,14 +354,17 @@ data folder it may change is a bookmark: everything else goes through `write_ato
 | SponsorBlock | Yes, answers aren't written down | No, and what is saved isn't read |
 | Add-ons (Windows) | Only allowed ones | Never |
 | Engine's files, Linux | In `$XDG_RUNTIME_DIR` or `/dev/shm`, cache and HSTS too (`keep_engine_files_together`) | Same |
-| Engine's files, Windows | `private`: in memory, or on disk if an add-on is allowed; shared by all private windows | `private-tor-PID` |
+| Engine's files, Windows | `private`: in memory, or on disk if add-ons run there; shared by all private windows. While add-ons run in one, further ones share `private-beside`, in memory | `private-tor-PID` |
 
 - **Allowing an add-on** is for one version (`private_for` in addons.json), so an update turns it
   off. Its own data waits in `private-addons` for the next private window. Those that need
   downloads, nativeMessaging or debugger, or whose maker says no, can't be allowed.
-- `private/with-addons` lists what the shared engine was started with. Another window gets what is
-  in it and still allowed. Each private window looks whether addons.json has changed, takes away
-  what isn't allowed any more and reloads its pages (`withdraw_addons`).
+- **One private window at a time has add-ons.** The engine keeps them away from one address only
+  (`--apps-gallery-url`), and each process has a port of its own; in a shared engine they could read
+  the second window's pages, or the engine would refuse to open it, as its switches would differ
+  (`engine_args`). So `claim_addons` lets one window have them. The others have none, nor its cookies.
+- `private/with-addons` lists what that engine was started with. Its window looks
+  whether addons.json has changed, takes away what isn't allowed any more and reloads its pages (`withdraw_addons`).
 - In doubt (a list that can't be read, a folder that can't be deleted) there are no add-ons.
 - **The port on Windows** asks for a key, which the shell gives to its own pages only
   (`key_for_own_pages`). Without it an add-on in a normal window could open a private window's
@@ -369,7 +372,12 @@ data folder it may change is a bookmark: everything else goes through `write_ato
   because 0.4.2 and before hand over through them. For tests, `WOLFLITE_TEST_KEY` sets the key,
   only together with `WOLFLITE_PORT` and `WOLFLITE_DATA_DIR`.
 - **Known limits**: an add-on isn't told that a window is private; it may miss the first page; it
-  can send what it sees anywhere; deleting is not wiping; memory can be swapped to disk.
+  can send what it sees anywhere; deleting is not wiping; memory can be swapped to disk; if the
+  X server goes first at logout, a private window's folder stays until the next start (told to end, it deletes it).
+- **Names in a Tor window (Linux)**: `<link rel=dns-prefetch>` had the system look names up outside Tor,
+  up to 0.4.2. `no_dns_prefetching` switches it off; `smoke-private.py` watches for it with strace.
+- **Bookmarks**: a private window of 0.4.2 that is still open after an update writes them to the file
+  itself. `Bookmarks::catch_up` reads the file again before a change if it is another one.
 - `packaging/windows/smoke-private.py` tries all of this on Windows. To do by hand: whether an add-on
   can get `downloads` or `nativeMessaging` while it runs (`permissions.request`). If the engine
   grants that, `why_not_private` has to look at `optional_permissions` too.

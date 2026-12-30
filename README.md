@@ -130,7 +130,7 @@ The **Bookmarks page** has all of them, to search and tidy up. Bookmarks importe
 
 Ad blocking, dimming and the YouTube helpers work there as in any window. Sponsor segments are skipped too, but not in a window that hides your address: asking about them would go around Tor.
 
-Add-ons (Windows) don't run there unless you let them: turn on **Allow in private windows** for one on the Add-ons page. It can then see and change the pages you open there. What it stores itself, which can include those pages, stays on this computer after the window closes, until you turn that off or remove it, and private pages are on disk until the last private window closes. An update of the add-on turns it off again. Add-ons never run in a window that hides your address.
+Add-ons (Windows) don't run there unless you let them: turn on **Allow in private windows** for one on the Add-ons page. It can then see and change the pages you open there. What it stores itself, which can include those pages, stays on this computer after the window closes, until you turn that off or remove it, and private pages are on disk until the last private window closes. They run in one private window at a time: others you open next to it have none, and don't share its sign-ins. An update of the add-on turns it off again. Add-ons never run in a window that hides your address.
 
 On Windows it also looks up the names of sites over an encrypted connection, so your internet provider and the Wi-Fi you're on can't read them on the way, and it blocks trackers more strictly than usual.
 

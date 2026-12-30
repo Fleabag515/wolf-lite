@@ -58,8 +58,9 @@ W = f"http://127.0.0.1:{server.server_port}"
 # On every page: says that it is there, keeps something, and changes the title. On a page of a WolfLite port: says
 # what it can read. With ?probe=PORT: has its background ask that port, as it is and with other headers.
 CONTENT = """
+const key = document.documentElement.dataset.key;  // (what main.js, which ran in the page itself, saw)
 const say = (o) => fetch("SITE/said", { method: "POST", body: JSON.stringify({ who: "NAME", at: location.href, ...o }) }).catch(() => {});
-say({ here: true });
+say({ here: true, key });
 document.title = "NAME " + document.title;
 chrome.storage.local.set({ last: location.href });
 if (location.origin !== "SITE") setTimeout(async () => {
@@ -69,6 +70,7 @@ if (location.origin !== "SITE") setTimeout(async () => {
 const port = new URLSearchParams(location.search).get("probe");
 if (port) chrome.runtime.sendMessage(port, (asked) => say({ asked }));
 """
+MAIN = "document.documentElement.dataset.key = typeof window.WL_KEY;"
 BACKGROUND = """
 const ask = async (port) => {
   const out = {};
@@ -91,9 +93,10 @@ for name in ("yes", "no"):
     d = os.path.join(DATA, "addons", "ch-" + name)
     os.makedirs(d)
     m = {"manifest_version": 3, "name": name, "version": "1.0", "permissions": ["storage", "tabs", "declarativeNetRequest"], "host_permissions": ["<all_urls>"],
-         "background": {"service_worker": "bg.js"}, "content_scripts": [{"matches": ["<all_urls>"], "js": ["c.js"], "run_at": "document_idle"}]}
+         "background": {"service_worker": "bg.js"}, "content_scripts": [{"matches": ["<all_urls>"], "js": ["main.js"], "run_at": "document_idle", "world": "MAIN"}, {"matches": ["<all_urls>"], "js": ["c.js"], "run_at": "document_idle"}]}
     json.dump(m, open(os.path.join(d, "manifest.json"), "w"))
     open(os.path.join(d, "bg.js"), "w").write(BACKGROUND)
+    open(os.path.join(d, "main.js"), "w").write(MAIN)
     open(os.path.join(d, "c.js"), "w").write(CONTENT.replace("SITE", W).replace("NAME", name))
 # ("private" is what 0.4.2 called it)
 json.dump([{"key": "ch-" + n, "from": "chrome:" + n, "on": True, "engine_id": n, "version": "1.0", "name": n, **({"private_for": "1.0", "private": True} if n == "yes" else {})} for n in ("yes", "no")], open(LIST, "w"))
@@ -147,7 +150,7 @@ def probe(source, target, what):
     asked = until(lambda: next((s["asked"] for s in said if s.get("asked")), None), 40)
     until(lambda: len([s for s in said if "read" in s and f":{target.port}/" in s["at"]]) >= 2, 15)
     reads = [s for s in said if "read" in s]
-    leaks = [s for s in said if s["at"].startswith(f"http://127.0.0.1:{target.port}/") and secret in json.dumps(s)] + [k for k, v in (asked or {}).items() if secret in v or v.startswith("200")]
+    leaks = [s for s in said if s["at"].startswith(f"http://127.0.0.1:{target.port}/") and (secret in json.dumps(s) or s.get("key") == "string")] + [k for k, v in (asked or {}).items() if secret in v or v.startswith("200")]
     print(f"      {what}: {len(reads)} pages read; asked: {({k: v[:40] for k, v in (asked or {}).items()})}")
     check(f"{what}: the background did ask", bool(asked) and "failed" not in asked, asked)
     if BEFORE:
@@ -166,6 +169,7 @@ try:
         sys.exit(0)
     normal.open(W + "/normal")
     check("both run in a normal window", until(lambda: heard("yes", "/normal") and heard("no", "/normal"), 40), said)
+    check("the probe sees what is in the page itself", any(s.get("key") == "undefined" for s in said), said)
     said.clear()
     normal.open(f"{W}/ask?probe={server.server_port}")
     control = until(lambda: next((s["asked"] for s in said if s.get("asked")), None), 40) or {}
@@ -187,24 +191,37 @@ try:
         kept = [f for _, ds, _ in os.walk(store) for f in ds if any(i in f for i in ids().values())]
         check("W4: only the allowed one's own data is kept", kept and all(ids()["ch-yes"] in f for f in kept), kept)
 
-        a, b = private(W + "/a1"), private(W + "/b1")
-        for w, page in ((a, "/a2"), (b, "/b2")):
-            until(lambda: w.addons() == ["ch-yes"])
-            time.sleep(4)
-            w.open(W + page)
-            check(f"W3: it runs in both windows ({page})", until(lambda: heard("yes", page), 30))
+        # Of two private windows only the first has add-ons: the engine can keep them away from the pages of one.
+        a = private(W + "/a1")
+        until(lambda: a.addons() == ["ch-yes"])
+        until(lambda: a.api("/api/tabs").get("tabs"))
+        time.sleep(5)
+        b = private(W + "/b1")
+        check("W3: a second private window opens", until(lambda: any(t["url"].endswith("/b1") and t["title"].endswith("CONTROL") for t in b.api("/api/tabs").get("tabs", [])), 40), b.api("/api/tabs"))
+        c = private(W + "/c1")
+        check("W3: and a third", until(lambda: any(t["url"].endswith("/c1") and t["title"].endswith("CONTROL") for t in c.api("/api/tabs").get("tabs", [])), 40), c.api("/api/tabs"))
+        c.close()
+        a.open(W + "/a2")
+        b.open(W + "/b2")
+        check("W3: the first one has the add-on", until(lambda: heard("yes", "/a2"), 30))
+        time.sleep(3)
+        check("W3: the second one has none", b.addons() == [] and not heard("yes", "/b1") and not heard("yes", "/b2"), said)
+        said.clear()
+        a.open(f"http://127.0.0.1:{a.port}/start")
+        probe(a, b, "W5: from a private window, another private one's port")
+        check("W5: and it runs on none of its own window's pages", not [s for s in said if s["at"].startswith(f"http://127.0.0.1:{a.port}/")], said)
         check("W3: switched off in the normal window", normal.api("/api/addons/private?key=ch-yes&on=0").get("ok") is True)
-        check("W3: gone from both toolbars", until(lambda: a.addons() == [] and b.addons() == [], 20), (a.addons(), b.addons()))
+        check("W3: gone from the toolbar", until(lambda: a.addons() == [], 20), a.addons())
         time.sleep(3)
         said.clear()
         for w in (a, b):
             w.api("/api/tabs/action?action=reload")
             w.open(W + "/after")
         time.sleep(6)
-        check("W3: and silent in both", not heard("yes", "/after") and not heard("yes", "/a2") and not heard("yes", "/b2"), said)
+        check("W3: and silent", not heard("yes", "/after") and not heard("yes", "/a2") and not heard("yes", "/b2"), said)
         check("W3: what it stored is gone", not os.path.exists(os.path.join(store, "Local Extension Settings", ids()["ch-yes"])))
         a.close(), b.close()
-        until(lambda: not os.path.exists(os.path.join(DATA, "private")), 40)
+        check("W4: nothing is left of two of them", until(lambda: not [f for f in os.listdir(DATA) if f in ("private", "private-beside", "private-addons.lock")], 40), os.listdir(DATA))
         check("allowed again", normal.api("/api/addons/private?key=ch-yes&on=1").get("ok") is True)
         a = private(W + "/a3")
         until(lambda: a.addons() == ["ch-yes"])
