@@ -26,7 +26,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev xvfb dbus-x11 imagemagick curl xdotool strace
+            libjavascriptcoregtk-4.1-dev xvfb dbus-x11 imagemagick curl xdotool strace bubblewrap openssl
 
       - name: Build
         working-directory: rust
@@ -55,6 +55,14 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-scheme.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
+
+      # (bubblewrap makes a throwaway certificate authority trusted, for the test only. The apparmor
+      # setting, where there is one, would keep it from working; the test fails if it doesn't.)
+      - name: HTTPS first test (tried securely first, nothing sent without, a warning if there is none)
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-https.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
 
       # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
       # (the README's download button and copy-paste lines) always gets the newest release.

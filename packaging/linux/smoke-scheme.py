@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Headless test of WolfLite's own pages, which come from wolf://localhost (wolf-shell/src/scheme_linux.rs):
-that they work, and that a hostile website can neither show, read nor use them, in some 90 ways.
+that they work, and that a hostile website can neither show, read nor use them, in some 100 ways.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-scheme.py <path-to-wolf-shell> [<folder for screenshots>]
@@ -272,7 +272,7 @@ go('done', () => new Promise(y => setTimeout(y, 2500)));
     page_ = lambda js, body="": f"<title>hostile</title><body>{body}<script>{SAY}{js}</script>"
     later = lambda js, body="": page_(f"setTimeout(()=>{{{js}}},300)", body)
     alone = {}  # each in a tab of its own
-    for kind, route in (("", "/api/bookmarks/add"), ("-page", "/settings")):
+    for kind, route in (("", "/api/bookmarks/add"), ("-page", "/settings"), ("-warning", "/insecure")):
         w = lambda name: name + kind
         alone |= {
             w("location"): later(f"location.href={J(w('location'), route)}"),

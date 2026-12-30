@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Headless test of HTTPS first (wl-demo/src/https_first.rs): an http address is tried with https,
+nothing is sent without encryption meanwhile, and if there is no secure connection WolfLite says so.
+
+Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
+    smoke-https.py <path-to-wolf-shell> [<folder for screenshots>]
+Needs xdotool, ImageMagick, openssl and bubblewrap. Uses throwaway data folders, and WOLFLITE_TEST_HTTP
+to look inside.
+
+All sites are played by a proxy in here, which notes every request that comes without encryption. For
+their certificates to be trusted, bubblewrap puts a throwaway authority over the system's list, for
+this WolfLite only. Where it can't, what needs that is SKIPPED (with CI set: failed)."""
+import base64, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
+from urllib.parse import parse_qs, quote, urlsplit
+from urllib.request import ProxyHandler, build_opener
+
+BIN = os.path.abspath(sys.argv[1])
+SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
+OWN = "wolf://localhost"
+direct = build_opener(ProxyHandler({}))  # (never by way of a proxy)
+fails = 0
+
+
+def check(what, ok, more=""):
+    global fails
+    fails += not ok
+    print(("PASS: " if ok else "FAIL: ") + what + ("" if ok or more == "" else f"  ({more})"), flush=True)
+
+
+def until(f, seconds=10):
+    end = time.time() + seconds
+    while not (r := f()) and time.time() < end:
+        time.sleep(0.1)
+    return r
+
+
+T = tempfile.mkdtemp(prefix="wl-https-")
+
+# ---------------------------------------------------------------- certificates
+HOSTS = ["good", "other", "third", "back", "bounce", "auth", "onlyhttp", "sub"]
+
+
+def openssl(*a, text=None): subprocess.run(["openssl", *a], cwd=T, input=text, check=True, capture_output=True)
+
+
+openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=WolfLite test", "-addext", "basicConstraints=critical,CA:TRUE")
+for name, hosts in (("site", HOSTS), ("wrong", ["somebody-else"])):
+    open(f"{T}/ext", "w").write("subjectAltName=" + ",".join(f"DNS:{h}.example" for h in hosts))
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", name + ".key", "-out", name + ".csr", "-subj", "/CN=site")
+    openssl("x509", "-req", "-in", name + ".csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "ext", "-out", name + ".crt")
+SYSTEM = os.path.realpath("/etc/ssl/certs/ca-certificates.crt")
+open(T + "/bundle.crt", "wb").write((open(SYSTEM, "rb").read() if os.path.exists(SYSTEM) else b"") + open(T + "/ca.pem", "rb").read())
+wrap = ["bwrap", "--dev-bind", "/", "/", "--ro-bind", T + "/bundle.crt", SYSTEM]
+try:
+    trusted = subprocess.run([*wrap, "true"], capture_output=True).returncode == 0
+except FileNotFoundError:
+    trusted = False
+if not trusted:
+    wrap = []
+    print("SKIPPED: what needs trusted certificates (bubblewrap does not work here)", flush=True)
+    check("bubblewrap works (it has to in CI)", not os.environ.get("CI"))
+
+
+def tls(name):
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    c.load_cert_chain(f"{T}/{name}.crt", f"{T}/{name}.key")
+    return c
+
+
+SITE, WRONG = tls("site"), tls("wrong")
+
+# ---------------------------------------------------------------- the proxy, and all sites
+plain, secure = [], []  # (method, address, body)
+
+
+def read(s):
+    b = b""
+    while b"\r\n\r\n" not in b:
+        d = s.recv(65536)
+        if not d: return None
+        b += d
+    head, _, body = b.partition(b"\r\n\r\n")
+    lines = head.decode("latin1").split("\r\n")
+    heads = {k.lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}
+    while len(body) < int(heads.get("content-length", 0)):
+        body += s.recv(65536)
+    return *lines[0].split(" ")[:2], heads, body.decode("latin1")
+
+
+def answer(s, scheme, host, path, method, heads):
+    u = urlsplit(path)
+    q = {k: v[0] for k, v in parse_qs(u.query).items()}
+    to, code, more = json.dumps(q.get("to", "")), "200 OK", ""
+    body = f"<title>{scheme} {host}{u.path}</title><body>here"
+    if u.path == "/redirect" or host == "back.example" and scheme == "https":
+        code, more = "302 Found", f"Location: {q.get('to', 'http://back.example' + path)}\r\n"
+    elif host == "auth.example" and "authorization" not in heads:
+        code, more = "401 No", 'WWW-Authenticate: Basic realm="x"\r\n'
+    elif host == "bounce.example" and scheme == "https":
+        body += f"<script>location.href='http://bounce.example{path}'</script>"
+    elif u.path == "/link":
+        body += f'<a href={to} style="position:fixed;inset:0;background:#ddd;font-size:90px">click</a>'
+    elif u.path == "/script":
+        body += f"<script>setTimeout(()=>{{location.href={to}}},300)</script>"
+    elif u.path == "/meta":
+        body = f"<meta http-equiv=refresh content='0;url={q['to']}'>" + body
+    elif u.path == "/popup":
+        body += f"<div onclick='window.open({to},1,\"width=300,height=300\")' style='position:fixed;inset:0;background:#ddd'>click</div>"
+    elif u.path == "/blank-popup":
+        body += f"<div onclick='const w=window.open(\"about:blank\",1,\"width=300,height=300\");w.location={to}' style='position:fixed;inset:0;background:#ddd'>click</div>"
+    elif u.path == "/form":
+        body += f"<form id=f method=post action={to}><input name=a value=typed></form><script>setTimeout(()=>f.submit(),300)</script>"
+    elif u.path == "/frame":
+        body += f"<iframe src={to}></iframe>"
+    elif u.path == "/frames":  # goes to an address while its frames go to others
+        body += f"<script>setTimeout(()=>{{location.href={to}}},{q['after']});for(let i=0;i<20;i++)setTimeout(()=>{{const f=document.createElement('iframe');f.src='/in?'+i;document.body.append(f)}},i)</script>"
+    elif u.path == "/slow":
+        time.sleep(2)
+    elif u.path == "/file":
+        more, body = "Content-Disposition: attachment; filename=x.bin\r\nContent-Type: application/octet-stream\r\n", "file"
+    more += "" if "Content-Type" in more else "Content-Type: text/html\r\n"
+    body = body.encode()
+    s.sendall(f"HTTP/1.1 {code}\r\n{more}Cache-Control: no-store\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+
+
+def serve(s):
+    try:
+        r = read(s)
+        if not r: return
+        method, at, heads, body = r
+        if method != "CONNECT":
+            u = urlsplit(at)
+            if u.path != "/favicon.ico":  # (that is the toolbar, for the tab)
+                plain.append((method, at, body))
+            return answer(s, "http", u.hostname, (u.path or "/") + ("?" + u.query if u.query else ""), method, heads)
+        host = at.split(":")[0]
+        if host.startswith("refuses"):
+            return s.sendall(b"HTTP/1.1 502 No\r\nContent-Length: 0\r\n\r\n")
+        s.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        if host.startswith("closes") or host.startswith("http") or not host.endswith(".example"):
+            return
+        if host.startswith("silent"):
+            time.sleep(25)
+            return
+        s = (WRONG if host.startswith("badcert") else SITE).wrap_socket(s, server_side=True)
+        r = read(s)
+        if r:
+            secure.append((r[0], f"https://{host}{r[1]}", r[3]))
+            answer(s, "https", host, r[1], r[0], r[2])
+    except (OSError, ValueError):
+        pass
+    finally:
+        s.close()
+
+
+proxy = socket.create_server(("127.0.0.1", 0), backlog=100)
+threading.Thread(target=lambda: [threading.Thread(target=serve, args=(proxy.accept()[0],), daemon=True).start() for _ in iter(int, 1)], daemon=True).start()
+PROXY = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+
+
+# (a site on this computer, with a port, which is opened as it is)
+def here(s):
+    try:
+        r = read(s)
+        if r:
+            local.append(r[:2])
+            answer(s, "http", "here", r[1], r[0], r[2])
+    except (OSError, ValueError):
+        pass
+    finally:
+        s.close()
+
+
+local = []
+near = socket.create_server(("127.0.0.1", 0), backlog=100)
+threading.Thread(target=lambda: [threading.Thread(target=here, args=(near.accept()[0],), daemon=True).start() for _ in iter(int, 1)], daemon=True).start()
+HERE = f"http://127.0.0.1:{near.getsockname()[1]}"
+
+
+def in_plain(part): return [p for p in plain if part in p[1]]
+
+
+# ---------------------------------------------------------------- WolfLite
+class App:
+    def __init__(self, data, *args):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        run = tempfile.mkdtemp(dir=T)
+        env = {k: v for k, v in os.environ.items() if k.lower() not in ("wolflite_port", "wolflite_hidden", "all_proxy", "http_proxy", "https_proxy", "no_proxy")}
+        env |= {"HOME": run, "http_proxy": PROXY, "https_proxy": PROXY, "no_proxy": "127.0.0.1,nosuch.example", "WOLFLITE_DATA_DIR": data, "XDG_RUNTIME_DIR": run,
+                "WOLFLITE_TEST_HTTP": str(self.port), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
+        self.log = open(run + "/log", "w+")
+        self.p = subprocess.Popen([*wrap, BIN, *args], env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        if "--private-window" in args:  # (takes any port, and says which)
+            m = until(lambda: re.search(r"FOR TESTS.*127\.0\.0\.1:(\d+)", self.said()), 30)
+            self.port = int(m[1]) if m else 0
+        check("WolfLite starts", until(lambda: any(t["title"] != "New Tab" or "insecure" in t["url"] for t in self.tabs()), 40), self.said())
+        time.sleep(2)
+
+    def said(self): return open(self.log.name).read()
+
+    def api(self, path):
+        try:
+            return json.load(direct.open(f"http://127.0.0.1:{self.port}{path}", timeout=8))
+        except Exception:
+            return {}
+
+    def tabs(self): return self.api("/api/tabs").get("tabs", [])
+    def tab(self, i): return next((t for t in self.tabs() if t["id"] == i), {"url": "", "title": ""})
+    def open(self, url): return self.api("/api/tabs/new?url=" + quote(url, safe="")).get("tab_id")
+    def close_tab(self, i): self.api(f"/api/tabs/close?id={i}")
+    def go(self, i, url): self.api(f"/api/tabs/navigate?id={i}&url=" + quote(url, safe=""))
+    def titled(self, i, title, seconds=10): return bool(until(lambda: self.tab(i)["title"] == title, seconds))
+    def back(self): self.api("/api/tabs/action?action=back")
+
+    def warning(self, i, seconds=8):
+        """What the warning in that tab says (or nothing, if there is none)."""
+        if not until(lambda: self.tab(i)["url"].startswith(OWN + "/insecure?n="), seconds): return {}
+        until(lambda: self.tab(i)["title"] == "No secure connection")
+        return self.api("/api/https-first/page?n=" + self.tab(i)["url"].split("=")[1])
+
+    def attempt(self): return self.api("/api/state").get("attempt")
+    def visits(self, part): return [h["url"] for h in self.api("/api/history").get("items", []) if part in h["url"]]
+
+    def end(self):
+        self.api("/api/window/close")
+        try:
+            self.p.wait(15)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            check("it closes", False)
+        bad = [l for l in self.said().splitlines() if "CRITICAL" in l or "panicked" in l]
+        check("no complaints from the engine", not bad, bad[:3])
+
+
+def x(*a): subprocess.run(["xdotool", *map(str, a)], capture_output=True)
+def click(): x("mousemove", 640, 600, "click", 1)
+
+
+def shot(name):
+    if SHOTS:
+        subprocess.run(["import", "-window", "root", f"{SHOTS}/smoke-https-{name}.png"])
+
+
+app = None
+try:
+    DATA = T + "/data"
+    if trusted:
+        app = App(DATA, "http://good.example/first")
+        check("an address on the command line goes to https", app.titled(1, "https good.example/first"), app.tab(1))
+    else:
+        app = App(DATA)
+    a = app
+
+    if trusted:
+        # ------------------------------------------------------------ it is there
+        one = a.open("http://good.example/new?x=1#y")
+        check("so does one that is opened", a.titled(one, "https good.example/new") and a.tab(one)["url"] == "https://good.example/new?x=1#y", a.tab(one))
+        check("a page that came is no attempt", a.attempt() is None, a.attempt())
+        a.go(one, "http://other.example/typed")
+        check("and one that is gone to", a.titled(one, "https other.example/typed"), a.tab(one))
+        for how in ("link", "script", "meta", "redirect"):
+            a.go(one, f"https://good.example/{how}?to=" + quote(f"http://third.example/by-{how}", safe=""))
+            if how == "link":
+                a.titled(one, "https good.example/link")
+                time.sleep(0.7)
+                click()
+            check(f"and where a page leads by {how}", a.titled(one, f"https third.example/by-{how}"), a.tab(one))
+        a.close_tab(one)
+        one = a.open("https://good.example/redirect?to=" + quote("http://third.example/no-page-yet", safe=""))
+        check("also a redirect in a tab that has no page yet", a.titled(one, "https third.example/no-page-yet"), a.tab(one))
+        a.go(one, "https://good.example/redirect?to=" + quote("http://other.example/redirect?to=" + quote("http://third.example/end", safe=""), safe=""))
+        check("and one over several sites", a.titled(one, "https third.example/end"), a.tab(one))
+        n = len(a.tabs())
+        for how in ("popup", "blank-popup"):
+            a.go(one, f"https://good.example/{how}?to=" + quote(f"http://third.example/{how}ped", safe=""))
+            a.titled(one, f"https good.example/{how}")
+            time.sleep(0.7)
+            click()
+            check(f"a small window ({how}) becomes a tab, tried securely", until(lambda: [t for t in a.tabs() if t["title"] == f"https third.example/{how}ped"]), a.tabs())
+            for t in a.tabs()[n:]: a.close_tab(t["id"])
+        a.go(one, "http://good.example/file")
+        time.sleep(2)
+        check("a download is no failure", "insecure" not in a.tab(one)["url"] and ("GET", "https://good.example/file", "") in secure, a.tab(one))
+        check("nothing was sent without encryption", not plain, plain)
+
+        # -------------------------------------------------------- it leads back
+        w = a.warning(a.open("http://back.example/there"))
+        check("one that sends you back: the warning", (w.get("why"), w.get("url")) == ("back", "http://back.example/there"), w)
+        w = a.warning(a.open("http://bounce.example/loop"), 15)
+        n = len([s for s in secure if "bounce.example/loop" in s[1]])
+        check("one that jumps back by script: the warning after three at most", w.get("why") == "back" and n <= 3, (w, n))
+        b = a.open("http://auth.example/")
+        time.sleep(4.5)
+        check("one that asks for a password for a while: no warning", "insecure" not in a.tab(b)["url"], a.tab(b))
+        shot("password")
+        a.close_tab(b)
+        w = a.warning(a.open("http://good.example/redirect?to=" + quote("https://closes.example/", safe="")))
+        check("one that leads on to where there is nothing: the warning says so", (w.get("why"), w.get("host")) == ("elsewhere", "good.example"), w)
+        check("and nothing was sent without encryption", not plain, plain)
+
+    # ---------------------------------------------------------------- there is none
+    for host, why in (("refuses", "refused"), ("closes", "refused"), ("badcert", "certificate")):
+        w = a.warning(a.open(f"http://{host}.example/a?b=c#d"))
+        check(f"no secure connection ({host}): the warning", (w.get("why"), w.get("url"), w.get("host")) == (why, f"http://{host}.example/a?b=c#d", f"{host}.example"), w)
+    start = time.time()
+    s = a.open("http://silent.example/")
+    trying = until(lambda: a.attempt() == "trying", 2)
+    time.sleep(1)
+    shot("trying")
+    check("while it is tried, the toolbar says so", trying and a.tab(s)["url"] == "https://silent.example/", (a.attempt(), a.tab(s)))
+    w, took = a.warning(s, 12), time.time() - start
+    check("one that never answers: the warning after 3 s", w.get("why") == "slow" and 3 <= took < 10, (w, took))
+    check("which is not an attempt", a.attempt() is None, a.attempt())
+    time.sleep(1.5)
+    shot("warning")
+    n = a.open("http://nosuch.example/")
+    time.sleep(5)
+    check("a name that doesn't exist: no warning", not a.warning(n, 0.1), a.tab(n))
+    check("and the toolbar shows no lock", a.tab(n)["url"] != "https://nosuch.example/" or a.attempt() == "failed", (a.attempt(), a.tab(n)))
+    shot("no-such-name")
+    check("nothing was sent without encryption", not plain, plain)
+
+    # ---------------------------------------------------------------- the two buttons
+    def press(*keys):
+        time.sleep(1.3)  # (after a second "Continue anyway" can be pressed)
+        x("key", "--delay", "60", *keys)
+
+    t = a.open(HERE + "/before")
+    a.titled(t, "http here/before")
+    a.go(t, "http://closes.example/x")
+    check("the warning after a page", a.warning(t))
+    press("Return")
+    check("Go back: the page before", a.titled(t, "http here/before"), a.tab(t))
+    a.go(t, HERE + "/slow")
+    a.titled(t, "http here/slow")
+    a.go(t, "http://closes.example/x")
+    a.warning(t)
+    press("Return")
+    check("also one that takes its time", a.titled(t, "http here/slow", 6) and time.sleep(2) is None and a.tab(t)["url"] == HERE + "/slow", a.tab(t))
+    f = a.open("http://closes.example/x")
+    a.warning(f)
+    press("Return")
+    check("in a new tab: the start page", until(lambda: a.tab(f)["url"] == OWN + "/start"), a.tab(f))
+    a.api(f"/api/tabs/activate?id={t}")
+    a.go(t, HERE + "/before")
+    a.titled(t, "http here/before")
+    a.go(t, "http://httponly.example/a?b=c")
+    a.warning(t)
+    check("until then nothing was sent", not plain, plain)
+    press("Tab", "Return")
+    check("Continue anyway: the page", a.titled(t, "http httponly.example/a"), a.tab(t))
+    check("which was asked for as it was", plain == [("GET", "http://httponly.example/a?b=c", "")], plain)
+    shot("continued")
+    a.back()
+    check("back leads past the warning", a.titled(t, "http here/before"), a.tab(t))
+    t = a.open("http://httponly.example/again")
+    check("the same host again: no warning", a.titled(t, "http httponly.example/again"), a.tab(t))
+    check("another one of it is asked about for itself", a.warning(a.open("http://http2.example/")).get("host") == "http2.example")
+
+    # ---------------------------------------------------------------- frames
+    a.go(t, "http://httponly.example/frame?to=" + quote("http://closes.example/in-a-frame", safe=""))
+    check("an http frame in an http page loads", until(lambda: in_plain("closes.example/in-a-frame")) and a.tab(t)["url"].startswith("http://httponly.example/frame"), a.tab(t))
+    seen = []
+    for i in range(10):
+        a.go(t, f"http://httponly.example/frames?after={i % 6}&to=" + quote(f"http://closes{i}.example/race", safe=""))
+        w = a.warning(t, 12)
+        seen.append(w.get("host") == f"closes{i}.example")
+    # (WebKit's filter is for the whole tab, so a request may slip out. No answer is ever shown.)
+    check("frames that load meanwhile don't get a page past it", all(seen) and not a.visits("/race"), (seen, a.visits("/race")))
+    print(f"      ({len(in_plain('/race'))} of 10 requests were sent, and their answers dropped)")
+
+    # ---------------------------------------------------------------- what is opened as it is
+    for address, title in ((HERE + "/port", "http here/port"), ("http://router/x", "http router/x"), ("http://10.1.2.3/x", "http 10.1.2.3/x")):
+        a.go(t, address)
+        check(f"{address} is opened as it is", a.titled(t, title), a.tab(t))
+    a.go(t, HERE + "/form?to=" + quote("http://closes.example/form-target", safe=""))
+    check("a form arrives with what is in it", a.titled(t, "http closes.example/form-target") and in_plain("form-target")[0] == ("POST", "http://closes.example/form-target", "a=typed"), (a.tab(t), in_plain("form-target")))
+
+    # ---------------------------------------------------------------- the warning is only WolfLite's to show
+    w = a.open("http://closes.example/w")
+    a.warning(w)
+    for address in (a.tab(w)["url"], OWN + "/insecure", OWN + "/insecure?n=1"):
+        for how in ("script", "redirect", "meta", "frame"):
+            a.go(t, f"{HERE}/{how}?to=" + quote(address, safe=""))
+            time.sleep(1.2)
+            if a.tab(t)["url"].startswith("wolf:"): check(f"a website can't go to {address} by {how}", False, a.tab(t))
+    check("a website can't show it", not a.tab(t)["url"].startswith("wolf:"), a.tab(t))
+
+    # ---------------------------------------------------------------- history
+    a.go(t, HERE + "/visited")
+    a.titled(t, "http here/visited")
+    a.go(t, "http://closes.example/failed")
+    a.warning(t)
+    time.sleep(0.5)
+    check("no visit of what failed, and one of the page before", not a.visits("closes.example/failed") and not a.visits("wolf:") and len(a.visits("/visited")) == 1, a.visits(""))
+
+    # ---------------------------------------------------------------- switched off, and the next start
+    s = a.open(OWN + "/settings")
+    a.titled(s, "WolfLite — settings")
+    a.api("/api/https-first/set?on=0")
+    t = a.open("http://closes.example/off")
+    check("switched off, http opens as it did", a.titled(t, "http closes.example/off"), a.tab(t))
+    a.api("/api/https-first/set?on=1")
+    kept = "".join(open(f"{DATA}/{f}").read() for f in ("settings.json",))
+    check("what you continued to is not written down", "httponly" not in kept)
+    a.end()
+    app = a = App(DATA, "http://httponly.example/next-time")
+    check("and is asked about again after a restart", until(lambda: [t for t in a.tabs() if "insecure?n=" in t["url"]]), a.tabs())
+    a.end()
+
+    # ---------------------------------------------------------------- a private window
+    def files():
+        return {p: (os.stat(p).st_size, os.stat(p).st_mtime_ns) for d, _, fs in os.walk(DATA) for p in (os.path.join(d, f) for f in fs)}
+
+    before, sent = files(), len(plain)
+    app = a = App(DATA, "--private-window", "http://good.example/private" if trusted else "http://closes.example/private")
+    if trusted:
+        check("a private window goes to https", a.titled(1, "https good.example/private"), a.tab(1))
+    w = a.warning(a.open("http://closes.example/private"))
+    check("and warns", w.get("why") == "refused" and w.get("private") is True, w)
+    time.sleep(1)
+    shot("private")
+    check("with nothing sent", len(plain) == sent, plain[sent:])
+    a.end()
+    time.sleep(1)
+    after = files()
+    check("and nothing written down", before == after, [p for p in {*before, *after} if before.get(p) != after.get(p)])
+finally:
+    if app and app.p.poll() is None:
+        if fails:
+            shot("failed")
+        app.api("/api/window/close")
+        try:
+            app.p.wait(8)
+        except subprocess.TimeoutExpired:
+            app.p.kill()
+            app.p.wait()
+    if fails and app:
+        print("--- its messages:\n" + app.said()[-3000:])
+    shutil.rmtree(T, ignore_errors=True)
+print("HTTPS TEST OK" if not fails else f"HTTPS TEST FAILED ({fails})")
+sys.exit(1 if fails else 0)
