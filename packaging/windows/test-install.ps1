@@ -37,7 +37,7 @@ function Install-From([string]$Name) {
     powershell.exe -NoProfile -Command "irm http://127.0.0.1:8765/$Name/install.ps1 | iex" | Out-Host
 }
 function Test-Open {
-    try { Invoke-RestMethod 'http://127.0.0.1:8090/api/tabs' -TimeoutSec 2 | Out-Null; $true } catch { $false }
+    try { Invoke-RestMethod 'http://127.0.0.1:8090/api/update' -TimeoutSec 2 | Out-Null; $true } catch { $false }
 }
 
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\WolfLite'

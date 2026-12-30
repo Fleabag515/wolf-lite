@@ -23,14 +23,29 @@ pub fn path(url: &str) -> Option<&str> {
 /// What only these pages know. New with every start.
 pub fn key() -> &'static str {
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    KEY.get_or_init(crate::random_name)
+    KEY.get_or_init(|| for_tests().unwrap_or_else(crate::random_name))
+}
+
+/// Windows, for tests only: a script that drives a copy of WolfLite over its port chooses the
+/// key. Never by accident: it takes a port and a data folder of that copy's own, too.
+fn for_tests() -> Option<String> {
+    let set = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let key = set("WOLFLITE_TEST_KEY").filter(|_| cfg!(windows))?;
+    set("WOLFLITE_PORT").and(set("WOLFLITE_DATA_DIR")).map(|_| key)
 }
 
 static KEY_ON_PORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// macOS: the pages come from a port, but what they ask for there has to bring the key all the
-/// same. WebKit does not say of every request which site it comes from, so its silence can't
-/// be taken for a yes (see `gate`). A website can't read the key: it is in no answer that it
-/// is let see.
+/// Windows and macOS: the pages come from a port, but what they ask for there has to bring the
+/// key all the same.
+///
+/// Windows: an add-on in a normal window can open a private window's port in a tab and use the
+/// page there, which then asks as one of WolfLite's own. So the key is in no answer at all: the
+/// shell gives it only to the pages of its own port (`key_for_own_pages` there), from which the
+/// engine keeps its add-ons away.
+///
+/// macOS (which has no add-ons): WebKit does not say of every request which site it comes from,
+/// so its silence can't be taken for a yes (see `gate`). There it is written into the pages. A
+/// website can't read it: it is in no answer that it is let see.
 pub fn ask_for_key_on_port() {
     KEY_ON_PORT.store(true, std::sync::atomic::Ordering::Relaxed);
 }

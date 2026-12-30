@@ -74,6 +74,7 @@ type Tell = std::sync::mpsc::Sender<wl_demo::ShellCommand>;
 #[cfg(not(target_os = "linux"))]
 pub fn serve(l: Served, private: bool, tell: Tell, after_update: bool) -> io::Result<wl_demo::ServerHandle> {
     serve_on(&l, !private)?;
+    wl_demo::own::ask_for_key_on_port();
     let server = wl_demo::serve(l, Some(tell), after_update)?;
     println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
     Ok(server)

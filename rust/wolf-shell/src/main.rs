@@ -1024,6 +1024,7 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         builder
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
+            .with_initialization_script(&key_for_own_pages())
             .with_initialization_script(&format!("{}window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", port_for_scripts(), state.id, state.server.marks_bar())),
         window,
         &state.container,
@@ -1058,6 +1059,16 @@ fn port_for_scripts() -> String {
     if cfg!(target_os = "linux") { String::new() } else { format!("window.WL_PORT={PORT};") }
 }
 
+/// Windows: gives the pages of this process's own port the key they ask with (see wl_demo::own).
+/// Those of another WolfLite's port don't get it, nor that one's.
+fn key_for_own_pages() -> String {
+    if !cfg!(windows) {
+        return String::new();
+    }
+    let (base, key) = (js_str(&port::own_base()), js_str(wl_demo::own::key()));
+    format!("if(window===top&&location.origin==={base})Object.defineProperty(window,\"WL_KEY\",{{value:{key}}});")
+}
+
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
 fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<(wry::WebView, std::rc::Rc<popup_guard::Guard>)> {
     let server = state.server.clone();
@@ -1079,6 +1090,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
+            .with_initialization_script(&key_for_own_pages())
             .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
             .with_initialization_script(&packed!("dim.js").text())

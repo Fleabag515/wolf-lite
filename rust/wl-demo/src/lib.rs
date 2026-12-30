@@ -1344,9 +1344,9 @@ impl Request {
     }
 
     /// Where the port asks for the key (see [`own::ask_for_key_on_port`]), nothing is done or
-    /// told without it. An add-on's picture is the exception, as in [`gate`].
+    /// told without it, except as [`needs_key`] says.
     fn lacks_key(&self, asked: bool) -> bool {
-        asked && self.via == Via::Port && !self.key && self.route().starts_with("/api/") && self.route() != "/api/addons/icon"
+        asked && self.via == Via::Port && !self.key && needs_key(self.route(), PAGES_USE_HTTP, cfg!(windows) && !is_private())
     }
 
     /// May it be answered, with a body of this size? `Ok(cors)` as in [`gate`].
@@ -1445,6 +1445,15 @@ impl Response {
 /// (`with_bridge` there), so nothing in a web page has any business with the port. Elsewhere
 /// they use fetch(), and a website that isn't local has to be let in for that.
 const PAGES_USE_HTTP: bool = !cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// Does this need the key, where the port asks for it? An add-on's picture doesn't, as in
+/// [`gate`], and neither do the scripts in web pages, if they use the port: they have the secret
+/// of their tab, or say what site they are on. `older`: a WolfLite of 0.4.2 or before that is
+/// started has to find this one and hand over to it, so what it asks is answered without one.
+fn needs_key(route: &str, pages_use_http: bool, older: bool) -> bool {
+    let open = route == "/api/addons/icon" || pages_use_http && is_page_api(route) || older && matches!(route, "/api/update" | "/api/window/start");
+    route.starts_with("/api/") && !open
+}
 
 /// Decide whether a request may be served. `Ok(cors)` = serve it (and, if
 /// `cors`, let any origin read the reply); `Err` = reject with 403.
@@ -1956,7 +1965,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
     if let Some((kind, page)) = page(route) {
-        if (matches!(req.via, Via::Scheme { .. }) || own::key_on_port()) && kind.starts_with("text/html") {
+        if (matches!(req.via, Via::Scheme { .. }) || cfg!(target_os = "macos") && own::key_on_port()) && kind.starts_with("text/html") {
             return Response::text(200, kind, &own::with_key(&page.text()));
         }
         return Response::packed(kind, page, req.gzip);
@@ -3199,10 +3208,19 @@ pub(crate) mod tests {
     #[test]
     fn a_port_that_asks_for_the_key_does_nothing_without_it() {
         let with = |key: bool, path: &str| Request { key, ..Request::new(path) };
-        for route in ["/api/history", "/api/tabs/new?url=x", "/api/report-title", "/api/update"] {
+        for route in ["/api/history", "/api/tabs/new?url=x", "/api/update/apply"] {
             assert!(with(false, route).lacks_key(true) && !with(true, route).lacks_key(true) && !with(false, route).lacks_key(false), "{route}");
         }
         assert!(!with(false, "/settings").lacks_key(true) && !with(false, "/api/addons/icon?key=a").lacks_key(true));
+        // Every route there is, by the names in the source.
+        let all: Vec<&str> = include_str!("lib.rs").split("mod tests").next().unwrap().split('"').filter(|s| s.starts_with("/api/") && s.len() > 5 && !s.contains(['?', ' '])).collect();
+        assert!(all.len() > 60 && all.contains(&"/api/window/start"));
+        for r in all {
+            let (page, older) = (PAGE_API.contains(&r), ["/api/update", "/api/window/start"].contains(&r));
+            assert_eq!(needs_key(r, false, false), r != "/api/addons/icon", "{r}");
+            assert_eq!(needs_key(r, true, false), r != "/api/addons/icon" && !page, "{r}: in a private window");
+            assert_eq!(needs_key(r, true, true), r != "/api/addons/icon" && !page && !older, "{r}: in a normal one");
+        }
         assert!(is_key(own::key()) && !is_key("") && !is_key(&own::key()[1..]));
         assert!(!Request::from_page("/api/sb/decision", "https://a.test").lacks_key(true), "the shell vouches for these");
     }

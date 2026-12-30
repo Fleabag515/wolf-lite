@@ -169,3 +169,17 @@ test("an add-on's page in either store gets one button, which only leads to Wolf
   assert.strictEqual(cw.bars()[0].href, "http://127.0.0.1:8090/addons?add=chrome%3Addkjiahejlhfcafbddmgiahcphecmpfh");
   for (const other of ["https://example.com/addon/x/", "https://addons.mozilla.org.evil.example/addon/x/", "https://chromewebstore.google.com/category/extensions"]) same(storePage(other).bars(), [], other);
 });
+
+test("WolfLite's own pages ask with the key from their tag, or else the one the shell gave them", async () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "..", "wl-demo", "assets", "api.js"), "utf8");
+  const ask = (tag, given, o) => {
+    let sent;
+    const window = { WL_KEY: given };
+    vm.runInContext(src, vm.createContext({ window, document: { currentScript: { dataset: { key: tag } } }, fetch: (p, x) => { sent = [p, x]; } }));
+    window.wlAsk("/api/tabs", o);
+    return sent;
+  };
+  same(ask("tag", undefined), ["/api/tabs", { headers: { "X-Wolf-Key": "tag" } }]);
+  same(ask(undefined, "given", { method: "POST", headers: { A: "b" } }), ["/api/tabs", { method: "POST", headers: { A: "b", "X-Wolf-Key": "given" } }]);
+  same(ask(undefined, undefined), ["/api/tabs", undefined]);
+});
