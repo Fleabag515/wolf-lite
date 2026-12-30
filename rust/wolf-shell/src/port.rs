@@ -7,6 +7,11 @@
 //!
 //! WOLFLITE_PORT asks for one port and no other: to run a second copy next to the one in use
 //! (for testing; see is_test_copy).
+//!
+//! On Linux there is no port: the pages come from scheme_linux.rs, nothing is ever listened
+//! on, and `port.json` stays as an earlier version left it. What is here serves only to find
+//! such an earlier version ([`older`]), and WOLFLITE_PORT to tell a second copy from the first.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use std::io;
 use std::net::TcpListener;
@@ -21,13 +26,121 @@ static OURS: OnceLock<u16> = OnceLock::new();
 /// The port of this window, once `serve_on` has set it.
 pub struct Port;
 impl Port {
+    /// (Linux: 0. No port has that number, and an earlier version that is told so finds none.)
     pub fn get(&self) -> u16 {
+        if cfg!(target_os = "linux") {
+            return 0;
+        }
         *OURS.get().expect("the port is not chosen yet")
     }
 }
 impl std::fmt::Display for Port {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         self.get().fmt(f)
+    }
+}
+
+/// What the address of each of WolfLite's own pages starts with, before the '/'.
+pub fn own_base() -> String {
+    if cfg!(target_os = "linux") { wl_demo::own::BASE.into() } else { format!("http://127.0.0.1:{Port}") }
+}
+
+/// Where this window's pages will be served.
+#[cfg(not(target_os = "linux"))]
+pub type Served = TcpListener;
+#[cfg(target_os = "linux")]
+pub struct Served;
+
+/// For a private window: any port will do.
+#[cfg(not(target_os = "linux"))]
+pub fn any() -> io::Result<Served> {
+    TcpListener::bind(("127.0.0.1", 0))
+}
+#[cfg(target_os = "linux")]
+pub fn any() -> io::Result<Served> {
+    Ok(Served)
+}
+#[cfg(not(target_os = "linux"))]
+pub fn of(l: &Served) -> u16 {
+    l.local_addr().map_or(0, |a| a.port())
+}
+#[cfg(target_os = "linux")]
+pub fn of(_: &Served) -> u16 {
+    0
+}
+
+type Tell = std::sync::mpsc::Sender<wl_demo::ShellCommand>;
+/// Starts what is behind WolfLite's own pages.
+#[cfg(not(target_os = "linux"))]
+pub fn serve(l: Served, private: bool, tell: Tell, after_update: bool) -> io::Result<wl_demo::ServerHandle> {
+    serve_on(&l, !private)?;
+    let server = wl_demo::serve(l, Some(tell), after_update)?;
+    println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
+    Ok(server)
+}
+#[cfg(target_os = "linux")]
+pub fn serve(_: Served, private: bool, tell: Tell, after_update: bool) -> io::Result<wl_demo::ServerHandle> {
+    let server = wl_demo::in_process(Some(tell), after_update);
+    test_http(&server, private);
+    Ok(server)
+}
+
+/// FOR TESTS ONLY: `WOLFLITE_TEST_HTTP=PORT` also answers over HTTP on 127.0.0.1, by the rules
+/// that hold for the port elsewhere, so that a script can drive WolfLite (a private window
+/// takes any port that is free). Not by accident: only with a data folder that was named with
+/// WOLFLITE_DATA_DIR, never for the one you use, and no other setting switches it on.
+#[cfg(target_os = "linux")]
+fn test_http(server: &wl_demo::ServerHandle, private: bool) {
+    let set = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let Some(asked) = set("WOLFLITE_TEST_HTTP") else { return };
+    let port = match asked.parse::<u16>() {
+        Ok(p @ 1024..) if set("WOLFLITE_DATA_DIR").is_some() => if private { 0 } else { p },
+        _ => {
+            eprintln!("WolfLite: WOLFLITE_TEST_HTTP is ignored: it takes a port above 1023, and WOLFLITE_DATA_DIR has to be set too");
+            return;
+        }
+    };
+    let l = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| {
+        eprintln!("WolfLite: WOLFLITE_TEST_HTTP: port {port}: {e}");
+        std::process::exit(1)
+    });
+    eprintln!("WolfLite: FOR TESTS: any program on this computer can control this WolfLite over http://127.0.0.1:{}", l.local_addr().map_or(port, |a| a.port()));
+    server.listen(l);
+}
+
+/// Linux: a WolfLite from before there was no port (0.4.2 and earlier).
+#[cfg(target_os = "linux")]
+pub mod older {
+    /// Does it run, on a port it would have? `hand_over` is asked, as in [`super::claim`].
+    pub fn takes_over(hand_over: impl Fn(u16) -> bool) -> bool {
+        let mut ports = super::ports();
+        // (it tried others only to take one that is free, and then wrote that one down)
+        ports.truncate(if super::asked_for().is_some() { 1 } else { 2 });
+        ports.into_iter().any(|p| is_open(p) && hand_over(p))
+    }
+
+    /// After an update: has it ended?
+    pub fn has_ended() -> bool {
+        !is_open(super::ports()[0])
+    }
+
+    /// Does a program of this user listen on 127.0.0.1, there? Any other isn't WolfLite, and is
+    /// not even asked.
+    fn is_open(port: u16) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let me = std::fs::metadata("/proc/self").map(|m| m.uid());
+        match (std::fs::read_to_string("/proc/net/tcp"), me) {
+            (Ok(all), Ok(me)) => listens(&all, port, me),
+            _ => true, // (it can't be known)
+        }
+    }
+    pub(super) fn listens(all: &str, port: u16, user: u32) -> bool {
+        // "  0: 0100007F:1F9A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 ..."
+        let here = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
+        all.lines().any(|l| {
+            let mut f = l.split_whitespace().skip(1);
+            f.next() == Some(&here) && f.nth(1) == Some("0A") && f.nth(3) == Some(&user.to_string())
+        })
     }
 }
 
@@ -116,8 +229,9 @@ pub fn serve_on(listener: &TcpListener, keep: bool) -> io::Result<()> {
 /// Says why WolfLite can't start, in a window too (started from a menu, nobody sees what it
 /// prints), and ends it.
 pub fn give_up(why: &io::Error) -> ! {
-    let text = match asked_for() {
+    let text = match asked_for().filter(|_| !cfg!(target_os = "linux")) {
         Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
+        _ if cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer.\n\nWait a moment and try again. If that doesn't help and you see no WolfLite window, log out and in again.\n\n({why})"),
         None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
     };
     eprintln!("WolfLite can't start: {text}");
@@ -161,6 +275,26 @@ mod tests {
             Ok(Claim::Ours(l)) => l.local_addr().unwrap().port(),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_port_is_seen_to_be_open_without_asking() {
+        let all = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+                   \x20  0: 0100007F:1F9A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n\
+                   \x20  1: 00000000:1F9B 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n\
+                   \x20  2: 0100007F:1F9C 0100007F:9000 01 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n";
+        if cfg!(target_endian = "little") {
+            assert!(older::listens(all, 8090, 1000));
+            assert!(!older::listens(all, 8090, 1001), "somebody else's");
+            assert!(!older::listens(all, 8091, 1000), "not a WolfLite: that is on 127.0.0.1 only");
+            assert!(!older::listens(all, 8092, 1000) && !older::listens(all, 8093, 1000));
+        }
+        // (and what the system really says)
+        let (_l, p) = taken();
+        let all = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        assert!(older::listens(&all, p, me));
     }
 
     #[test]

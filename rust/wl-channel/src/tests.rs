@@ -35,7 +35,7 @@ fn first(e: Entered) -> (Lock, Listener) {
     match e {
         Entered::First(lock, l) => (lock, l.unwrap()),
         Entered::Done(v) => panic!("handed over: {v}"),
-        Entered::Unknown(why) => panic!("{why}"),
+        Entered::Unreachable(why) | Entered::Unknown(why) => panic!("{why}"),
     }
 }
 type Heard = Arc<Mutex<Vec<Command>>>;
@@ -133,7 +133,7 @@ fn when_one_closes_the_next_start_waits_for_that_and_runs() {
 fn one_that_runs_and_does_not_answer_is_not_waited_for_forever() {
     let d = Data::new();
     let (_lock, l) = first(d.which().enter(&Command::Ping)); // (not served yet)
-    assert!(matches!(d.which().enter_within(&open("https://a.test/"), SOON, SOON), Entered::Unknown(_)));
+    assert!(matches!(d.which().enter_within(&open("https://a.test/"), SOON, SOON), Entered::Unreachable(_)));
     // Once it does get to it, nobody waits for that any more: it was done in another way.
     let (_s, heard) = serve(l);
     ask(&d.which().name, &Command::Ping, LONG).unwrap();
@@ -239,7 +239,7 @@ fn in_another_process() {
             std::thread::sleep(Duration::from_secs(120));
         }
         Entered::Done(_) => std::fs::write(say, "handed over").unwrap(),
-        Entered::Unknown(why) => std::fs::write(say, why).unwrap(),
+        Entered::Unreachable(why) | Entered::Unknown(why) => std::fs::write(say, why).unwrap(),
     }
 }
 

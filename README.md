@@ -293,16 +293,16 @@ $env:WOLFLITE_DATA_DIR = "$env:TEMP\wolflite-test"; .\target\release\wolf-shell.
 WOLFLITE_DATA_DIR=/tmp/wolflite-test ./target/release/wolf-shell
 ```
 
-Set `WOLFLITE_PORT` as well (to 8190, say) to run it next to the WolfLite you use. Such a copy leaves your Start menu entry alone, and uses that port or none. `WOLFLITE_HIDDEN=1` keeps its window from showing and its sound off, and `WOLFLITE_DEVTOOLS_PORT` opens it to developer tools, for automatic tests.
+Set `WOLFLITE_PORT` as well (to 8190, say) to run it next to the WolfLite you use. Such a copy leaves your Start menu entry alone. On Windows it uses that port or none; on Linux WolfLite has no port, and the number only tells the copies apart. `WOLFLITE_HIDDEN=1` keeps its window from showing and its sound off, and `WOLFLITE_DEVTOOLS_PORT` opens it to developer tools, for automatic tests.
 
 ## How it's built
 
-WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/tao) and [wry](https://github.com/tauri-apps/wry). Each tab is a system web view. The toolbar, start page, settings and history are small local pages served by the app itself on `127.0.0.1:8090`, or on another port if a program on your computer has that one already. Websites are refused when they try to use that server.
+WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/tao) and [wry](https://github.com/tauri-apps/wry). Each tab is a system web view. The toolbar, start page, settings and history are small pages inside the app. On Linux it hands them to the web view itself, under an address of its own (`wolf://localhost`), and opens no network port at all. On Windows it serves them on `127.0.0.1:8090`, or on another port if a program on your computer has that one already. Either way, websites are refused when they try to get at them.
 
 | Part | What it does |
 |---|---|
 | `rust/wolf-shell` | The browser window: tabs, split view, toolbar, updates, Start menu entry |
-| `rust/wl-demo` | The local server behind the browser's own pages and settings (the name is historical) |
+| `rust/wl-demo` | What is behind the browser's own pages and settings (the name is historical) |
 | `rust/wl-demo/src/blocking.rs` | What is blocked: the list of ad and tracking networks (`assets/ad-networks.txt`) and its rules. The shell applies them to every request, before it's made |
 | `rust/wl-demo/src/tor.rs` | "Hide my address": gets the Tor Project's program and runs it for a private window |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |

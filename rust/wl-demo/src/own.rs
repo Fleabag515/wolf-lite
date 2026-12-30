@@ -1,0 +1,75 @@
+//! Where WolfLite's own pages come from, if not from a port: `wolf://localhost/start` and so on
+//! are answered by the shell in its own process (scheme_linux.rs there), so that no other
+//! program, and no website, has anything to connect to.
+//!
+//! No website gets anything done there either. The web engine keeps them away from the scheme;
+//! and should one slip through, a request does something only if it comes from a tab that shows
+//! one of these pages (the shell sees to that) and brings the key that is written into them.
+
+use crate::load_json;
+
+pub const SCHEME: &str = "wolf";
+/// What the address of each of them starts with, before the '/'.
+pub const BASE: &str = "wolf://localhost";
+/// The header in which they send [`key`]. (See assets/api.js.)
+pub const KEY_HEADER: &str = "x-wolf-key";
+
+/// The path of one of these pages (never of an /api/ route).
+pub fn path(url: &str) -> Option<&str> {
+    let path = url.strip_prefix(BASE)?.split(['?', '#']).next()?;
+    (path.starts_with('/') && !path.starts_with("/api/")).then_some(path)
+}
+
+/// What only these pages know. New with every start.
+pub fn key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(crate::random_name)
+}
+
+/// The page, with the key in it for api.js.
+pub(crate) fn with_key(html: &str) -> String {
+    html.replacen(r#"<script src="/api.js""#, &format!(r#"<script src="/api.js" data-key="{}""#, key()), 1)
+}
+
+/// The ports that they came from before: those WolfLite tried, and the one it wrote down.
+pub(crate) fn old_ports() -> Vec<u16> {
+    let written_down: u16 = load_json(&crate::data_dir().join("port.json"));
+    [8090, 18090, 28090, 18091, 28091].into_iter().chain(Some(written_down).filter(|p| *p != 0)).collect()
+}
+
+/// `http://127.0.0.1:8090/settings#x` was one of them: "/settings#x". Another program may have
+/// had one of the ports, so only what WolfLite had a page for counts.
+pub(crate) fn old_page<'a>(url: &'a str, ports: &[u16]) -> Option<&'a str> {
+    const PAGES: [&str; 7] = ["/start", "/history", "/settings", "/about", "/import", "/bookmarks", "/addons"];
+    let (port, _) = url.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
+    let rest = &url["http://127.0.0.1:".len() + port.len()..];
+    let known = ports.iter().any(|p| p.to_string() == port) && PAGES.contains(&rest.split(['?', '#']).next()?);
+    known.then_some(rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_its_own_pages_are_taken_for_them() {
+        assert_eq!(path("wolf://localhost/settings?a#b"), Some("/settings"));
+        for no in ["wolf://localhost/api/history", "wolf://localhost", "wolf://localhost.evil.test/start", "wolf://localhost@evil.test/start", "wolf://LOCALHOST/start", "https://localhost/start", "wolf:start"] {
+            assert_eq!(path(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_page_from_the_port_is_known_by_its_port_and_its_name() {
+        let ports = [8090, 40123];
+        assert_eq!(old_page("http://127.0.0.1:8090/settings", &ports), Some("/settings"));
+        assert_eq!(old_page("http://127.0.0.1:40123/addons?add=x#y", &ports), Some("/addons?add=x#y"));
+        for no in [
+            "http://127.0.0.1:8090/", "http://127.0.0.1:8090/upstream", "http://127.0.0.1:8090/settings/x", "http://127.0.0.1:8091/settings", "http://127.0.0.1:/settings",
+            "http://127.0.0.1:08090/settings", "https://127.0.0.1:8090/settings", "http://127.0.0.1:8090@evil.test/settings", "http://127.0.0.1/settings", "http://localhost:8090/settings",
+        ] {
+            assert_eq!(old_page(no, &ports), None, "{no}");
+        }
+        assert_eq!(old_page("http://127.0.0.1:8090/settings", &[]), None, "still in use where there is a port");
+    }
+}

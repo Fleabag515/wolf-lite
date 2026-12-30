@@ -160,7 +160,7 @@ impl Which {
                 Ok(v) => return Entered::Done(v),
                 // It is about to listen, or about to end.
                 Err(Failed::NotTold(_)) if since.elapsed() < reach => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => return Entered::Unknown(e.to_string()),
+                Err(e) => return Entered::Unreachable(e.to_string()),
             }
         }
     }
@@ -176,7 +176,9 @@ pub enum Entered {
     First(Lock, io::Result<Listener>),
     /// The one that runs has done it, and says this.
     Done(Value),
-    /// One seems to run and can't be talked to, or that can't be found out.
+    /// One runs (it has the lock) and can't be talked to.
+    Unreachable(String),
+    /// Whether one runs can't be found out.
     Unknown(String),
 }
 

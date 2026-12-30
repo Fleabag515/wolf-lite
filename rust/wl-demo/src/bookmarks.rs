@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{clean_text, data_dir, is_openable_url, load_json, now_secs, write_file};
+use crate::{clean_text, data_dir, is_openable_url, load_json, now_secs, own, write_file};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,6 +28,8 @@ pub struct Bookmarks {
     last_id: u64,
     /// Goes up with every change, for whoever shows them.
     pub rev: u64,
+    /// See [`own::old_page`]. Empty where WolfLite's own pages don't have a scheme.
+    old_ports: Vec<u16>,
 }
 
 type List = Vec<Bookmark>;
@@ -79,9 +81,21 @@ fn walk<'a>(list: &'a [Bookmark], folder: u64, f: &mut impl FnMut(&'a Bookmark, 
     }
 }
 
+/// WolfLite's own pages have another address than they had when these were made.
+fn renew(list: &mut [Bookmark], old_ports: &[u16]) {
+    for b in list {
+        if let Some(rest) = own::old_page(&b.url, old_ports) {
+            b.url = format!("{}{rest}", own::BASE);
+        }
+        renew(b.items.as_deref_mut().unwrap_or_default(), old_ports);
+    }
+}
+
 impl Bookmarks {
-    pub fn load() -> Self {
-        let mut b = Bookmarks { list: load_json(&path()), ..Default::default() };
+    /// (What `renew` changes is written down with the next change that is yours.)
+    pub fn load(old_ports: Vec<u16>) -> Self {
+        let mut b = Bookmarks { list: load_json(&path()), old_ports, ..Default::default() };
+        renew(&mut b.list, &b.old_ports);
         b.last_id = highest(&b.list);
         number(&mut b.list, &mut HashSet::new(), &mut b.last_id);
         b
@@ -89,7 +103,7 @@ impl Bookmarks {
 
     /// Reads them again: another WolfLite changed them.
     pub fn reload(&mut self) {
-        *self = Bookmarks { rev: self.rev + 1, ..Self::load() };
+        *self = Bookmarks { rev: self.rev + 1, ..Self::load(std::mem::take(&mut self.old_ports)) };
     }
 
     /// The tree.
@@ -113,6 +127,10 @@ impl Bookmarks {
             }
         });
         found
+    }
+
+    fn may_be_one(&self, url: &str) -> bool {
+        is_openable_url(url) || !self.old_ports.is_empty() && own::path(url).is_some()
     }
 
     fn folder(&mut self, id: u64) -> Result<&mut List, String> {
@@ -152,7 +170,7 @@ impl Bookmarks {
         if let Some((b, _)) = self.of(url) {
             return Ok(b.id);
         }
-        if !is_openable_url(url) {
+        if !self.may_be_one(url) {
             return Err("not a web address".into());
         }
         let title = Some(clean_text(title, 200)).filter(|t| !t.is_empty()).unwrap_or_else(|| url.to_string());
@@ -177,13 +195,14 @@ impl Bookmarks {
 
     /// Gives a bookmark or folder another name, or a bookmark another address.
     pub fn edit(&mut self, id: u64, title: Option<&str>, url: Option<&str>) -> Result<u64, String> {
+        let good = url.is_none_or(|u| self.may_be_one(u));
         self.change(|me| {
             let b = find(&mut me.list, id).ok_or("it is gone")?;
             if let Some(t) = title.map(|t| clean_text(t, 200)).filter(|t| !t.is_empty()) {
                 b.title = t;
             }
             if let Some(u) = url.filter(|_| b.items.is_none()) {
-                if !is_openable_url(u) {
+                if !good {
                     return Err("not a web address".into());
                 }
                 b.url = u.into();
@@ -256,7 +275,7 @@ mod tests {
     fn empty() -> (std::sync::MutexGuard<'static, ()>, Bookmarks) {
         let turn = crate::tabs::tests::turn();
         let _ = std::fs::remove_file(path());
-        (turn, Bookmarks::load())
+        (turn, Bookmarks::load(Vec::new()))
     }
 
     #[test]
@@ -273,7 +292,7 @@ mod tests {
         assert_eq!(b.of("https://c.test/").unwrap().1, deep);
         assert_eq!(b.add("again", "https://c.test/", 0).unwrap(), c, "a page is bookmarked once");
         assert_eq!(b.all().iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
-        let again = Bookmarks::load();
+        let again = Bookmarks::load(Vec::new());
         assert_eq!(show(again.tree()), "a [work: b [deep: c]]");
         // Moving to a place, renaming, and removing a folder with what is in it.
         let a = b.of("https://a.test/").unwrap().0.id;
@@ -283,14 +302,14 @@ mod tests {
         b.edit(a, None, Some("https://a.test/2")).unwrap();
         assert_eq!((show(b.tree()).as_str(), b.of("https://a.test/2").is_some()), ("[play: b a [deep: c]]", true));
         b.remove(deep).unwrap();
-        assert_eq!(show(Bookmarks::load().tree()), "[play: b a]");
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "[play: b a]");
         // A new one in a place of its own.
         b.add_at("last", "https://last.test/", 0, Some(0)).unwrap();
         b.add_at("mid", "https://mid.test/", work, Some(a)).unwrap();
         b.add_at("e", "https://e.test/", 0, Some(work)).unwrap();
         assert_eq!(show(b.tree()), "e [play: b mid a] last");
         b.add_at("again", "https://mid.test/", 0, Some(0)).unwrap();
-        assert_eq!(show(Bookmarks::load().tree()), "e [play: b mid a] last", "one that is there stays where it is");
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "e [play: b mid a] last", "one that is there stays where it is");
     }
 
     #[test]
@@ -313,7 +332,7 @@ mod tests {
     fn a_list_from_before_folders_is_read_and_a_change_that_is_not_saved_is_undone() {
         let (_turn, _) = empty();
         std::fs::write(path(), r#"[{"title":"Old","url":"https://old.test/","ts":5},{"title":"Older","url":"https://older.test/","ts":4}]"#).unwrap();
-        let mut b = Bookmarks::load();
+        let mut b = Bookmarks::load(Vec::new());
         assert_eq!((show(b.tree()).as_str(), b.tree()[0].id, b.tree()[1].id, b.tree()[0].ts), ("Old Older", 1, 2, 5));
         // Nothing can be written: a folder is where the file should go.
         let _ = std::fs::remove_file(path());
@@ -321,6 +340,28 @@ mod tests {
         assert!(b.remove(1).unwrap_err().contains("could not save"));
         assert_eq!(show(b.tree()), "Old Older");
         std::fs::remove_dir_all(path()).unwrap();
+    }
+
+    #[test]
+    fn a_bookmark_of_an_own_page_follows_it_to_the_scheme() {
+        let (_turn, _) = empty();
+        let old = r#"[{"title":"S","url":"http://127.0.0.1:8090/settings#dim","ts":5},{"title":"f","items":[{"title":"H","url":"http://127.0.0.1:18090/history"},{"title":"other","url":"http://127.0.0.1:8090/ui"}]}]"#;
+        std::fs::write(path(), old).unwrap();
+        let urls = |b: &Bookmarks| b.all().iter().map(|b| b.url.clone()).collect::<Vec<_>>();
+        let mut b = Bookmarks::load(own::old_ports());
+        let new = ["wolf://localhost/settings#dim", "wolf://localhost/history", "http://127.0.0.1:8090/ui"];
+        assert_eq!(urls(&b), new);
+        assert_eq!(std::fs::read_to_string(path()).unwrap(), old, "an older WolfLite can still use the file");
+        b.reload();
+        assert_eq!(urls(&b), new);
+        b.add("About", "wolf://localhost/about", 0).unwrap();
+        assert!(b.add("x", "wolf://localhost/api/history/clear", 0).is_err() && b.edit(1, None, Some("wolf://elsewhere/")).is_err());
+        assert_eq!(urls(&Bookmarks::load(own::old_ports())).len(), 4);
+        // Where the pages come from a port, nothing changes and the scheme is unknown.
+        std::fs::write(path(), old).unwrap();
+        let mut b = Bookmarks::load(Vec::new());
+        assert_eq!(urls(&b)[0], "http://127.0.0.1:8090/settings#dim");
+        assert!(b.add("About", "wolf://localhost/about", 0).is_err());
     }
 
     #[test]

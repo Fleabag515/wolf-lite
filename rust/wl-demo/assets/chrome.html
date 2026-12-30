@@ -334,16 +334,19 @@
 </div>
 <div id="menu" role="menu" hidden></div>
 <div class="sg" id="sg" role="listbox" aria-label="Suggestions" hidden></div>
+<script src="/api.js"></script>
 <script src="/suggest.js"></script>
 <script>
-const PORT = window.WL_PORT, ORIGIN = 'http://127.0.0.1:' + PORT, START = ORIGIN + '/start';
+// (wolf://localhost, or http://127.0.0.1 and a port. URL.origin isn't to be relied on for the first.)
+const originOf = (u) => u.protocol + '//' + u.host;
+const ORIGIN = originOf(location), START = ORIGIN + '/start';
 // (a toolbar speaks for its own window)
-const api = (p, o) => fetch(ORIGIN + p + (p.includes('?') ? '&' : '?') + 'win=' + (window.WL_WIN || 1), o).then(r => r.json());
+const api = (p, o) => wlAsk(p + (p.includes('?') ? '&' : '?') + 'win=' + (window.WL_WIN || 1), o).then(r => r.json());
 const $ = (id) => document.getElementById(id);
 const ICONS = '/icons.svg#';
 const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}${n}"/></svg>`;
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
-const isInternal = (u) => { if (!u) return true; try { return new URL(u).origin === ORIGIN; } catch { return false; } };
+const isInternal = (u) => { if (!u) return true; try { return originOf(new URL(u)) === ORIGIN; } catch { return false; } };
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 

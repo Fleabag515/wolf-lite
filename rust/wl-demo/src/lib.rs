@@ -1,16 +1,14 @@
-//! The local server behind WolfLite's own pages (toolbar, start page, settings and so on) and
+//! What is behind WolfLite's own pages (toolbar, start page, settings and so on) and
 //! everything it remembers: tabs, history, bookmarks, settings, add-ons.
 //!
-//! It listens on 127.0.0.1 only and answers only its own pages; WolfLite's scripts in websites
-//! can reach the few routes in PAGE_API with the secret of their tab (on Linux by way of the
-//! shell, not of the port). What it wants done with the window goes to the shell as a
-//! [`ShellCommand`].
-//!
 //! Every [`Request`] becomes a [`Response`] in one function that knows nothing of connections
-//! (`answer`): the port is one way to it, [`ServerHandle::answer`] the other. What WolfLite's
-//! own processes ask each other for comes over neither, but over a channel (`told`).
-//!
-//! `spawn(port)` starts it on background threads and returns a handle.
+//! (`answer`). On Linux the pages come from a scheme of WolfLite's (see [`own`]), which the
+//! shell answers with [`ServerHandle::answer_later`]: there is no port ([`in_process`]).
+//! Elsewhere they come from a port of 127.0.0.1 ([`serve`]), which answers only them.
+//! WolfLite's scripts in websites can reach the few routes in PAGE_API with the secret of
+//! their tab (on Linux by way of the shell). What is to be done with the window goes to the
+//! shell as a [`ShellCommand`], and what WolfLite's own processes ask each other for comes
+//! over a channel (`told`).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -21,6 +19,7 @@ use std::time::{Duration, UNIX_EPOCH};
 pub mod addons;
 pub mod blocking;
 pub mod bookmarks;
+pub mod own;
 pub mod popups;
 pub mod suggest;
 pub mod tabs;
@@ -64,6 +63,7 @@ fn page(route: &str) -> Option<(&'static str, Packed)> {
         "/bookmarks" => (HTML, packed!("bookmarks.html")),
         "/addons" => (HTML, packed!("addons.html")),
         "/ui.css" => ("text/css; charset=utf-8", packed!("ui.css")),
+        "/api.js" => ("text/javascript; charset=utf-8", packed!("api.js")),
         "/suggest.js" => ("text/javascript; charset=utf-8", packed!("suggest.js")),
         "/icons.svg" => ("image/svg+xml", packed!("icons.svg")),
         "/wolf-mark.svg" | "/favicon.ico" => ("image/svg+xml", packed!("wolf-mark.svg")),
@@ -622,6 +622,9 @@ pub struct Components {
     pub bookmarks: Mutex<bookmarks::Bookmarks>,
     /// The address of the start page.
     start_url: String,
+    /// The ports of 127.0.0.1 that WolfLite's own pages came from before they had a scheme.
+    /// (None where they still come from a port.)
+    old_ports: Vec<u16>,
     /// The tab each window has made already for the next new one.
     ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
     /// What was blocked on the page in each tab (popups.rs).
@@ -675,7 +678,8 @@ impl Components {
                 .collect();
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
-        let bookmarks = bookmarks::Bookmarks::load();
+        let old_ports = if start_url.starts_with(own::BASE) { own::old_ports() } else { Vec::new() };
+        let bookmarks = bookmarks::Bookmarks::load(old_ports.clone());
         let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
         if after_update && !settings.remember_tabs {
             memory.forget_file(); // it was only for the restart
@@ -708,7 +712,7 @@ impl Components {
             visits: Default::default(),
             visits_saved: Default::default(),
             sb,
-            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start")) }),
+            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start"), &old_ports) }),
             watched: Mutex::new(watched),
             settings: Mutex::new(settings),
             next_tab_id: Mutex::new(open.len() as u64),
@@ -727,6 +731,7 @@ impl Components {
             blocked: Default::default(),
             news: Default::default(),
             start_url: start_url.to_string(),
+            old_ports,
             ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
@@ -766,6 +771,11 @@ impl Components {
         let (reply, answer) = mpsc::channel();
         tx.send(ShellCommand::Engine { op, reply }).map_err(|_| "WolfLite is closing")?;
         answer.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| Err("the engine didn't answer".into()))
+    }
+
+    /// One of WolfLite's own pages, where they have a scheme.
+    fn is_own_page(&self, url: &str) -> bool {
+        self.start_url.starts_with(own::BASE) && own::path(url).is_some()
     }
 
     /// A page of an add-on you have, such as its settings.
@@ -1160,7 +1170,7 @@ impl Components {
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
         // WolfLite's own pages are not something you visited.
-        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) {
+        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) || own::old_page(url, &self.old_ports).is_some() {
             return;
         }
         let now = std::time::SystemTime::now()
@@ -1284,9 +1294,12 @@ pub enum Via {
     /// A script of WolfLite's in a web page, by way of the shell and not of the port. The
     /// shell says what page it is (`origin`), which the page can't forge.
     Page,
+    /// WolfLite's scheme (see [`own`]). `own`: the shell says that it comes from a tab, or the
+    /// toolbar, that shows one of WolfLite's own pages. `key`: it brought [`own::key`].
+    Scheme { own: bool, key: bool },
 }
 
-/// A request, however it came: over the port, or from the shell in the same process.
+/// A request, however it came: over a port, or from the shell in the same process.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub via: Via,
@@ -1310,6 +1323,12 @@ impl Request {
     /// From a script of WolfLite's in the page at `origin` (see [`Via::Page`]).
     pub fn from_page(path: impl Into<String>, origin: impl Into<String>) -> Self {
         Request { via: Via::Page, origin: Some(origin.into()), ..Self::new(path) }
+    }
+
+    /// Over the scheme. `key`: what [`own::KEY_HEADER`] said.
+    pub fn from_scheme(path: impl Into<String>, own: bool, key: Option<&str>, body: String) -> Self {
+        let key = key.is_some_and(|k| ct_eq(k.as_bytes(), own::key().as_bytes()));
+        Request { via: Via::Scheme { own, key }, body, ..Self::new(path) }
     }
 
     fn route(&self) -> &str {
@@ -1414,6 +1433,9 @@ const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
 /// `cors`, let any origin read the reply); `Err` = reject with 403.
 ///
 /// - A script in a web page gets the page-facing endpoints from the shell, and nothing else.
+/// - Over the scheme, whatever does or tells something needs both: a page of WolfLite's own
+///   that it comes from, and the key that is in it. Nothing is let in for lack of a header.
+///   The one exception is an add-on's picture, as an <img> can't send the key.
 /// - A non-local Host header is refused (DNS-rebinding defence).
 /// - Over the port, page-facing endpoints are open cross-origin if `pages_use_http`
 ///   (see [`PAGES_USE_HTTP`]); nothing else ever is.
@@ -1427,6 +1449,10 @@ const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
 fn gate(via: Via, pages_use_http: bool, route: &str, host: Option<&str>, origin: Option<&str>, site: Option<&str>) -> Result<bool, &'static str> {
     if via == Via::Page {
         return if is_page_api(route) { Ok(false) } else { Err("not for web pages") };
+    }
+    if let Via::Scheme { own, key } = via {
+        let may = !route.starts_with("/api/") || own && (key || route == "/api/addons/icon");
+        return if may { Ok(false) } else { Err("only for WolfLite's own pages") };
     }
     if host.is_some_and(|h| !is_local_host(h)) {
         return Err("bad host");
@@ -1772,11 +1798,11 @@ impl HistoryFiles {
         data_dir().join("history.json")
     }
     /// Newest first. (A page can be in both.)
-    fn load(visits: bool, own: &str) -> Vec<HistoryEntry> {
+    fn load(visits: bool, own: &str, old_ports: &[u16]) -> Vec<HistoryEntry> {
         let mut all: Vec<HistoryEntry> = if visits { load_json(&Self::visits()) } else { Vec::new() };
         let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
         all.extend(load_json::<Vec<HistoryEntry>>(&Self::imported()).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
-        all.retain(|h| !h.url.starts_with(own)); // (they used to be in it)
+        all.retain(|h| !h.url.starts_with(own) && own::old_page(&h.url, old_ports).is_none()); // (they used to be in it)
         all.sort_by_key(|h| std::cmp::Reverse(h.ts));
         all
     }
@@ -1904,6 +1930,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
     if let Some((kind, page)) = page(route) {
+        if matches!(req.via, Via::Scheme { .. }) && kind.starts_with("text/html") {
+            return Response::text(200, kind, &own::with_key(&page.text()));
+        }
         return Response::packed(kind, page, req.gzip);
     }
     if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
@@ -1988,7 +2017,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/tabs/new" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
             // The engine refuses anything else (e.g. "https //x"), so don't make a tab for it.
-            if !is_openable_url(&url) && !comps.is_addon_page(&url) {
+            if !is_openable_url(&url) && !comps.is_addon_page(&url) && !comps.is_own_page(&url) {
                 return json_err("not a web address");
             }
             let tab_id = comps.open_tab(win, url);
@@ -2993,8 +3022,9 @@ impl ServerHandle {
         self.comps.touch();
     }
     /// A link that opens a new window.
+    /// (The shell only passes on one to WolfLite's own pages if it is in one of them.)
     pub fn open_in_new_tab(&self, win: u64, url: String) {
-        if is_openable_url(&url) || self.comps.is_addon_page(&url) {
+        if is_openable_url(&url) || self.comps.is_addon_page(&url) || self.comps.is_own_page(&url) {
             self.comps.open_tab(win, url);
             self.comps.touch();
         }
@@ -3087,20 +3117,37 @@ pub fn spawn_with_commands(
 /// The same on a port that the shell has taken already.
 pub fn serve(listener: TcpListener, shell_tx: Option<Sender<ShellCommand>>, after_update: bool) -> std::io::Result<ServerHandle> {
     let port = listener.local_addr()?.port();
-    let comps = Components::with_shell(shell_tx, &format!("http://127.0.0.1:{port}/start"), after_update);
-    let first = {
-        let tabs = comps.tabs.lock().unwrap();
-        tabs.iter().filter(|t| t.active).map(|t| (t.win, t.id, t.url.clone())).collect()
-    };
-    let handle = ServerHandle { port, first, comps: Arc::clone(&comps) };
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let comps = Arc::clone(&comps);
-            std::thread::spawn(move || handle_client(stream, &comps));
-        }
-    });
+    let handle = ServerHandle::new(port, &format!("http://127.0.0.1:{port}/start"), shell_tx, after_update);
+    handle.listen(listener);
     Ok(handle)
+}
+
+/// Without a port: the shell answers what WolfLite's own pages ask for (see [`own`]).
+pub fn in_process(shell_tx: Option<Sender<ShellCommand>>, after_update: bool) -> ServerHandle {
+    ServerHandle::new(0, &format!("{}/start", own::BASE), shell_tx, after_update)
+}
+
+impl ServerHandle {
+    fn new(port: u16, start_url: &str, shell_tx: Option<Sender<ShellCommand>>, after_update: bool) -> Self {
+        let comps = Components::with_shell(shell_tx, start_url, after_update);
+        let first = {
+            let tabs = comps.tabs.lock().unwrap();
+            tabs.iter().filter(|t| t.active).map(|t| (t.win, t.id, t.url.clone())).collect()
+        };
+        ServerHandle { port, first, comps }
+    }
+
+    /// Answers requests on this port, by the rules for [`Via::Port`].
+    pub fn listen(&self, listener: TcpListener) {
+        let comps = Arc::clone(&self.comps);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let comps = Arc::clone(&comps);
+                std::thread::spawn(move || handle_client(stream, &comps));
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -3131,10 +3178,86 @@ pub(crate) mod tests {
         assert!(!d.join("atomic.json.tmp").exists(), "no temp file left behind");
         // settings and bookmarks round-trip through the new location
         let _ = std::fs::remove_file(d.join("bookmarks.json")); // (another test's)
-        bookmarks::Bookmarks::load().add("t", "https://a.test", 0).unwrap();
-        assert_eq!(bookmarks::Bookmarks::load().tree().len(), 1);
+        bookmarks::Bookmarks::load(Vec::new()).add("t", "https://a.test", 0).unwrap();
+        assert_eq!(bookmarks::Bookmarks::load(Vec::new()).tree().len(), 1);
         assert!(d.join("bookmarks.json").is_file());
         let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn the_scheme_answers_only_what_has_the_key_and_comes_from_an_own_page() {
+        let g = |own, key, route| gate(Via::Scheme { own, key }, true, route, None, None, None);
+        for route in ["/api/history/clear", "/api/tabs", "/api/state", "/api/report-title", "/api/youtube", "/api/addons", "/api/nowhere"] {
+            assert_eq!(g(true, true, route), Ok(false), "{route}");
+            assert!(g(false, true, route).is_err() && g(true, false, route).is_err() && g(false, false, route).is_err(), "{route}");
+        }
+        assert!(g(true, false, "/api/addons/icon").is_ok() && g(false, false, "/api/addons/icon").is_err() && g(false, true, "/api/addons/icon").is_err());
+        assert!(g(false, false, "/start").is_ok() && g(false, false, "/icons.svg").is_ok());
+        let via = |key| Request::from_scheme("/api/tabs", true, key, String::new()).via;
+        assert_eq!(via(Some(own::key())), Via::Scheme { own: true, key: true });
+        for bad in [None, Some(""), Some("0"), Some(&own::key()[1..])] {
+            assert_eq!(via(bad), Via::Scheme { own: true, key: false });
+        }
+    }
+
+    #[test]
+    fn pages_from_the_scheme_bring_the_key_and_others_do_not() {
+        let _turn = tabs::tests::turn();
+        let server = in_process(None, false);
+        for name in ["start", "chrome", "settings", "history", "about", "import", "bookmarks", "addons"] {
+            let html = |req: &Request| String::from_utf8(server.answer(req).body).unwrap();
+            let page = html(&Request::from_scheme(format!("/{name}"), false, None, String::new()));
+            assert_eq!(page.matches(own::key()).count(), 1, "{name}");
+            assert!(page.find(own::key()) < page.find("<script>"), "{name}: before its own script");
+            assert!(!html(&Request::new(format!("/{name}"))).contains(own::key()), "{name}");
+        }
+        assert!(packed!("private.html").text().contains(r#"<script src="/api.js"></script>"#));
+        for file in ["/api.js", "/suggest.js", "/ui.css", "/icons.svg"] {
+            assert!(!String::from_utf8_lossy(&server.answer(&Request::from_scheme(file, true, None, String::new())).body).contains(own::key()), "{file}");
+        }
+    }
+
+    #[test]
+    fn with_the_scheme_own_pages_open_from_own_pages_only_and_are_not_remembered() {
+        let _turn = tabs::tests::turn();
+        HistoryFiles::forget();
+        let file = data_dir().join("port.json");
+        write_atomic(&file, b"40123").unwrap();
+        let visit = |url: &str, ts| serde_json::json!({ "title": url, "url": url, "ts": ts });
+        let old = [visit("http://127.0.0.1:8090/settings", 1), visit("http://127.0.0.1:40123/history", 2), visit("http://127.0.0.1:8090/ui", 3), visit("https://a.test/", 4), visit("wolf://localhost/about", 5)];
+        write_atomic(&HistoryFiles::visits(), serde_json::json!(old).to_string().as_bytes()).unwrap();
+
+        let server = in_process(None, false);
+        let get = |p: &str| json_of(&server.answer(&Request::from_scheme(p, true, Some(own::key()), String::new())));
+        let visited = || server.comps.history.lock().unwrap().iter().map(|h| h.url.clone()).collect::<Vec<_>>();
+        assert_eq!(server.first_tabs()[0].2, "wolf://localhost/start");
+        assert_eq!(visited(), ["https://a.test/", "http://127.0.0.1:8090/ui"]);
+        for own in ["wolf://localhost/settings", "http://127.0.0.1:40123/settings", "http://127.0.0.1:18090/start#x"] {
+            server.page_loads(1, own, false);
+        }
+        assert_eq!(visited().len(), 2);
+
+        assert_eq!(get("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")["ok"], true);
+        for bad in ["wolf%3A%2F%2Flocalhost%2Fapi%2Fhistory%2Fclear", "wolf%3A%2F%2Felsewhere%2F", "file%3A%2F%2F%2Fetc"] {
+            assert_eq!(get(&format!("/api/tabs/new?url={bad}"))["error"], "not a web address", "{bad}");
+        }
+        // By another program or on the command line, no.
+        let tabs = || server.comps.tabs.lock().unwrap().iter().map(|t| t.url.clone()).collect::<Vec<_>>();
+        let before = tabs();
+        server.told(wl_channel::Command::Open { url: Some("wolf://localhost/settings".into()), private: false }).unwrap();
+        assert_eq!(tabs()[before.len()..], ["wolf://localhost/start"], "a window, without that page");
+        // Nothing of them is written down with the open tabs.
+        get("/api/tabs/new?url=https%3A%2F%2Fkept.test%2F");
+        server.closing();
+        let saved = std::fs::read_to_string(data_dir().join("tabs.json")).unwrap();
+        assert!(saved.contains("kept.test") && !saved.contains("wolf:"), "{saved}");
+
+        // Where there is a port, none of this is known.
+        let other = no_port(None);
+        assert_eq!(json_of(&other.answer(&Request::new("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")))["error"], "not a web address");
+        assert!(other.comps.old_ports.is_empty());
+        let _ = std::fs::remove_file(file);
+        HistoryFiles::forget();
     }
 
     #[test]
@@ -3188,7 +3311,7 @@ pub(crate) mod tests {
     /// Without a port at all.
     fn no_port(shell: Option<Sender<ShellCommand>>) -> ServerHandle {
         isolate();
-        ServerHandle { port: 0, first: Vec::new(), comps: Components::with_shell(shell, "http://127.0.0.1:1/start", false) }
+        ServerHandle::new(0, "http://127.0.0.1:1/start", shell, false)
     }
 
     fn json_of(r: &Response) -> serde_json::Value {
@@ -4041,7 +4164,7 @@ pub(crate) mod tests {
         first.comps.save_visits(false);
         first.comps.record_visit("https://c.test/", "C");
         first.comps.save_visits(false);
-        assert_eq!(HistoryFiles::load(true, "-").len(), 3, "not more than once a minute");
+        assert_eq!(HistoryFiles::load(true, "-", &[]).len(), 3, "not more than once a minute");
         first.closing();
         let second = start();
         assert_eq!(urls(second.port), ["C", "https://b.test/", "A", "Imported"], "each once");
@@ -4055,10 +4178,10 @@ pub(crate) mod tests {
         assert_eq!(urls(start().port), ["Imported"]);
         get(second.port, "/api/tabs/setting/set?remember=1");
         second.closing();
-        assert_eq!(HistoryFiles::load(true, "-").len(), 5, "switched on again, it is all there");
+        assert_eq!(HistoryFiles::load(true, "-", &[]).len(), 5, "switched on again, it is all there");
         get(second.port, "/api/history/clear");
         second.closing();
-        assert!(HistoryFiles::load(true, "-").is_empty(), "cleared is cleared");
+        assert!(HistoryFiles::load(true, "-", &[]).is_empty(), "cleared is cleared");
     }
 
     #[test]

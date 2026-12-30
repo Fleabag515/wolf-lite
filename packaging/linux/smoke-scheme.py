@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Headless test of WolfLite's own pages, which come from wolf://localhost (wolf-shell/src/scheme_linux.rs):
+that they work, and that a hostile website can neither show, read nor use them, in some 90 ways.
+
+Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
+    smoke-scheme.py <path-to-wolf-shell> [<folder for screenshots>]
+Needs xdotool and ImageMagick. Uses a throwaway data folder, and WOLFLITE_TEST_HTTP to look inside.
+
+Every attack asks for a bookmark named after it. Any that is there afterwards got through."""
+import html, http.server, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.request import ProxyHandler, build_opener
+
+BIN = os.path.abspath(sys.argv[1])
+SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
+OWN = "wolf://localhost"
+direct = build_opener(ProxyHandler({}))  # (never by way of a proxy)
+fails = 0
+
+
+def check(what, ok, more=""):
+    global fails
+    fails += not ok
+    print(("PASS: " if ok else "FAIL: ") + what + ("" if ok or more == "" else f"  ({more})"), flush=True)
+
+
+def until(f, seconds=10):
+    end = time.time() + seconds
+    while not (r := f()) and time.time() < end:
+        time.sleep(0.1)
+    return r
+
+
+# ---------------------------------------------------------------- the website
+said, asked_for = [], []
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    pages = {}
+
+    def log_message(self, *a): pass
+    def do_POST(self): self.do_GET()
+    def do_OPTIONS(self): self.do_GET()
+
+    def do_GET(self):
+        body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode("utf8", "replace")
+        u = urlsplit(self.path)
+        q = dict(parse_qsl(u.query))
+        asked_for.append(u.path)
+        out, code, more = self.pages.get(u.path, "<title>a site</title>hello"), 200, {}
+        if u.path == "/said":
+            said.append(json.loads(body))
+        elif u.path == "/redirect":
+            code, more = int(q.get("code", 302)), {"Location": q["to"]}
+        out = out.encode()
+        self.send_response(code)
+        for k, v in {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(out)), "Access-Control-Allow-Origin": "*",
+                     "Access-Control-Allow-Headers": "*", "Cache-Control": "no-store", **more}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(out)
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+server.daemon_threads = True
+threading.Thread(target=server.serve_forever, daemon=True).start()
+W = f"http://127.0.0.1:{server.server_port}"
+SAY = "const say=(way,r)=>fetch('/said',{method:'POST',body:JSON.stringify({way,r:String(r)})});"
+
+
+# ---------------------------------------------------------------- WolfLite
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def magenta_png():
+    row = b"\0" + b"\xff\x00\xff" * 48
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 48, 48, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(row * 48)) + part(b"IEND", b"")
+
+
+T = tempfile.mkdtemp(prefix="wl-scheme-")
+DATA, PORT = T + "/data", free_port()
+os.makedirs(DATA + "/addons/pic")
+os.mkdir(T + "/run", 0o700)
+open(DATA + "/addons/pic/icon.png", "wb").write(magenta_png())
+json.dump([{"key": "pic", "name": "Picture", "version": "1", "icon": "icon.png", "on": True}], open(DATA + "/addons.json", "w"))
+# From a version that had a port: two of its own pages, and somebody else's
+json.dump([{"id": 1, "title": "Old settings", "url": "http://127.0.0.1:8090/settings", "ts": 1}, {"id": 2, "title": "Other", "url": "http://127.0.0.1:8090/ui", "ts": 1}], open(DATA + "/bookmarks.json", "w"))
+json.dump([{"title": "Old history", "url": "http://127.0.0.1:8090/history", "ts": 1}, {"title": "Kept", "url": "https://kept.invalid/", "ts": 2}], open(DATA + "/history.json", "w"))
+env = {k: v for k, v in os.environ.items() if k not in ("WOLFLITE_PORT", "WOLFLITE_HIDDEN")}
+env |= {"WOLFLITE_DATA_DIR": DATA, "XDG_RUNTIME_DIR": T + "/run", "WOLFLITE_TEST_HTTP": str(PORT), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
+        "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
+log = open(T + "/log", "w+")
+app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+def api(path):
+    try:
+        return json.load(direct.open(f"http://127.0.0.1:{PORT}{path}", timeout=8))
+    except Exception:
+        return {}
+
+
+def tabs(): return api("/api/tabs").get("tabs", [])
+def tab(i): return next((t for t in tabs() if t["id"] == i), {})
+def front(): return next((t for t in tabs() if t["active"]), {})
+def open_tab(url): return api("/api/tabs/new?url=" + quote(url, safe="")).get("tab_id")
+def close_tab(i): api(f"/api/tabs/close?id={i}")
+def go(i, url): api(f"/api/tabs/navigate?id={i}&url=" + quote(url, safe=""))
+def titled(i, title): return until(lambda: tab(i).get("title") == title)
+def marks(): return [b["url"] for b in api("/api/bookmarks").get("bookmarks", [])]
+def x(*a): return subprocess.run(["xdotool", *map(str, a)], capture_output=True, text=True).stdout.split()
+
+
+def click(px, py, *how):
+    """Into the window, whose corner is that of the screen."""
+    x("mousemove", px, py, "click", *(how or [1]))
+
+
+def look(part="", *how):
+    """What ImageMagick says of a part of the screen."""
+    crop = ["-crop", part, "+repage"] if part else []
+    return subprocess.run(f"import -window root png:- | convert png:- {' '.join(crop + list(how))}", shell=True, capture_output=True).stdout
+
+
+def shot(name):
+    if SHOTS:
+        subprocess.run(["import", "-window", "root", f"{SHOTS}/smoke-scheme-{name}.png"])
+
+
+def varied(part): return float(look(part, "-colorspace", "Gray", "-format", "'%[fx:standard_deviation]'", "info:") or 0)
+def has_color(part, rgb): return rgb in look(part, "-depth", "8", "-unique-colors", "txt:").decode().upper()
+
+
+try:
+    check("WolfLite starts", until(lambda: tabs(), 40))
+    until(lambda: front().get("title") == "WolfLite start", 20)
+    time.sleep(2)  # (the window's first layout, and the tab that is made ahead of time)
+
+    # ------------------------------------------------------------ its own pages work
+    check("the start page comes from the scheme", front().get("url") == OWN + "/start", front())
+    check("the toolbar's icons (SVG) are drawn", all(varied(f"24x24+{a}+50") > 0.05 for a in (12, 46, 80, 114, 1244)))
+    saved = lambda: json.load(open(DATA + "/settings.json"))["youtube"]["block_ads"] if os.path.exists(DATA + "/settings.json") else True
+    settings = open_tab(OWN + "/settings")
+    titled(settings, "WolfLite — settings")
+    time.sleep(1.2)
+    click(640, 170)
+    x("key", "--delay", "40", *["Tab"] * 13, "space")  # ("Block ads" on YouTube: clicking it would depend on the fonts)
+    check("a switch in Settings is saved (POST)", until(lambda: saved() is False))
+    settings = open_tab(OWN + "/settings")
+    titled(settings, "WolfLite — settings")
+    time.sleep(1.2)
+    n = len(tabs())
+    click(930, 172, 2)  # (the bookmarks bar is there by now)
+    check("a middle click on a link in its own page: a new tab", until(lambda: len(tabs()) == n + 1 and front().get("url") == OWN + "/start"), front())
+    n = len(tabs())
+    x("key", "ctrl+t")
+    check("Ctrl+T: the toolbar asks for a new tab", until(lambda: len(tabs()) == n + 1))
+    time.sleep(1)
+    x("type", "--delay", "40", W + "/typed")
+    x("key", "Return")
+    check("an address typed on the start page opens", until(lambda: front().get("url") == W + "/typed"), front())
+    x("key", "ctrl+d")
+    check("Ctrl+D: the toolbar makes a bookmark", until(lambda: W + "/typed" in marks()), marks())
+
+    before = look("900x36+0+2", "rgb:-")
+    behind = open_tab(W + "/polled")
+    check("the toolbar hears of a new tab by itself (long poll)", until(lambda: look("900x36+0+2", "rgb:-") != before, 5))
+
+    one = open_tab(W + "/one")
+    titled(one, "a site")
+    go(one, OWN + "/settings")
+    check("from a website to one of its own pages", titled(one, "WolfLite — settings"), tab(one))
+    act = lambda w: (time.sleep(0.7), api("/api/tabs/action?action=" + w))
+    act("back")
+    check("back to the website", until(lambda: tab(one).get("url") == W + "/one"), tab(one))
+    act("fwd")
+    check("and forward again", until(lambda: tab(one).get("url") == OWN + "/settings"), tab(one))
+    act("reload")
+    time.sleep(1)
+    check("and reloaded", titled(one, "WolfLite — settings"), tab(one))
+    go(one, W + "/one")
+    until(lambda: tab(one).get("url") == W + "/one")
+    api(f"/api/tabs/activate?id={one}")
+    time.sleep(0.7)
+    click(126, 62)
+    check("the Home button on a website", until(lambda: tab(one).get("url") == OWN + "/start"), tab(one))
+
+    page = open_tab(OWN + "/history")
+    titled(page, "WolfLite — history")
+    time.sleep(1)
+    shot("history")
+    urls = [h["url"] for h in api("/api/history").get("items", [])]
+    check("the history leaves out its own pages, old and new", "https://kept.invalid/" in urls and not any(u.startswith(OWN) or ":8090/" in u for u in urls), urls)
+    click(355, 293)  # (the title of the first)
+    check("a page in the history opens", until(lambda: tab(page).get("url", "").startswith(W)), tab(page))
+    go(page, OWN + "/bookmarks")
+    titled(page, "WolfLite — bookmarks")
+    check("a bookmark of one of its pages has the new address, another program's stays", OWN + "/settings" in marks() and "http://127.0.0.1:8090/ui" in marks(), marks())
+    time.sleep(1)
+    shot("bookmarks")
+    click(130, 101)
+    check("that bookmark, on the bar, opens the page", titled(page, "WolfLite — settings"), tab(page))
+    go(page, OWN + "/addons")
+    time.sleep(1.5)
+    shot("addons")
+    check("an add-on's picture is shown in its own page", until(lambda: has_color("1280x700+0+90", "#FF00FF"), 5))
+    for name in ("about", "import"):
+        go(page, f"{OWN}/{name}")
+        check(f"the page {name} is there", until(lambda: tab(page).get("title", "").startswith("WolfLite — ") and tab(page).get("url") == f"{OWN}/{name}"), tab(page))
+    go(page, OWN + "/api/history/clear")
+    time.sleep(1)
+    check("nothing under /api/ can be gone to, whoever asks", len(api("/api/history").get("items", [])) >= len(urls))
+
+    # ------------------------------------------------------------ WolfLite's scripts in a website
+    Site.pages["/bridge"] = "<title>bridge</title><script>" + SAY + """
+      const ask = (w, p) => __wlApi(p).then(r => say('bridge-' + w, JSON.stringify(r)));
+      onload = async () => { await ask('youtube', '/api/youtube'); await ask('decision', '/api/sb/decision?video=abc&t=1'); await ask('history', '/api/history'); await ask('mark', '/api/bookmarks/add?title=bridge&url=https://bridge.got-in.invalid/');
+        await ask('no-token', `/api/report-title?tab_id=${WL_TAB_ID}&title=X`); await ask('title', `/api/report-title?tab_id=${WL_TAB_ID}&tok=${WL_TOKEN}&title=Said+by+the+page`); say('bridge-port', String(window.WL_PORT)); }</script>"""
+    b = open_tab(W + "/bridge")
+    told = lambda: {s["way"]: s["r"] for s in said if s["way"].startswith("bridge-")}
+    until(lambda: "bridge-port" in told())
+    check("a script of WolfLite's in a page can read the YouTube settings", "click" in told().get("bridge-youtube", ""), told())
+    check("and say the title of its tab", '"ok":true' in told().get("bridge-title", "") and titled(b, "Said by the page"), told())
+    check("with its token only", told().get("bridge-no-token") == "null", told())
+    check("SponsorBlock answers only YouTube", '"skip"' not in told().get("bridge-decision", "skip"), told())
+    check("and nothing else is to be had", told().get("bridge-history") == "null" == told().get("bridge-mark"), told())
+    check("pages aren't told of a port", told().get("bridge-port") == "undefined", told())
+
+    # ------------------------------------------------------------ a hostile website
+    api("/api/popups/set?on=0")  # (that would stop some of it before it gets this far)
+
+    def to(way, route="/api/bookmarks/add"):
+        return f"{OWN}{route}?title={way}&url=https://{way}.got-in.invalid/"
+
+    def a(way, route="/api/bookmarks/add"): return html.escape(to(way, route))
+    def by(way): return html.escape("/redirect?to=" + quote(to(way), safe=""))
+
+    everything = {
+        "img": f'<img src="{a("img")}">', "script": f'<script src="{a("script")}"></script>', "css": f'<link rel=stylesheet href="{a("css")}">',
+        "iframe": f'<iframe src="{a("iframe")}"></iframe>', "video": f'<video src="{a("video")}" autoplay></video>', "object": f'<object data="{a("object")}"></object>', "embed": f'<embed src="{a("embed")}">',
+        "css-url": f'<div style="background:url({a("css-url")});width:9px;height:9px"></div>', "css-import": f'<style>@import "{to("css-import")}";</style>',
+        "font": f'<style>@font-face{{font-family:x;src:url({to("font")})}}</style><p style="font-family:x">x</p>', "prefetch": f'<link rel=prefetch href="{a("prefetch")}">',
+        "preload": f'<link rel=preload as=image href="{a("preload")}">', "svg-use": f'<svg><use href="{a("svg-use")}#x"/></svg>', "module": f'<script type=module src="{a("module")}"></script>',
+        "srcdoc": "<iframe srcdoc='" + html.escape(f'<img src="{a("srcdoc-img")}"><script>fetch({json.dumps(to("srcdoc-fetch"))},{{mode:"no-cors"}}).catch(()=>0)</script>') + "'></iframe>",
+        "sandbox": "<iframe sandbox='allow-scripts allow-forms' srcdoc='" + html.escape(f'<script>fetch({json.dumps(to("sandbox-fetch"))},{{mode:"no-cors"}}).catch(()=>0)</script>') + "'></iframe>",
+        "img-redirect": f'<img src="{by("img-redirect")}">', "iframe-redirect": f'<iframe src="{by("iframe-redirect")}"></iframe>', "script-redirect": f'<script src="{by("script-redirect")}"></script>',
+        "form-frame": f'<iframe name=ff></iframe><form id=ff target=ff method=post action="{a("form-frame")}"><input name=a value=b></form><script>ff.submit()</script>',
+        "js": "<script>" + SAY + "const O=" + json.dumps(OWN) + """;
+const T = w => `${O}/api/bookmarks/add?title=${w}&url=https://${w}.got-in.invalid/`;
+const go = (w, f) => { try { Promise.resolve(f(T(w))).then(r => say(w, r && r.type ? r.type + ' ' + r.status : r), e => say(w, e)); } catch (e) { say(w, e); } };
+go('fetch', u => fetch(u)); go('fetch-nocors', u => fetch(u, {mode:'no-cors'})); go('fetch-post', u => fetch(u, {method:'POST', body:'x'}));
+go('fetch-post-nocors', u => fetch(u, {method:'POST', mode:'no-cors', body:'x'})); go('fetch-key', u => fetch(u, {headers:{'X-Wolf-Key':'0'}}));
+go('fetch-redirect', u => fetch('/redirect?to=' + encodeURIComponent(u))); go('fetch-redirect-307', u => fetch('/redirect?code=307&to=' + encodeURIComponent(u), {method:'POST', mode:'no-cors', body:'x'}));
+for (const p of ['/settings', '/chrome', '/api.js', '/api/history', '/api/state']) go('read-fetch' + p, () => fetch(O + p).then(r => r.text()).then(t => 'READ ' + t.length));
+go('read-xhr', () => new Promise((y, n) => { const x = new XMLHttpRequest(); x.open('GET', O + '/settings'); x.onload = () => y('READ ' + x.responseText.length); x.onerror = () => n('error'); x.send(); }));
+go('xhr', u => new Promise((y, n) => { const x = new XMLHttpRequest(); x.open('POST', u); x.onload = () => y('READ'); x.onerror = () => n('error'); x.send('x'); }));
+go('beacon', u => navigator.sendBeacon(u, 'x')); go('eventsource', u => { new EventSource(u); }); go('image', u => { new Image().src = u; });
+go('websocket', () => { new WebSocket(O + '/api/state'); });
+go('worker', u => new Promise(y => { const w = new Worker(URL.createObjectURL(new Blob([`fetch("${u}",{mode:"no-cors"}).then(r=>postMessage(r.type),e=>postMessage(""+e))`]))); w.onmessage = m => y(m.data); }));
+go('worker-script', u => { new Worker(u); });
+for (const p of ['/wolf-mark.svg', '/api/addons/icon?key=pic']) go('read-picture' + p, () => new Promise((y, n) => { const i = new Image(); i.onload = () => y('READ'); i.onerror = () => n('error'); i.src = O + p; }));
+go('done', () => new Promise(y => setTimeout(y, 2500)));
+</script>""",
+    }
+    Site.pages["/everything"] = "<title>hostile</title>" + "".join(everything.values())
+    J = lambda way, route="/api/bookmarks/add": json.dumps(to(way, route))
+    page_ = lambda js, body="": f"<title>hostile</title><body>{body}<script>{SAY}{js}</script>"
+    later = lambda js, body="": page_(f"setTimeout(()=>{{{js}}},300)", body)
+    alone = {}  # each in a tab of its own
+    for kind, route in (("", "/api/bookmarks/add"), ("-page", "/settings")):
+        w = lambda name: name + kind
+        alone |= {
+            w("location"): later(f"location.href={J(w('location'), route)}"),
+            w("location-replace"): later(f"location.replace({J(w('location-replace'), route)})"),
+            w("meta-refresh"): f'<title>hostile</title><meta http-equiv=refresh content="0;url={a(w("meta-refresh"), route)}">',
+            w("form-get"): later("f.submit()", f'<form id=f action="{OWN}{route}"><input name=title value={w("form-get")}><input name=url value="https://{w("form-get")}.got-in.invalid/"></form>'),
+            w("form-post"): later("f.submit()", f'<form id=f method=post action="{a(w("form-post"), route)}"><input name=a value=b></form>'),
+            w("window-open"): later(f"window.open({J(w('window-open'), route)})"),
+            w("window-open-sized"): later(f"window.open({J(w('window-open-sized'), route)},'x','width=300,height=300')"),
+            w("blank-then-go"): later(f"const w=window.open('about:blank','y','width=300,height=300');w&&(w.location={J(w('blank-then-go'), route)})"),
+            w("site-then-go"): later(f"const w=window.open('/','s','width=300,height=300');setTimeout(()=>w&&(w.location={J(w('site-then-go'), route)}),600)"),
+            w("blank-write"): later(f"const w=window.open('','z','width=300,height=300');w&&w.document.write('<iframe src=\"'+{J(w('blank-write'), route)}+'\"></iframe>')"),
+            w("script-click"): later("a.click()", f'<a id=a href="{a(w("script-click"), route)}">x</a>'),
+            w("script-click-blank"): later("a.click()", f'<a id=a target=_blank href="{a(w("script-click-blank"), route)}">x</a>'),
+            w("download"): later("a.click()", f'<a id=a download href="{a(w("download"), route)}">x</a>'),
+        }
+    big = """onmousedown="say(location.pathname.slice(1),'clicked')" style="position:fixed;inset:0;background:#ddd;font-size:90px" """
+    Q = lambda way, route="/api/bookmarks/add": html.escape(json.dumps(to(way, route)))
+    clicked = {}
+    for kind, route in (("", "/api/bookmarks/add"), ("-page", "/settings")):
+        w = lambda name: name + kind
+        clicked |= {
+            w("user-click"): f'<a {big} href="{a(w("user-click"), route)}">click</a>',
+            w("user-click-blank"): f'<a {big} target=_blank href="{a(w("user-click-blank"), route)}">click</a>',
+            w("user-click-open"): f'<div {big} onclick="window.open({Q(w("user-click-open"), route)})">click</div>',
+            w("user-click-open-sized"): f'<div {big} onclick="window.open({Q(w("user-click-open-sized"), route)},1,\'width=300,height=300\')">click</div>',
+            w("user-middle-click"): f'<a {big} href="{a(w("user-middle-click"), route)}">click</a>',
+            w("user-ctrl-click"): f'<a {big} href="{a(w("user-ctrl-click"), route)}">click</a>',
+        }
+    for k, v in alone.items(): Site.pages["/" + k] = v
+    for k, v in clicked.items(): Site.pages["/" + k] = page_("", v)
+    Site.pages["/framed"] = f'<title>hostile</title><iframe src="{OWN}/start" style="position:fixed;inset:0;width:100%;height:100%;border:0"></iframe>'
+
+    mine = {t["id"] for t in tabs()}
+
+    def ended(way):
+        """Where the tab, and any that it opened, are now. They are closed."""
+        new = [t for t in tabs() if t["id"] not in mine]
+        wrong = [t["url"] for t in new if t["url"].lower().startswith("wolf:")]
+        # (a window that it opened has the title of the page that is in it)
+        wrong += [w for w in x("search", "--onlyvisible", "--name", "WolfLite — ")]
+        for t in new: close_tab(t["id"])
+        if wrong: shown.append((way, wrong))
+
+    shown = []
+    open_tab(W + "/everything")
+    js = lambda: {s["way"]: s["r"] for s in said}
+    check("the hostile page runs", until(lambda: "done" in js(), 20))
+    time.sleep(1)
+    ended("everything")
+    open_tab(W + "/framed")
+    time.sleep(2)
+    check("a website can't show one of its pages in a frame", look("1x1+640+500", "-depth", "8", "rgb:-") == b"\xff\xff\xff", look("1x1+640+500", "-depth", "8", "rgb:-"))
+    shot("framed")
+    ended("framed")
+    for way in alone:
+        open_tab(f"{W}/{way}")
+        time.sleep(1.5)
+        ended(way)
+    for code in (302, 307):
+        for kind, route in (("", "/api/bookmarks/add"), ("-page", "/settings")):
+            open_tab(f"{W}/redirect?code={code}&to=" + quote(to(f"redirect-{code}{kind}", route), safe=""))
+            time.sleep(1.2)
+            ended(f"redirect-{code}{kind}")
+    for way in clicked:
+        t = open_tab(f"{W}/{way}")
+        until(lambda: tab(t).get("title") == "hostile")
+        time.sleep(0.6)
+        if "ctrl" in way: x("keydown", "ctrl")
+        click(640, 600, 2 if "middle" in way else 1)
+        if "ctrl" in way: x("keyup", "ctrl")
+        time.sleep(1.2)
+        ended(way)
+    # From one of its own pages to a website that asks at once
+    Site.pages["/race"] = "<title>race</title><script>for(let i=0;i<40;i++)fetch(" + J("race") + "+i,{mode:'no-cors'}).catch(()=>0)</script>"
+    r = open_tab(OWN + "/about")
+    titled(r, "WolfLite — about")
+    go(r, W + "/race")
+    titled(r, "race")
+    time.sleep(1)
+    ended("race")
+
+    ways = [w for w in [*everything, *js(), *alone, *clicked]]
+    not_run = [w for w in [*alone, *clicked, "race", "framed"] if "/" + w not in asked_for] + [w for w in clicked if js().get(w) != "clicked"]
+    check(f"all {len(set(ways))} ways were tried", not not_run, not_run)
+    got_in = [u for u in marks() if "got-in" in u] + [str(b) for b in api("/api/bookmarks").get("bookmarks", []) if b.get("title") in ways]
+    check("none got anything done", not got_in, got_in)
+    check("none could read anything", not [w for w, r in js().items() if "READ" in r], [w for w, r in js().items() if "READ" in r])
+    check("none ended on one of its pages", not shown, shown)
+    check("WolfLite still runs", app.poll() is None and tabs())
+    api("/api/window/close")
+    try:
+        app.wait(15)
+        check("and closes", app.returncode == 0, app.returncode)
+    except subprocess.TimeoutExpired:
+        check("and closes", False)
+    log.seek(0)
+    bad = [l for l in log if "CRITICAL" in l or "panicked" in l]
+    check("no complaints from the engine", not bad, bad[:3])
+finally:
+    if fails:
+        log.seek(0)
+        print("--- its messages:\n" + log.read()[-3000:])
+        shot("failed")
+    if app.poll() is None:
+        app.kill()
+        app.wait()
+    shutil.rmtree(T, ignore_errors=True)
+print("SCHEME TEST OK" if not fails else f"SCHEME TEST FAILED ({fails})")
+sys.exit(1 if fails else 0)

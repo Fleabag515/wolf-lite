@@ -3373,6 +3373,7 @@ dependencies = [
  "gtk",
  "serde",
  "serde_json",
+ "soup3",
  "tao",
  "webkit2gtk",
  "webkit2gtk-sys",

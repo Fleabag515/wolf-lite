@@ -41,7 +41,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             bash packaging/linux/smoke.sh "$PWD/rust/target/release/wolf-shell" "$PWD/out/smoke.png"
 
-      - name: Port test (another program has port 8090)
+      - name: Port test (none is listened on, whoever has 8090)
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             bash packaging/linux/smoke-port.sh "$PWD/rust/target/release/wolf-shell" "$PWD/out/smoke-port.png"
@@ -50,6 +50,11 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             bash packaging/linux/smoke-channel.sh "$PWD/rust/target/release/wolf-shell"
+
+      - name: Own pages test (they work, and no website gets at them)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-scheme.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
 
       # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
       # (the README's download button and copy-paste lines) always gets the newest release.
