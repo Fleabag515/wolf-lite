@@ -383,11 +383,11 @@ try {
     # from this computer. Looked at with developer tools, as the page isn't ours.
     Part 'page scripts on a website' {
         Use-NewData 'website'
-        # And an add-on that changes every page. It may not get at WolfLite's own ones: the engine
+        # And an add-on that changes every page of this computer. It may not get at WolfLite's own ones: the engine
         # leaves 127.0.0.1 alone, whatever the port (see engine() in main.rs).
         $site = New-Site '127.0.0.1' 0 $html
         $addon = (New-Item -ItemType Directory -Path "$work\addon").FullName
-        [IO.File]::WriteAllText("$addon\manifest.json", '{"manifest_version":3,"name":"smoke","version":"1","content_scripts":[{"matches":["<all_urls>"],"js":["c.js"],"run_at":"document_end"}]}')
+        [IO.File]::WriteAllText("$addon\manifest.json", '{"manifest_version":3,"name":"smoke","version":"1","content_scripts":[{"matches":["http://localhost/*","http://127.0.0.1/*"],"js":["c.js"],"run_at":"document_end"}]}')
         [IO.File]::WriteAllText("$addon\c.js", 'document.title = "Changed by an add-on"')
         $env:WOLFLITE_ENGINE_ARGS = "--load-extension=$addon"
         $env:WOLFLITE_PORT = Get-FreePort
