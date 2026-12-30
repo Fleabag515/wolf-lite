@@ -37,7 +37,7 @@
 
 - **Small.** The whole browser is a single file of about 3 MB. It uses the web engine your system already has (Microsoft Edge WebView2 on Windows, WebKitGTK on Linux), so there is nothing else to download.
 - **Quick.** Ads and trackers are stopped before they are asked for, so pages full of them load sooner. A new tab is there at once, and tabs you aren't looking at take up less memory.
-- **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer. A [private window](#private-windows) keeps nothing at all, and can hide your address from the sites you visit.
+- **Private by default.** No telemetry, no account, no usage IDs. History, bookmarks and search suggestions stay on your computer. A [private window](#private-windows) keeps nothing (except what an add-on you allowed there stores itself), and can hide your address from the sites you visit.
 - **Blocking built in.** WolfLite stops requests to about 120 ad and tracking networks before they are made (Google Analytics and Tag Manager, DoubleClick, Criteo, Taboola, Outbrain and others), with no extension to find and trust. It's a short list of the big ones, kept by hand. If you want more, [add uBlock Origin](#add-ons-the-ones-made-for-firefox-included) on Windows. YouTube's ads are removed separately ([see below](#youtube-without-ads)).
 - **No pop-up ads, no forced redirects.** A click that a page misuses to open an ad, or a page that sends your tab to an ad network by itself, is stopped. The toolbar says what was blocked, with **Open it** if you did want it and **Always allow on this site** for an exception. Sign-in windows, payment pages and ordinary links work as usual. The switch and the list of exceptions are in Settings.
 - **Easy on the eyes.** Bright pages can be dimmed, at the strength you choose, without breaking their images or colors.
@@ -128,7 +128,9 @@ The **Bookmarks page** has all of them, to search and tidy up. Bookmarks importe
 
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> (or <kbd>P</kbd>) opens a second window, in violet so that you can't mix the two up. It keeps nothing: no history, cookies, logins, searches or closed tabs, and it's all gone when you close it. Only the bookmarks you add and the files you download stay.
 
-Add-ons don't run there unless you let them: tick **Also in private windows** for a password manager or a VPN on the Add-ons page. It then sees the pages in private windows. It keeps its own data, so you stay signed in to it there, apart from your other windows. Add-ons never run in a window that hides your address.
+Ad blocking, dimming and the YouTube helpers work there as in any window. Sponsor segments are skipped too, but not in a window that hides your address: asking about them would go around Tor.
+
+Add-ons (Windows) don't run there unless you let them: turn on **Allow in private windows** for one on the Add-ons page. It can then see and change the pages you open there. What it stores itself, which can include those pages, stays on this computer after the window closes, until you turn that off or remove it, and private pages are on disk until the last private window closes. An update of the add-on turns it off again. Add-ons never run in a window that hides your address.
 
 On Windows it also looks up the names of sites over an encrypted connection, so your internet provider and the Wi-Fi you're on can't read them on the way, and it blocks trackers more strictly than usual.
 
@@ -197,7 +199,7 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 |---|---|---|
 | The pages you visit | When you visit them | Requests to the blocked ad and tracking networks never go out |
 | One request for `latest.json` on GitHub, with no identifiers | About 20 seconds after start, then at most once a day | Settings → Updates |
-| The first 4 characters of a hash of the YouTube video ID, so the video itself stays private | When a YouTube video plays | Settings → SponsorBlock |
+| The first 4 characters of a hash of the YouTube video ID, so the video itself stays private | When a YouTube video plays, but not in a window that hides your address | Settings → SponsorBlock |
 | Requests for the thumbnails of videos you were watching, from YouTube's image server | When the start page shows Continue watching | Clear your history, or close WolfLite |
 | Requests to Mozilla's add-on catalogue, with no identifiers. For an add-on from the Chrome Web Store, to Google | When you open the Add-ons page, search there or add something. Once a day if you have add-ons, to look for newer versions: that one names the add-ons | Don't use add-ons; Settings → Updates turns off the daily check |
 | In a private window on Windows: the names of the sites you open, to Cloudflare or Quad9, encrypted | When you open them there | Use a normal window |

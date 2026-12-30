@@ -340,6 +340,39 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
+| `smoke-private.py` | Nothing of a private window is left; page helpers work there; a Tor window (with a stand-in for Tor) sends nothing around it |
+
+## 8b. Private windows
+
+Each is a process of its own (`go_private`), with your settings and bookmarks. The only thing in the
+data folder it may change is a bookmark: everything else goes through `write_atomic` and
+`remove_kept`, which do nothing there. `wl-demo/tests/private.rs` and `tor.rs` hold that down.
+
+| | Private | Hides your address (Tor) |
+|---|---|---|
+| Dimming, ad blocking, YouTube | Yes | Yes |
+| SponsorBlock | Yes, answers aren't written down | No, and what is saved isn't read |
+| Add-ons (Windows) | Only allowed ones | Never |
+| Engine's files, Linux | In `$XDG_RUNTIME_DIR` or `/dev/shm`, cache and HSTS too (`keep_engine_files_together`) | Same |
+| Engine's files, Windows | `private`: in memory, or on disk if an add-on is allowed; shared by all private windows | `private-tor-PID` |
+
+- **Allowing an add-on** is for one version (`private_for` in addons.json), so an update turns it
+  off. Its own data waits in `private-addons` for the next private window. Those that need
+  downloads, nativeMessaging or debugger, or whose maker says no, can't be allowed.
+- `private/with-addons` lists what the shared engine was started with. Another window gets what is
+  in it and still allowed. Each private window looks whether addons.json has changed, takes away
+  what isn't allowed any more and reloads its pages (`withdraw_addons`).
+- In doubt (a list that can't be read, a folder that can't be deleted) there are no add-ons.
+- **The port on Windows** asks for a key, which the shell gives to its own pages only
+  (`key_for_own_pages`). Without it an add-on in a normal window could open a private window's
+  port in a tab and read it. `/api/update` and `/api/window/start` need none in a normal window,
+  because 0.4.2 and before hand over through them. For tests, `WOLFLITE_TEST_KEY` sets the key,
+  only together with `WOLFLITE_PORT` and `WOLFLITE_DATA_DIR`.
+- **Known limits**: an add-on isn't told that a window is private; it may miss the first page; it
+  can send what it sees anywhere; deleting is not wiping; memory can be swapped to disk.
+- `packaging/windows/smoke-private.py` tries all of this on Windows. To do by hand: whether an add-on
+  can get `downloads` or `nativeMessaging` while it runs (`permissions.request`). If the engine
+  grants that, `why_not_private` has to look at `optional_permissions` too.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
