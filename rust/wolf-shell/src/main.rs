@@ -311,6 +311,42 @@ impl TabEntry {
         let _ = self.webview.evaluate_script(js);
     }
 
+    /// Back, forward or reload, by the engine itself. (A script in the page would do nothing
+    /// if the page may run none or its process is gone.)
+    fn act(&self, action: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            let page = self.webview.webview();
+            match action {
+                "back" => page.go_back(),
+                "fwd" => page.go_forward(),
+                _ => page.reload(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use wry::WebViewExtWindows;
+            let done = unsafe {
+                self.webview.controller().CoreWebView2().and_then(|c| match action {
+                    "back" => c.GoBack(),
+                    "fwd" => c.GoForward(),
+                    _ => c.Reload(),
+                })
+            };
+            if let Err(e) = done {
+                eprintln!("WolfLite: {action} in tab {}: {e}", self.id);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = self.webview.evaluate_script(match action {
+            "back" => "history.back()",
+            "fwd" => "history.forward()",
+            _ => "location.reload()",
+        });
+    }
+
     fn show(&mut self, visible: bool) {
         let _ = self.webview.set_visible(visible);
         if visible {
@@ -835,6 +871,9 @@ impl Win {
             id: proxy.win,
             backdrop,
             spare: None,
+            spare_token: String::new(),
+            spare_gone: Default::default(),
+            spare_used: Default::default(),
             spare_due: Instant::now() + Duration::from_secs(2),
             spare_until: Instant::now() + READY_FOR,
             server,
@@ -945,7 +984,10 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     }
     #[cfg(windows)]
     {
-        toolbar::say_when_gone(&chrome, state.proxy.clone());
+        let proxy = state.proxy.clone();
+        toolbar::when_gone(&chrome, move || {
+            let _ = proxy.send_event(wl_demo::ShellCommand::ToolbarGone);
+        });
         if private {
             addons::protect(&chrome);
         }
@@ -1107,6 +1149,7 @@ const READY_FOR: Duration = Duration::from_secs(5 * 60);
 /// (it takes up some 20 MB).
 fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
     let now = Instant::now();
+    drop_dead(state);
     if now > state.spare_until {
         if state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(state.id, s.id)) {
             state.spare = None;
@@ -1116,7 +1159,15 @@ fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
     }
 }
 
+/// The tab that is kept ready goes if its page's process has ended.
+fn drop_dead(state: &mut ShellState) {
+    if state.spare_gone.get() && state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(state.id, s.id)) {
+        state.spare = None;
+    }
+}
+
 fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
+    drop_dead(state);
     if state.spare.is_some() {
         return;
     }
@@ -1126,6 +1177,19 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
         let mut ready = TabEntry::new(id, made);
         ready.show(false);
         ready.rest(true);
+        (state.spare_gone, state.spare_used) = Default::default();
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let (gone, used, proxy) = (state.spare_gone.clone(), state.spare_used.clone(), state.proxy.clone());
+            toolbar::when_gone(&ready.webview, move || {
+                gone.set(true);
+                // It was opened just before the engine said so: its page is loaded again, once.
+                if used.take().is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id: id, url: port::own_base() + "/start" });
+                }
+            });
+        }
+        state.spare_token = token;
         state.spare = Some(ready);
         state.server.tab_is_ready(state.id, id);
     }
@@ -1255,6 +1319,11 @@ struct ShellState {
     backdrop: Backdrop,
     /// The next new tab, made already and out of sight, so that it is there at once.
     spare: Option<TabEntry>,
+    spare_token: String,
+    /// The process its page was in has ended. (Nobody would see that until it is opened.)
+    spare_gone: std::rc::Rc<std::cell::Cell<bool>>,
+    /// When it was opened, if it was.
+    spare_used: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
     /// Not before, and not after.
     spare_due: Instant,
     spare_until: Instant,
@@ -1367,7 +1436,15 @@ fn handle_command(
             }
             state.active = tab_id;
             // A new tab: the one that was kept ready for it.
-            if let Some(ready) = state.spare.take_if(|s| s.id == tab_id) {
+            if let Some(mut ready) = state.spare.take_if(|s| s.id == tab_id) {
+                if state.spare_gone.get() {
+                    // Its page's process has ended in the meantime: it would stay empty.
+                    match open_tab(tab_id, &(port::own_base() + "/start"), &state.spare_token.clone(), true, window, state) {
+                        Ok(made) => ready = TabEntry::new(tab_id, made),
+                        Err(e) => eprintln!("WolfLite: tab {tab_id} is empty: {e}"),
+                    }
+                }
+                state.spare_used.set(Some(Instant::now()));
                 tabs.insert(tab_id, ready);
                 state.spare_due = Instant::now() + Duration::from_secs(1);
                 state.spare_until = Instant::now() + READY_FOR;
@@ -1482,14 +1559,16 @@ fn handle_command(
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 entry.guard.expect(&url);
-                // (a website may not send itself there, and a script would do it in its name)
+                // (a website may not send itself there: it has to be known that this is WolfLite)
                 #[cfg(target_os = "linux")]
                 if own_page(&url).is_some() {
                     scheme_linux::send_to(&entry.webview, &url);
                     return;
                 }
-                let js = format!("location.href = {};", js_str(&url));
-                let _ = entry.webview.evaluate_script(&js);
+                // (by the engine, not a script in the page, whose process may be gone)
+                if let Err(e) = entry.webview.load_url(&url) {
+                    eprintln!("WolfLite: tab {tab_id} can't go there: {e}");
+                }
             }
         }
 
@@ -1514,14 +1593,11 @@ fn handle_command(
 
         wl_demo::ShellCommand::TabAction { tab_id, action } => {
             if let Some(entry) = tabs.get(&tab_id) {
-                let js = match action.as_str() {
-                    "back" => "history.back()",
-                    "fwd" => "history.forward()",
-                    "reload" => "location.reload()",
-                    _ => return,
-                };
+                if !["back", "fwd", "reload"].contains(&action.as_str()) {
+                    return;
+                }
                 entry.guard.expect("");
-                let _ = entry.webview.evaluate_script(js);
+                entry.act(&action);
             }
         }
 
