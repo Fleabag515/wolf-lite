@@ -817,6 +817,13 @@ impl Components {
         serde_json::json!({ "wolflite": APP_VERSION })
     }
 
+    /// The bookmarks, to be shown: as they are now, whichever WolfLite changed them.
+    fn marks(&self) -> std::sync::MutexGuard<'_, bookmarks::Bookmarks> {
+        let mut bs = self.bookmarks.lock().unwrap();
+        bs.refresh();
+        bs
+    }
+
     fn change_bookmark(&self, b: &wl_channel::Bookmark) -> serde_json::Value {
         use wl_channel::Change;
         let (title, url) = (b.title.as_deref(), b.url.as_deref());
@@ -1035,7 +1042,7 @@ impl Components {
     }
 
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
-        let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
+        let (bar, marks) = (self.marks_bar(), self.marks().rev);
         serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win) })
     }
 
@@ -1074,7 +1081,7 @@ impl Components {
     /// Does the bookmarks bar show?
     fn marks_bar(&self) -> bool {
         let chosen = self.settings.lock().unwrap().bookmarks_bar;
-        chosen.unwrap_or_else(|| !self.bookmarks.lock().unwrap().tree().is_empty())
+        chosen.unwrap_or_else(|| !self.marks().tree().is_empty())
     }
 
     /// The open tabs, each with the address to show for it.
@@ -1612,6 +1619,31 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 ///    and saving to that file is refused for this run.
 /// A UTF-8 byte-order mark is accepted.
 pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> T {
+    match read_json(path) {
+        Ok(v) => v.unwrap_or_default(),
+        Err(Unreadable::Not(e)) => {
+            eprintln!("WolfLite: cannot read {}: {e}; leaving it untouched", path.display());
+            blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            T::default()
+        }
+        Err(Unreadable::Broken(why)) => {
+            quarantine(path, &why);
+            T::default()
+        }
+    }
+}
+
+/// Why a data file could not be read.
+#[derive(Debug)]
+enum Unreadable {
+    /// It could not be opened or read.
+    Not(String),
+    /// There is something else in it.
+    Broken(String),
+}
+
+/// What [`load_json`] reads. None: the file is missing or empty.
+fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Option<T>, Unreadable> {
     let mut bytes = None;
     for attempt in 0..3 {
         match std::fs::read(path) {
@@ -1619,28 +1651,18 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
                 bytes = Some(b);
                 break;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) if attempt < 2 => std::thread::sleep(Duration::from_millis(60)),
-            Err(e) => {
-                eprintln!("WolfLite: cannot read {}: {e}; leaving it untouched", path.display());
-                blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
-                return T::default();
-            }
+            Err(e) => return Err(Unreadable::Not(e.to_string())),
         }
     }
     let bytes = bytes.unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim().is_empty() {
-        return T::default();
+        return Ok(None);
     }
-    match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(e) => {
-            quarantine(path, &e.to_string());
-            T::default()
-        }
-    }
+    serde_json::from_str(text).map(Some).map_err(|e| Unreadable::Broken(e.to_string()))
 }
 
 fn quarantine(path: &std::path::Path, why: &str) {
@@ -1701,14 +1723,20 @@ pub fn opened_from() -> Option<u16> {
 }
 /// Has the window it was opened from make this change, if that is still open. `path`: the same
 /// as a request, for one without a channel.
-fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Option<serde_json::Value> {
+fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Result<serde_json::Value, wl_channel::Failed> {
+    use wl_channel::Failed;
     let patience = Duration::from_secs(3);
     if let Some(channel) = OPENER.get() {
-        return wl_channel::ask(channel, &wl_channel::Command::Bookmark(change.clone()), patience).ok();
+        return wl_channel::ask(channel, &wl_channel::Command::Bookmark(change.clone()), patience);
     }
     let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().ok()?;
-    serde_json::from_str(&answer.into_string().ok()?).ok()
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().map_err(|e| match e {
+        wl_net::ureq::Error::Status(..) => Failed::Refused(e.to_string()),
+        _ if e.kind() == wl_net::ureq::ErrorKind::ConnectionFailed => Failed::NotTold(std::io::Error::other(e.to_string())),
+        _ => Failed::NoAnswer(std::io::Error::other(e.to_string())),
+    })?;
+    let answer = answer.into_string().map_err(Failed::NoAnswer)?;
+    serde_json::from_str(&answer).map_err(|e| Failed::NoAnswer(e.into()))
 }
 
 /// This build's version (workspace version).
@@ -2380,7 +2408,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         "/api/bookmarks" => {
             let on = comps.marks_bar();
-            let bs = comps.bookmarks.lock().unwrap();
+            let bs = comps.marks();
             json_ok(serde_json::json!({ "bookmarks": bs.tree(), "bar": on }))
         }
 
@@ -2405,11 +2433,22 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 before: num("before"),
             };
             // A bookmark is something to keep, from a private window too: the window it was
-            // opened from makes the change. If that one is closed, it is made here.
+            // opened from makes the change. If that one is closed, or doesn't do it, it is made
+            // here; that window reads the file again before it shows or changes anything.
             if is_private() {
-                if let Some(answer) = ask_opener(&change, &req.path) {
-                    comps.bookmarks.lock().unwrap().reload();
-                    return json_ok(answer);
+                use wl_channel::Failed;
+                let before = comps.marks().tree().to_vec();
+                match ask_opener(&change, &req.path) {
+                    Ok(answer) => return json_ok(answer),
+                    Err(Failed::NotTold(_)) => {}
+                    Err(e) => {
+                        eprintln!("WolfLite: the window this one was opened from did not save a bookmark ({e}), so this one does");
+                        // It may have done so just now, only too late to say it.
+                        let made = matches!(e, Failed::NoAnswer(_)).then(|| comps.bookmarks.lock().unwrap().made_meanwhile(&before, &change)).flatten();
+                        if let Some(id) = made {
+                            return json_ok(serde_json::json!({ "ok": true, "id": id }));
+                        }
+                    }
                 }
             }
             json_ok(comps.change_bookmark(&change))
@@ -2429,7 +2468,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         }
 
         "/api/bookmarks/check" => {
-            let bs = comps.bookmarks.lock().unwrap();
+            let bs = comps.marks();
             let it = bs.of(query_get(&params, "url").unwrap_or(""));
             json_ok(serde_json::json!({ "bookmarked": it.is_some(), "id": it.map(|b| b.0.id), "title": it.map(|b| &b.0.title), "in": it.map(|b| b.1) }))
         }
@@ -2486,7 +2525,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let q = query_get(&params, "q").unwrap_or("");
             let local = {
                 let history = comps.history.lock().unwrap();
-                let bookmarks = comps.bookmarks.lock().unwrap();
+                let bookmarks = comps.marks();
                 let tabs = comps.shown_tabs();
                 suggest::local(q, &history, &bookmarks.all(), &tabs, now_secs())
             };

@@ -1,11 +1,16 @@
 //! Bookmarks, in folders that can hold folders. `bookmarks.json` in the data folder is the
 //! tree as it is; a plain list, as WolfLite wrote it before there were folders, is one too.
+//!
+//! Several WolfLite processes use that file (each private window is one). So a change is made to
+//! what the file holds at that moment, not to what this process read some time ago, and only one
+//! process does that at a time: it holds a lock on `bookmarks.lock` meanwhile.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{clean_text, data_dir, is_openable_url, load_json, now_secs, own, write_file};
+use crate::{clean_text, data_dir, is_openable_url, is_private, load_json, now_secs, own, quarantine, read_json, write_file, Unreadable};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,12 +35,46 @@ pub struct Bookmarks {
     pub rev: u64,
     /// See [`own::old_page`]. Empty where WolfLite's own pages don't have a scheme.
     old_ports: Vec<u16>,
+    /// The file as it was when it was last read or written here. None: there was none.
+    seen: Option<Stamp>,
 }
+
+/// When a file was written, and its size: whether it is still the same one.
+type Stamp = (SystemTime, u64);
+
+/// How long to wait for another WolfLite that is saving a bookmark.
+const TO_SAVE: Duration = Duration::from_secs(5);
 
 type List = Vec<Bookmark>;
 
 fn path() -> std::path::PathBuf {
     data_dir().join("bookmarks.json")
+}
+fn stamp() -> Option<Stamp> {
+    let m = std::fs::metadata(path()).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// Waits until no other process changes the bookmarks. They can as soon as this is dropped.
+fn lock() -> Result<Option<std::fs::File>, String> {
+    use std::fs::TryLockError as E;
+    let since = Instant::now();
+    // (The file stays: deleting it would let two have a lock, on two files of that name.)
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data_dir().join("bookmarks.lock"));
+    let failed = match file {
+        Ok(f) => loop {
+            match f.try_lock() {
+                Ok(()) => return Ok(Some(f)),
+                Err(E::WouldBlock) if since.elapsed() < TO_SAVE => std::thread::sleep(Duration::from_millis(10)),
+                Err(E::WouldBlock) => return Err("could not save bookmarks: another WolfLite window is busy with them".into()),
+                Err(E::Error(e)) => break e,
+            }
+        },
+        Err(e) => e,
+    };
+    // Some network folders have no locks. A bookmark can be saved there all the same.
+    eprintln!("WolfLite: bookmarks.lock: {failed}");
+    Ok(None)
 }
 
 /// Gives an id to each that has none, or one that came before.
@@ -62,6 +101,10 @@ fn find(list: &mut List, id: u64) -> Option<&mut Bookmark> {
         }
     }
     None
+}
+
+fn get(list: &[Bookmark], id: u64) -> Option<&Bookmark> {
+    list.iter().find_map(|b| if b.id == id { Some(b) } else { get(b.items.as_deref().unwrap_or_default(), id) })
 }
 
 /// Takes it out, wherever it is.
@@ -94,16 +137,67 @@ fn renew(list: &mut [Bookmark], old_ports: &[u16]) {
 impl Bookmarks {
     /// (What `renew` changes is written down with the next change that is yours.)
     pub fn load(old_ports: Vec<u16>) -> Self {
-        let mut b = Bookmarks { list: load_json(&path()), old_ports, ..Default::default() };
-        renew(&mut b.list, &b.old_ports);
-        b.last_id = highest(&b.list);
-        number(&mut b.list, &mut HashSet::new(), &mut b.last_id);
+        let mut b = Bookmarks { seen: stamp(), old_ports, ..Default::default() };
+        b.take_over(load_json(&path()));
+        b.rev = 0;
         b
     }
 
-    /// Reads them again: another WolfLite changed them.
-    pub fn reload(&mut self) {
-        *self = Bookmarks { rev: self.rev + 1, ..Self::load(std::mem::take(&mut self.old_ports)) };
+    /// This is what the file holds.
+    fn take_over(&mut self, mut list: List) {
+        renew(&mut list, &self.old_ports);
+        // Every process gives the same ids to those without one, whatever it gave out before.
+        let mut last = highest(&list);
+        number(&mut list, &mut HashSet::new(), &mut last);
+        self.last_id = last.max(self.last_id);
+        if list != self.list {
+            self.list = list;
+            self.rev += 1;
+        }
+    }
+
+    /// Reads them again. If the file is gone, or can't be read, they stay as they are.
+    fn reload(&mut self) -> Result<(), Unreadable> {
+        let seen = stamp();
+        match read_json(&path()) {
+            Ok(Some(list)) => self.take_over(list),
+            Ok(None) => {}
+            // (Not read over and over: it stays like that until somebody writes it.)
+            Err(Unreadable::Broken(why)) => {
+                self.seen = seen;
+                return Err(Unreadable::Broken(why));
+            }
+            Err(e) => return Err(e),
+        }
+        self.seen = seen;
+        Ok(())
+    }
+
+    /// Reads them again if another WolfLite has changed them. To be called before they are shown.
+    pub fn refresh(&mut self) {
+        let now = stamp();
+        if now.is_some() && now != self.seen {
+            let _ = self.reload();
+        }
+    }
+
+    /// Has another process, which was asked for this change and did not answer, made it? (Those
+    /// that would not come out the same if they were made twice.) `before`: the tree when it was asked.
+    pub(crate) fn made_meanwhile(&mut self, before: &[Bookmark], b: &wl_channel::Bookmark) -> Option<u64> {
+        use wl_channel::Change;
+        self.refresh();
+        match b.change {
+            Change::Remove => b.id.filter(|id| get(before, *id).is_some() && get(&self.list, *id).is_none()),
+            Change::Folder => {
+                let title = clean_text(b.title.as_deref()?, 100);
+                let inside = match b.folder.unwrap_or(0) {
+                    0 => &self.list,
+                    id => get(&self.list, id)?.items.as_ref()?,
+                };
+                inside.iter().find(|f| f.items.is_some() && f.title == title && get(before, f.id).is_none()).map(|f| f.id)
+            }
+            _ => None,
+        }
     }
 
     /// The tree.
@@ -145,17 +239,34 @@ impl Bookmarks {
         self.last_id
     }
 
-    /// Makes a change and saves it. If either fails, everything stays as it was.
-    fn change<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, String>) -> Result<R, String> {
+    /// Makes a change to what the file holds now, and saves it. If either fails, everything stays
+    /// as it was. `ids`: those the change is about.
+    fn change<R>(&mut self, ids: &[u64], f: impl FnOnce(&mut Self) -> Result<R, String>) -> Result<R, String> {
+        let _lock = lock()?;
+        let shown = |me: &Self, id| get(&me.list, id).map(|b| (b.ts, b.items.is_some()));
+        let meant: Vec<_> = ids.iter().map(|id| shown(self, *id)).collect();
+        match self.reload() {
+            Ok(()) => {}
+            // Set aside, as when WolfLite starts. (A private window leaves that to the others.)
+            Err(Unreadable::Broken(why)) if !is_private() => quarantine(&path(), &why),
+            Err(Unreadable::Broken(why) | Unreadable::Not(why)) => return Err(format!("could not save bookmarks: the file can't be read: {why}")),
+        }
+        // Another process may have given the same id to something else.
+        if ids.iter().zip(meant).any(|(id, m)| m.is_some() && shown(self, *id).is_some_and(|now| Some(now) != m)) {
+            return Err("it is gone".into());
+        }
         let before = self.list.clone();
         let done = f(self).and_then(|r| {
-            let file = serde_json::to_vec_pretty(&self.list).map_err(|e| e.to_string())?;
-            write_file(&path(), &file).map_err(|e| format!("could not save bookmarks: {e}"))?;
+            if self.list != before {
+                let file = serde_json::to_vec_pretty(&self.list).map_err(|e| e.to_string())?;
+                write_file(&path(), &file).map_err(|e| format!("could not save bookmarks: {e}"))?;
+                self.seen = stamp();
+                self.rev += 1;
+            }
             Ok(r)
         });
-        match done {
-            Ok(_) => self.rev += 1,
-            Err(_) => self.list = before,
+        if done.is_err() {
+            self.list = before;
         }
         done
     }
@@ -167,14 +278,15 @@ impl Bookmarks {
 
     /// The same, before the bookmark `before` (0: at the end; None: first).
     pub fn add_at(&mut self, title: &str, url: &str, folder: u64, before: Option<u64>) -> Result<u64, String> {
-        if let Some((b, _)) = self.of(url) {
-            return Ok(b.id);
-        }
-        if !self.may_be_one(url) {
-            return Err("not a web address".into());
-        }
+        let good = self.may_be_one(url);
         let title = Some(clean_text(title, 200)).filter(|t| !t.is_empty()).unwrap_or_else(|| url.to_string());
-        self.change(|me| {
+        self.change(&[folder], |me| {
+            if let Some((b, _)) = me.of(url) {
+                return Ok(b.id);
+            }
+            if !good {
+                return Err("not a web address".into());
+            }
             let id = me.new_id();
             let list = me.folder(folder)?;
             let at = before.map_or(0, |b| list.iter().position(|x| x.id == b).unwrap_or(list.len()));
@@ -186,7 +298,7 @@ impl Bookmarks {
     /// A new folder, first in `folder`.
     pub fn add_folder(&mut self, title: &str, folder: u64) -> Result<u64, String> {
         let title = Some(clean_text(title, 100)).filter(|t| !t.is_empty()).ok_or("a folder needs a name")?;
-        self.change(|me| {
+        self.change(&[folder], |me| {
             let id = me.new_id();
             me.folder(folder)?.insert(0, Bookmark { id, title, url: String::new(), ts: now_secs(), items: Some(Vec::new()) });
             Ok(id)
@@ -196,7 +308,7 @@ impl Bookmarks {
     /// Gives a bookmark or folder another name, or a bookmark another address.
     pub fn edit(&mut self, id: u64, title: Option<&str>, url: Option<&str>) -> Result<u64, String> {
         let good = url.is_none_or(|u| self.may_be_one(u));
-        self.change(|me| {
+        self.change(&[id], |me| {
             let b = find(&mut me.list, id).ok_or("it is gone")?;
             if let Some(t) = title.map(|t| clean_text(t, 200)).filter(|t| !t.is_empty()) {
                 b.title = t;
@@ -213,7 +325,7 @@ impl Bookmarks {
 
     /// A folder goes with everything in it.
     pub fn remove(&mut self, id: u64) -> Result<u64, String> {
-        self.change(|me| take(&mut me.list, id).map(|b| b.id).ok_or_else(|| "it is gone".into()))
+        self.change(&[id], |me| take(&mut me.list, id).map(|b| b.id).ok_or_else(|| "it is gone".into()))
     }
 
     /// Puts it in `folder`, before the bookmark `before` (0: at the end).
@@ -221,7 +333,7 @@ impl Bookmarks {
         if id == before {
             return Ok(id);
         }
-        self.change(|me| {
+        self.change(&[id, folder], |me| {
             // Taken out first: a folder can't be put into itself, it isn't there any more then.
             let b = take(&mut me.list, id).ok_or("it is gone")?;
             let list = me.folder(folder)?;
@@ -233,12 +345,9 @@ impl Bookmarks {
 
     /// Adds what another browser had, in folders of the same names. Returns how many were new.
     pub fn import(&mut self, items: Vec<wl_import::Item>) -> Result<usize, String> {
-        let mut have: HashSet<String> = self.all().iter().map(|b| b.url.clone()).collect();
-        let new: Vec<_> = items.into_iter().filter(|i| have.insert(i.url.clone())).collect();
-        if new.is_empty() {
-            return Ok(0);
-        }
-        self.change(|me| {
+        self.change(&[], |me| {
+            let mut have: HashSet<String> = me.all().iter().map(|b| b.url.clone()).collect();
+            let new: Vec<_> = items.into_iter().filter(|i| have.insert(i.url.clone())).collect();
             for i in &new {
                 let mut folder = 0;
                 for name in i.folder.iter().map(|n| clean_text(n, 100)).filter(|n| !n.is_empty()) {
@@ -352,7 +461,7 @@ mod tests {
         let new = ["wolf://localhost/settings#dim", "wolf://localhost/history", "http://127.0.0.1:8090/ui"];
         assert_eq!(urls(&b), new);
         assert_eq!(std::fs::read_to_string(path()).unwrap(), old, "an older WolfLite can still use the file");
-        b.reload();
+        b.reload().unwrap();
         assert_eq!(urls(&b), new);
         b.add("About", "wolf://localhost/about", 0).unwrap();
         assert!(b.add("x", "wolf://localhost/api/history/clear", 0).is_err() && b.edit(1, None, Some("wolf://elsewhere/")).is_err());
@@ -362,6 +471,96 @@ mod tests {
         let mut b = Bookmarks::load(Vec::new());
         assert_eq!(urls(&b)[0], "http://127.0.0.1:8090/settings#dim");
         assert!(b.add("About", "wolf://localhost/about", 0).is_err());
+    }
+
+    #[test]
+    fn a_change_is_made_to_what_the_file_holds_now() {
+        let (_turn, mut main) = empty();
+        let old = main.add("old", "https://old.test/", 0).unwrap();
+        let mut private = Bookmarks::load(Vec::new());
+        // One is added and one removed; the other process knows nothing of it.
+        main.add("new", "https://new.test/", 0).unwrap();
+        main.remove(old).unwrap();
+        private.add("mine", "https://mine.test/", 0).unwrap();
+        assert_eq!(show(private.tree()), "mine new", "nothing is lost, and what was removed stays away");
+        assert!(private.edit(old, Some("back"), None).is_err());
+        let rev = main.rev;
+        main.refresh();
+        assert_eq!((show(main.tree()).as_str(), main.rev > rev), ("mine new", true), "seen, and the toolbar is told");
+        let rev = main.rev;
+        main.refresh();
+        assert_eq!(main.rev, rev, "only once");
+        // Bookmarked in both: it is there once.
+        private.add("p", "https://both.test/", 0).unwrap();
+        main.add("m", "https://both.test/", 0).unwrap();
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "p mine new");
+    }
+
+    #[test]
+    fn an_id_that_another_process_gave_to_something_else_is_not_taken_for_the_first() {
+        let (_turn, mut b) = empty();
+        let id = b.add("a", "https://a.test/", 0).unwrap();
+        std::fs::write(path(), format!(r#"[{{"id":{id},"title":"other","url":"https://other.test/","ts":7}}]"#)).unwrap();
+        assert_eq!(b.remove(id).unwrap_err(), "it is gone");
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "other");
+        // Those without an id get the same one each time.
+        std::fs::write(path(), r#"[{"title":"x","url":"https://x.test/"},{"title":"y","url":"https://y.test/"}]"#).unwrap();
+        let mut b = Bookmarks::load(Vec::new());
+        b.edit(2, Some("why"), None).unwrap();
+        b.edit(1, Some("ex"), None).unwrap();
+        assert_eq!(show(b.tree()), "ex why");
+    }
+
+    #[test]
+    fn a_file_that_is_gone_or_broken_does_not_take_the_bookmarks_with_it() {
+        let (_turn, mut b) = empty();
+        b.add("a", "https://a.test/", 0).unwrap();
+        std::fs::remove_file(path()).unwrap();
+        b.refresh();
+        b.add("b", "https://b.test/", 0).unwrap();
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "b a");
+        std::fs::write(path(), "[{\"title\":\"cut o").unwrap();
+        b.refresh();
+        assert_eq!(show(b.tree()), "b a");
+        b.add("c", "https://c.test/", 0).unwrap();
+        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "c b a");
+        let aside = || std::fs::read_dir(data_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("bookmarks.json.corrupt-")).collect::<Vec<_>>();
+        assert_eq!(aside().len(), 1, "the broken file is kept");
+        aside().iter().for_each(|e| std::fs::remove_file(e.path()).unwrap());
+    }
+
+    #[test]
+    fn many_at_once_lose_nothing() {
+        let (_turn, _) = empty();
+        // (each with a list and a lock of its own, like a process)
+        let all: Vec<_> = ["m", "p"].into_iter().map(|who| std::thread::spawn(move || {
+            let mut b = Bookmarks::load(Vec::new());
+            for i in 0..20 {
+                b.add(&format!("{who}{i}"), &format!("https://{who}{i}.test/"), 0).unwrap();
+            }
+        })).collect();
+        all.into_iter().for_each(|t| t.join().unwrap());
+        let b = Bookmarks::load(Vec::new());
+        let ids: HashSet<u64> = b.tree().iter().map(|b| b.id).collect();
+        assert_eq!((b.tree().len(), ids.len()), (40, 40));
+    }
+
+    #[test]
+    fn what_another_process_did_without_saying_so_is_not_done_twice() {
+        use wl_channel::{Bookmark as Asked, Change};
+        let (_turn, mut main) = empty();
+        let (a, b) = (main.add("a", "https://a.test/", 0).unwrap(), main.add("b", "https://b.test/", 0).unwrap());
+        main.add_folder("New", 0).unwrap();
+        let mut private = Bookmarks::load(Vec::new());
+        let before = private.tree().to_vec();
+        let ask = |change, id, title: &str| Asked { change, id, title: Some(title.into()), url: None, folder: None, before: None };
+        assert_eq!(private.made_meanwhile(&before, &ask(Change::Remove, Some(a), "")), None);
+        assert_eq!(private.made_meanwhile(&before, &ask(Change::Folder, None, "New")), None, "that one was there before");
+        main.remove(a).unwrap();
+        assert_eq!(private.made_meanwhile(&before, &ask(Change::Remove, Some(a), "")), Some(a));
+        assert_eq!(private.made_meanwhile(&before, &ask(Change::Remove, Some(b), "")), None);
+        let f = main.add_folder("New", 0).unwrap();
+        assert_eq!(private.made_meanwhile(&before, &ask(Change::Folder, None, "New")), Some(f));
     }
 
     #[test]
