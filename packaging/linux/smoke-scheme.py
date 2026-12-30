@@ -91,6 +91,9 @@ def tone_wav():
     return base64.b64encode(out.getvalue()).decode()
 
 
+# A VP8 video of a few frames, without a sound track.
+NO_VOICE = "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJfEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEMTbuMU6uEHFO7a1OsggJJ7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECfQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhA7msoDgibCBELqBEJqBAhJUw2fQc3PNY8CLY8WIAAAAAAAAAAFnyJhFo4dFTkNPREVSRIeLTGF2YyBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAyLjAwMDAwMDAwMAAfQ7Z1QOLngQCjvIEAAICwAgCdASoQABAAAEcIhYWIhYSIAgICdaoD+AIM/SgA/v9NEv/8WFfxYV/FhX/xYV/8/M7txfzmAKOVgQD6ALEBAAUQrAAYABhYL/QACAAAo5WBAfQAsQEABRCsABgAGFgv9AAIAACjlYEC7gCxAQAFEKwAGAAYWC/0AAgAAKOVgQPoALEBAAUQrAAYABhYL/QACAAAo5WBBOIAsQEABRCsABgAGFgv9AAIAACjlYEF3ACxAQAFEKwAGAAYWC/0AAgAAKOVgQbWALEBAAUQEBRgAGFgv9AAIAAAHFO7a5G7j7OBALeK94EB8YIBYfCBAw=="
+
 T = tempfile.mkdtemp(prefix="wl-scheme-")
 DATA, PORT = T + "/data", free_port()
 os.makedirs(DATA + "/addons/pic")
@@ -206,6 +209,23 @@ try:
     api("/api/tabs/action?action=back")
     titled(t, "hushed")
     check("nor after going back to it", still(t, False, False), heard(t))
+    TONE = f'loop src="data:audio/wav;base64,{tone_wav()}"></audio>'
+    Site.pages["/framed-hushed"] = "<title>framed-hushed</title><iframe src=/hushed></iframe>"
+    Site.pages["/loud"] = "<title>loud</title><audio autoplay " + TONE
+    Site.pages["/frame-goes"] = "<title>frame-goes</title><audio muted autoplay " + TONE + "<iframe src=/loud onload=\"setTimeout(()=>{this.onload=()=>document.title='frame-gone';this.src='/silent'},4000)\"></iframe>"
+    Site.pages["/unused"] = "<title>unused</title><script>const c=new AudioContext()</script><audio muted autoplay " + TONE
+    Site.pages["/novoice"] = f'<title>novoice</title><video autoplay loop src="data:video/webm;base64,{NO_VOICE}"></video>'
+    Site.pages["/hides"] = "<title>hides</title><script>Object.defineProperty(HTMLMediaElement.prototype,'muted',{get(){return true},set(){}})</script><audio autoplay " + TONE
+    Site.pages["/makes-up"] = """<title>makes-up</title><script>const v=document.createElement('video');for(const [k,to] of Object.entries({paused:false,ended:false,muted:false,volume:1,readyState:4}))Object.defineProperty(v,k,{get:()=>to});
+      onload=()=>{document.body.append(v);v.dispatchEvent(new Event('play'));v.dispatchEvent(new Event('playing'))}</script>"""
+    for page, why in (("/framed-hushed", "nor in a frame"), ("/unused", "nor next to WebAudio that isn't used"), ("/novoice", "nor is a video without a sound track"), ("/makes-up", "nor one that a page makes up")):
+        tone_in(t, page)
+        check(why, still(t, False, False) and still(t, False, False), heard(t))
+    tone_in(t, "/hides")
+    check("a page can't hide its sound", is_(t, True, False) and still(t, True, False), heard(t))
+    tone_in(t, "/frame-goes")
+    check("sound in a frame counts", is_(t, True, False) and still(t, True, False), heard(t))
+    check("until another page is in the frame", titled(t, "frame-gone") and is_(t, False, False) and still(t, False, False), heard(t))
     close_tab(t)
     until(lambda: front().get("id") == 1)
     time.sleep(1)
@@ -432,6 +452,24 @@ go('done', () => new Promise(y => setTimeout(y, 2500)));
     check("none muted a tab", heard(1) == (False, False), heard(1))
 
     # ------------------------------------------------------------ sound, in other windows
+    def opener(own, small):
+        Site.pages["/opens"] = f"""<title>opens</title>{own}<button style="position:fixed;inset:0;width:100%" onclick="const w=window.open('{small}','p','width=400,height=300');setTimeout(()=>w.close(),5000)">x</button>"""
+        i = open_tab(W + "/opens")
+        titled(i, "opens")
+        time.sleep(1.5)
+        return i
+    def small_there(name): return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{name}$"], capture_output=True).stdout.strip() != b""
+    for own, small, name, before, open_, why in (("", "/loud", "loud", False, True, "a small window's sound counts as its tab's, while it is there"), ("<audio autoplay " + TONE, "/hushed", "hushed", True, True, "a silent one takes nothing from a tab that plays"), ("<audio muted autoplay " + TONE, "/silent", "silent", False, False, "nor adds to one that doesn't")):
+        t = opener(own, small)
+        was = heard(t)
+        click(300, 600)
+        shown_ = until(lambda: small_there(name), 4)
+        time.sleep(1.5)
+        with_it = heard(t)
+        until(lambda: not small_there(name))
+        after = still(t, before, False)
+        check(why, shown_ and was == (before, False) and with_it == (open_, False) and after, (shown_, was, with_it, heard(t)))
+        close_tab(t)
     t = open_tab(W + "/tone")
     titled(t, "tone")
     mute(t, 1)

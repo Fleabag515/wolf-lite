@@ -106,7 +106,7 @@ Only addresses, titles and how far each video got are kept, on your computer. Cl
 - **<kbd>Ctrl</kbd>+<kbd>N</kbd>** opens another window, and so does starting WolfLite once more. History, bookmarks and settings are the same in all of them.
 - **Right-click WolfLite's icon** in the taskbar or the dock for **New window** and **New private window**.
 - **Right-click a tab** to move it to a window of its own, duplicate it, or close the others.
-- **Mute a tab** with the speaker that appears on it while it plays sound, from its right-click menu, or with <kbd>Ctrl</kbd>+<kbd>M</kbd>. On Windows this needs WebView2 97 or newer, which Windows keeps up to date by itself.
+- **Mute a tab** with the speaker that appears on it while it plays sound, from its right-click menu, or with <kbd>Ctrl</kbd>+<kbd>M</kbd>. On Windows this needs WebView2 97 or newer, which Windows keeps up to date by itself. Small windows that a site opens are muted along with its tab on Linux, but not on Windows. On Linux the speaker can also show for a site that plays a silent video while it keeps its audio system running, or during a call.
 - **Drag a tab** to sort it, drop it into another WolfLite window, or drag it out for a new window. In a private window, dragging only sorts the tabs.
 - WolfLite opens where you left it and as big as it was. After an update, every window comes back with its tabs.
 

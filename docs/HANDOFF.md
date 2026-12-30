@@ -345,9 +345,21 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 
 `TabInfo.sound` and `.muted` (in memory only), `/api/tabs/mute?id=&on=`, `ShellCommand::MuteTab`
 and `wolf-shell/src/sound.rs`. WebKitGTK says that media a page muted itself plays, and is one
-change behind with the volume, so on Linux `assets/sound.js` in each page sets it right; it leans
-towards showing a speaker too many. Don't ask the page with a script instead: that counts as a
-click for the pop-up blocker. On Windows it is WebView2's own event (version 97 or newer; without
+change behind with the volume, so on Linux `assets/sound.js` in each page and frame says how it is
+with its own media (the pages' scripts can't change what it says), and `plays` in `sound.rs` puts
+that together with the engine's word. In doubt it shows a speaker too many: a muted video in a
+shadow root that starts by `autoplay`, or next to WebAudio that is on and connected (even if it is
+silent just then) or during a call. One can be missing only if all media the script sees is muted
+and something it can't see (`autoplay` outside the document or in a shadow root) plays.
+
+A small window that a page opens (`script_window`) shares the tab's scripts and message channel;
+WebKit 2.52 does that even if it is given a user content manager of its own. So on Linux it counts
+as the tab's: its sound shows on the tab, and it is muted with it. A page can't be asked which
+window it is in, so when a small window closes, `forget` drops what was heard of since it opened.
+On Windows small windows are the engine's own and aren't muted with the tab.
+
+Don't ask the page with a script instead of sound.js: that counts as a click for the pop-up
+blocker. On Windows the sound of a tab is WebView2's own event (version 97 or newer; without
 it the toolbar offers nothing). **Windows has only been compiled.** To check there: that the mute
 survives going to another site, a reload and a crash (if not, call `sound::mute` again from the
 page-load handler), that a video the page muted shows no speaker, and Ctrl+M in both split panes.
