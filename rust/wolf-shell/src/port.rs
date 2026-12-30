@@ -235,7 +235,7 @@ pub fn give_up(why: &io::Error) -> ! {
     let text = match asked_for().filter(|_| !cfg!(target_os = "linux")) {
         _ if too_long => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
         Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
-        _ if cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer.\n\nWait a moment and try again. If that doesn't help and you see no WolfLite window, log out and in again.\n\n({why})"),
+        _ if cfg!(target_os = "linux") => format!("WolfLite is already open, but it can't be reached: it does not answer.\n\nClose the WolfLite that is open, then try again. If you see no WolfLite window, wait a moment and try again, or log out and in again.\n\n({why})"),
         None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
     };
     eprintln!("{title}: {text}");

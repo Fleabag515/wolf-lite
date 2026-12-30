@@ -1,7 +1,7 @@
 #!/bin/bash
 # Headless test of how WolfLite's processes find and ask each other (rust/wl-channel): a second
 # start, private windows, one that takes the place of another, and a WolfLite that was killed,
-# is busy, hangs, or was started from another environment.
+# is busy, hangs, was started from another environment, or can't have a lock or a socket.
 # Run under `xvfb-run` (and a session bus), like smoke.sh:
 #   smoke-channel.sh <path-to-wolf-shell> [<path-to-an-older-wolf-shell>]
 # Needs curl, python3, strace, xdotool and ss. Uses a throwaway data folder. What each of them does is
@@ -18,7 +18,8 @@ ok()  { echo "PASS: $*"; }
 bad() { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
 check() { local what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }
 privates() { pgrep -f -- "^($BIN|${OLD:-$BIN}) --private [0-9]"; }
-trap 'kill -9 $PID $OTHER $WEB $(privates) 2>/dev/null; wait 2>/dev/null; rm -rf "$T"' EXIT
+WAY=() # what is put where sockets go
+trap 'kill -9 $PID $OTHER $WEB $(privates) 2>/dev/null; wait 2>/dev/null; rmdir "${WAY[@]}" 2>/dev/null; rm -rf "$T"' EXIT
 
 until_ok() { local n=$1; shift; for _ in $(seq 1 "$n"); do "$@" && return 0; sleep 0.5; done; return 1; }
 wolflite_on() { curl -s -m 3 "http://127.0.0.1:$1/api/update" | grep -q '"current"'; }
@@ -128,8 +129,67 @@ hard() {
   check "it closes" close "$P"
   stop
 }
+
+# Where there can be no lock, or no socket, there still are no two on the same data
+# without anybody being told. (Not on 8090: one there is also found as an older WolfLite is, by
+# its port, and that would hide what is missing.)
+odd() {
+  local P=$1 LOCK=$WOLFLITE_DATA_DIR/running.lock NAME D SECOND
+  stop; rm -rf "$SOCKETS"
+  # The socket goes before the lock does: else the next WolfLite may lose its own.
+  strace -D -f -y -e trace=unlink,unlinkat,close -o "$T/trace" "$BIN" --private-window > "$T/log" 2>&1 & PID=$!
+  local gone='unlink.*wolflite-[0-9a-f]*\.sock".* = 0' free='close([0-9]*<[^>]*running\.lock>'
+  check "a private window with nothing else running lets go of both" until_ok 60 bash -c "grep -q '$gone' '$T/trace' && grep -q '$free' '$T/trace'"
+  check "and of the socket first" [ "$(grep -o "$gone\|$free" "$T/trace" | head -1 | cut -c1-6)" = unlink ]
+  NAME=$(grep -o 'wolflite-[0-9a-f]*\.sock' "$T/trace" | head -1)
+  stop; rm -rf "$SOCKETS"
+
+  # Something else is where the socket would be
+  for D in "$XDG_RUNTIME_DIR" "/run/user/$(id -u)" /tmp; do
+    [ -O "$D" ] || [ "$D" = /tmp ] || continue
+    [ "$D" = /tmp ] && D=/tmp/wolflite-$(id -u) || D=$D/wolflite
+    mkdir -m 700 "$D" 2>/dev/null; mkdir "$D/$NAME" && WAY+=("$D/$NAME")
+  done
+  start
+  check "no socket: it runs" until_ok 80 wolflite_on "$P"
+  check "no socket: and says so" grep -q "no channel for other windows" "$T/log"
+  "$BIN" "https://unreachable.invalid/" > "$T/second.log" 2>&1 & SECOND=$!
+  check "no socket: a second start says that it is open already" until_ok 60 shown "^WolfLite can't start"
+  check "no socket: and to close it" grep -q "Close the WolfLite that is open" "$T/second.log"
+  xdotool search --name "^WolfLite can't start" windowfocus key Escape 2>/dev/null
+  until_ok 10 ended $SECOND; kill $SECOND 2>/dev/null; wait $SECOND
+  check "no socket: it ends with an error" [ $? = 1 ]
+  check "no socket: the first still runs" wolflite_on "$P"
+  check "no socket: it closes" close "$P"
+
+  # ... and nothing can be locked
+  rm -f "$LOCK"; mkdir "$LOCK"
+  start
+  check "no lock and no socket: it runs" until_ok 80 wolflite_on "$P"
+  check "no lock and no socket: and says so" grep -q "no lock and no channel" "$T/log"
+  check "no lock and no socket: it closes" close "$P"
+  rmdir "${WAY[@]}"; WAY=()
+
+  start
+  check "no lock: it runs" until_ok 80 wolflite_on "$P"
+  check "no lock: and says so" grep -q "no lock, only a channel" "$T/log"
+  timeout 20 "$BIN" "https://unlocked.invalid/" > /dev/null 2>&1
+  check "no lock: a second start ends well" [ $? = 0 ]
+  check "no lock: its address is open in the first" until_ok 10 has "$P" /api/tabs unlocked.invalid
+  stop
+  check "no lock: killed, its socket is still there" sockets 1
+  start
+  check "no lock: it starts again" until_ok 80 wolflite_on "$P"
+  timeout 20 "$BIN" "https://unlocked-again.invalid/" > /dev/null 2>&1
+  check "no lock: and is found again" until_ok 10 has "$P" /api/tabs unlocked-again.invalid
+  check "no lock: it closes" close "$P"
+  check "no lock: nothing is left of it" sockets 0
+  stop; rmdir "$LOCK"
+}
 start; all_on 8090 "alone"
 hard 8090
+WOLFLITE_TEST_HTTP=8391; odd 8391
+WOLFLITE_TEST_HTTP=8090
 
 if [ -n "$OLD" ]; then
   # An older WolfLite, which has a port and no channel, runs when this one is started. (The other

@@ -134,16 +134,22 @@ impl Which {
     /// `None` while another process has it.
     fn lock(&self) -> io::Result<Option<Lock>> {
         // (The file stays: deleting it would let two have a lock, on two files of that name.)
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.lock)?;
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.lock);
+        // (A lock doesn't need more than reading. WolfLite may once have been started with `sudo`,
+        // and then the file is root's.)
+        let f = f.or_else(|e| if e.kind() == io::ErrorKind::PermissionDenied { std::fs::File::open(&self.lock).map_err(|_| e) } else { Err(e) })?;
         match f.try_lock() {
             Ok(()) => Ok(Some(Lock { _file: f })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(e),
         }
     }
-    /// Has it ended? (Also said if that can't be found out.)
+    /// Has it ended? (Where files can't be locked: does nobody listen any more?)
     pub fn has_ended(&self) -> bool {
-        !matches!(self.lock(), Ok(None))
+        self.lock().map_or_else(|_| !self.is_there(), |lock| lock.is_some())
+    }
+    fn is_there(&self) -> bool {
+        os::connect(&self.name, Some(&self.place())).is_ok()
     }
 
     /// Starting WolfLite: be the one that runs, or have the one that does so do this.
@@ -152,20 +158,32 @@ impl Which {
     }
     /// The lock is tried for longer than anything is asked, so one that ends without having
     /// answered is always noticed, and this one runs in its place.
+    ///
+    /// Not every file system has locks. Without one, somebody who listens is the sign that one
+    /// runs, and this one runs only if there is nobody, twice in a row.
     fn enter_within(&self, wanted: &Command, patience: Duration) -> Entered {
         let until = Instant::now() + patience;
         let mut why = Failed::NotTold(io::ErrorKind::TimedOut.into());
+        let mut nobody = false;
         loop {
             match self.lock() {
                 Ok(Some(lock)) => {
                     let l = Listener::open(&self.name);
-                    if let Ok(l) = &l {
-                        l.0.write_down(&self.place());
-                    }
-                    return Entered::First(lock, l);
+                    let missing = l.as_ref().err().map(|e| format!("no channel for other windows: {e}"));
+                    return self.run(Some(lock), l.ok(), missing);
                 }
                 Ok(None) => {}
-                Err(e) => return Entered::Unknown(format!("{}: {e}", self.lock.display())),
+                Err(_) if self.is_there() => nobody = false,
+                Err(_) if !nobody => nobody = true,
+                Err(e) => {
+                    let no_lock = format!("{}: {e}", self.lock.display());
+                    match os::Listener::open(&self.name, false) {
+                        Ok(l) => return self.run(None, Some(Listener(l)), Some(format!("no lock, only a channel: {no_lock}"))),
+                        // Another start was faster: that one is asked.
+                        Err(e) if e.kind() == io::ErrorKind::AddrInUse => nobody = false,
+                        Err(e) => return self.run(None, None, Some(format!("no lock and no channel, so a second WolfLite would not be noticed: {no_lock}; {e}"))),
+                    }
+                }
             }
             let left = until.saturating_duration_since(Instant::now());
             if !left.is_zero() {
@@ -182,28 +200,48 @@ impl Which {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+    fn run(&self, lock: Option<Lock>, listener: Option<Listener>, missing: Option<String>) -> Entered {
+        if let Some(l) = &listener {
+            l.0.write_down(&self.place());
+        }
+        Entered::First(Held { listener, lock }, missing)
+    }
     /// Where the one that runs writes down where it listens (see unix.rs), next to its lock.
     fn place(&self) -> PathBuf {
         self.lock.with_extension("socket")
     }
 }
 
-/// To be held for as long as WolfLite runs. No other one starts for this data folder meanwhile.
-pub struct Lock {
+/// No other WolfLite starts for this data folder while it is held.
+struct Lock {
     _file: std::fs::File,
 }
 
+/// What the WolfLite that runs has. It is let go of in the order of the fields, and that has to
+/// be this one: with the lock gone first, the next WolfLite could be listening already when the
+/// socket is removed. It would lose its own, and nobody could reach it.
+pub struct Held {
+    listener: Option<Listener>,
+    lock: Option<Lock>,
+}
+impl Held {
+    /// This WolfLite runs from here on. The system lets go of the lock when the process has ended.
+    pub fn until_the_end(self) -> Option<Listener> {
+        std::mem::forget(self.lock);
+        self.listener
+    }
+}
+
 pub enum Entered {
-    /// This is the one that runs. Who asks it something gets the answer once it serves.
-    First(Lock, io::Result<Listener>),
+    /// This is the one that runs. Who asks it something gets the answer once it serves. If it
+    /// could not have the lock or the channel, that is said here.
+    First(Held, Option<String>),
     /// The one that runs has done it, and says this.
     Done(Value),
-    /// One runs (it has the lock) and can't be talked to.
+    /// One runs (it has the lock, or listens) and can't be talked to.
     Unreachable(String),
     /// One runs and answers, but does not take an address of that length.
     TooLong,
-    /// Whether one runs can't be found out.
-    Unknown(String),
 }
 
 #[derive(Debug)]
@@ -295,7 +333,7 @@ pub struct Listener(os::Listener);
 impl Listener {
     /// The name of a [`Which`] is only for who has its lock.
     pub fn open(name: &Name) -> io::Result<Listener> {
-        os::Listener::open(name).map(Listener)
+        os::Listener::open(name, true).map(Listener)
     }
 
     /// Has `does` answer each command, on a thread of its own.

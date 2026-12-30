@@ -508,10 +508,7 @@ fn main() {
             }
         }
     } else {
-        channel.map(|(lock, l)| {
-            std::mem::forget(lock); // The system lets go of it when this process has ended.
-            launch::serve(launch::which().name, l, server.clone())
-        })
+        channel.and_then(wl_channel::Held::until_the_end).map(|l| launch::serve(launch::which().name, l, server.clone()))
     };
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);

@@ -7,7 +7,7 @@
 use std::io;
 use std::sync::OnceLock;
 use std::time::Duration;
-use wl_channel::{Command, Entered, Listener, Lock, Name, Serving, Which};
+use wl_channel::{Command, Entered, Held, Listener, Name, Serving, Which};
 
 use crate::port;
 
@@ -31,9 +31,9 @@ pub fn which() -> Which {
 }
 
 pub enum Start {
-    /// This one runs now: where its pages are served, and its channel. That is missing if
-    /// WolfLite can't have one, and then others find it by its port, if there is one.
-    Runs(port::Served, Option<(Lock, Listener)>),
+    /// This one runs now: where its pages are served, and what keeps a second
+    /// one away from the same data. That is only missing if it was left to the port.
+    Runs(port::Served, Option<Held>),
     /// A WolfLite runs already and has done what this one was started for.
     HandedOver,
 }
@@ -42,10 +42,12 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
     let_it_come_to_the_front();
     let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
         Entered::Done(_) => return Ok(Start::HandedOver),
-        Entered::First(lock, Ok(l)) => Some((lock, l)),
-        Entered::First(_, Err(e)) => {
-            eprintln!("WolfLite: no channel for other windows: {e}");
-            None
+        // (without a channel it still has the lock, and a second one says that it can't reach it)
+        Entered::First(held, missing) => {
+            if let Some(what) = missing {
+                eprintln!("WolfLite: {what}");
+            }
+            Some(held)
         }
         // Two would get in each other's way in the same data folder. Elsewhere the port shows
         // whether it is really there.
@@ -57,10 +59,6 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             None
         }
         Entered::TooLong => return Err(io::ErrorKind::ArgumentListTooLong.into()),
-        Entered::Unknown(why) => {
-            eprintln!("WolfLite: is one running already? {why}");
-            None
-        }
     };
     #[cfg(target_os = "linux")]
     return Ok(if port::older::takes_over(|p| hand_over(p, asked)) { Start::HandedOver } else { Start::Runs(port::Served, channel) });

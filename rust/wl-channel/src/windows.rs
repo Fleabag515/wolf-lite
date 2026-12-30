@@ -154,7 +154,8 @@ pub struct Listener {
     next: OwnedHandle,
 }
 impl Listener {
-    pub fn open(name: &Name) -> io::Result<Listener> {
+    /// (A name that somebody uses can't be taken.)
+    pub fn open(name: &Name, _alone: bool) -> io::Result<Listener> {
         Ok(Listener { name: name.clone(), next: make(name, true)? })
     }
     pub fn write_down(&self, _place: &Path) {}

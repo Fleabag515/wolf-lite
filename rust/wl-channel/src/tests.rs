@@ -31,11 +31,11 @@ impl Drop for Data {
 fn open(url: &str) -> Command {
     Command::Open { url: Some(url.into()), private: false }
 }
-fn first(e: Entered) -> (Lock, Listener) {
+fn first(e: Entered) -> (Option<Lock>, Listener) {
     match e {
-        Entered::First(lock, l) => (lock, l.unwrap()),
+        Entered::First(Held { listener, lock }, missing) => (lock, listener.unwrap_or_else(|| panic!("{missing:?}"))),
         Entered::Done(v) => panic!("handed over: {v}"),
-        Entered::Unreachable(why) | Entered::Unknown(why) => panic!("{why}"),
+        Entered::Unreachable(why) => panic!("{why}"),
         Entered::TooLong => panic!("too long"),
     }
 }
@@ -268,13 +268,13 @@ fn a_private_window_has_a_name_of_its_own_and_no_path_is_one() {
 fn in_another_process() {
     let (Some(data), Some(say)) = (std::env::var_os("WL_TEST_DATA"), std::env::var_os("WL_TEST_SAYS")) else { return };
     match Which::new(Path::new(&data), None).enter(&open("https://other.test/")) {
-        Entered::First(_lock, l) => {
-            let _s = serve(l.unwrap());
+        Entered::First(held, _) => {
+            let _s = serve(held.until_the_end().unwrap());
             std::fs::write(say, "runs").unwrap();
             std::thread::sleep(Duration::from_secs(120));
         }
         Entered::Done(_) => std::fs::write(say, "handed over").unwrap(),
-        Entered::Unreachable(why) | Entered::Unknown(why) => std::fs::write(say, why).unwrap(),
+        Entered::Unreachable(why) => std::fs::write(say, why).unwrap(),
         Entered::TooLong => std::fs::write(say, "too long").unwrap(),
     }
 }
@@ -352,6 +352,91 @@ fn one_that_was_killed_does_not_stop_the_next() {
     let (_s, heard) = serve(l);
     ask(&d.which().name, &Command::Ping, LONG).unwrap();
     assert_eq!(heard.lock().unwrap().len(), 1);
+}
+
+/// Directories where the sockets of that name would be: they can't be made then.
+#[cfg(unix)]
+struct InTheWay(Vec<PathBuf>);
+#[cfg(unix)]
+impl InTheWay {
+    fn of(name: &Name) -> InTheWay {
+        use std::os::unix::fs::DirBuilderExt;
+        InTheWay(os::folders().into_iter().map(|d| {
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
+            let there = d.join(format!("{name}.sock"));
+            std::fs::create_dir(&there).unwrap();
+            there
+        }).collect())
+    }
+}
+#[cfg(unix)]
+impl Drop for InTheWay {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|d| drop(std::fs::remove_dir(d)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_without_a_channel_still_keeps_a_second_one_away() {
+    let d = Data::new();
+    let _way = InTheWay::of(&d.which().name);
+    let Entered::First(held, missing) = d.which().enter(&Command::Ping) else { panic!("it does not run") };
+    assert!(held.listener.is_none() && missing.unwrap().contains("no channel"));
+    assert!(matches!(d.which().enter_within(&open("https://a.test/"), SOON), Entered::Unreachable(_)));
+    drop(held);
+    assert!(matches!(d.which().enter(&Command::Ping), Entered::First(..)));
+}
+
+#[test]
+fn where_files_cannot_be_locked_it_is_found_by_its_channel() {
+    let d = Data::new();
+    std::fs::create_dir(d.0.join("running.lock")).unwrap(); // (it can't be opened, so not locked)
+    assert!(d.which().has_ended());
+    let says = d.0.join("says");
+    let mut a = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::in_another_process"])
+        .env("WL_TEST_DATA", &d.0)
+        .env("WL_TEST_SAYS", &says)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let runs = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::read_to_string(&says).is_ok_and(|s| s == "runs")
+    });
+    let (ended, found) = (d.which().has_ended(), d.which().enter(&open("https://a.test/")));
+    a.kill().unwrap(); // (what it leaves behind is not taken for one that runs)
+    a.wait().unwrap();
+    assert!(runs && !ended && matches!(found, Entered::Done(_)));
+    let (_, l) = first(d.which().enter(&Command::Ping)); // (not served: it is there, and is silent)
+    assert!(matches!(d.which().enter_within(&open("https://b.test/"), SOON), Entered::Unreachable(_)));
+    let (_s, heard) = serve(l);
+    assert!(matches!(d.which().enter(&open("https://c.test/")), Entered::Done(_)));
+    assert_eq!(heard.lock().unwrap().last(), Some(&open("https://c.test/")));
+}
+
+#[cfg(unix)]
+#[test]
+fn with_neither_lock_nor_channel_it_runs_and_says_so() {
+    let d = Data::new();
+    std::fs::create_dir(d.0.join("running.lock")).unwrap();
+    let _way = InTheWay::of(&d.which().name);
+    let Entered::First(held, missing) = d.which().enter(&Command::Ping) else { panic!("it does not run") };
+    assert!(held.listener.is_none() && missing.unwrap().contains("no lock and no channel"));
+}
+
+/// (To `root` every file is open to be written to: only another user sees a difference.)
+#[cfg(unix)]
+#[test]
+fn a_lock_that_can_only_be_read_is_still_a_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Data::new();
+    let file = d.0.join("running.lock");
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let lock = d.which().lock().unwrap();
+    assert!(lock.is_some() && d.which().lock().unwrap().is_none());
 }
 
 #[cfg(unix)]

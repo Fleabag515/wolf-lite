@@ -324,7 +324,11 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   port and runs next to it, with the same data folder. Files stay whole (they are replaced in one
   step), but the last one to save wins: a bookmark or setting changed in one of them can be lost.
 - **One that hangs**: it has the lock (`running.lock`) and doesn't answer, so a second start says
-  so and ends, instead of starting another one with the same data.
+  so and ends, instead of starting another one with the same data. The same if it could not make
+  its socket: it keeps the lock and runs.
+- **Where files can't be locked** (some network drives), somebody who listens on the socket is the
+  sign that one runs. Without a socket either, WolfLite runs and says in its log that a second
+  one would not be noticed.
 - **One that is busy**: a second start needs no word from the thread of the window (the print
   dialog keeps it busy); the address waits for it. Only a WolfLite that is closing says nothing,
   and the second start then waits for the lock and runs itself.

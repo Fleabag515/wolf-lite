@@ -16,7 +16,7 @@ fn me() -> u32 {
 
 /// Where it may be, best first. Who looks for one tries them all: a program that wasn't started
 /// from the desktop may not have been told XDG_RUNTIME_DIR.
-fn folders() -> Vec<PathBuf> {
+pub(crate) fn folders() -> Vec<PathBuf> {
     let told = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute());
     let usual = PathBuf::from(format!("/run/user/{}", me()));
     // (with `sudo` it can be another user's, where we should leave nothing)
@@ -92,7 +92,8 @@ pub struct Listener {
     served: bool,
 }
 impl Listener {
-    pub fn open(name: &Name) -> io::Result<Listener> {
+    /// `alone`: nobody else can be using the name. If not, and somebody does, it is `AddrInUse`.
+    pub fn open(name: &Name, alone: bool) -> io::Result<Listener> {
         let mut why = io::Error::from(io::ErrorKind::NotFound);
         for dir in folders() {
             let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
@@ -102,15 +103,20 @@ impl Listener {
             }
             clean_up(&dir);
             let path = socket(&dir, name);
-            // Whoever left it there has ended: we have the lock. (Of a name nobody had before
-            // there is none.)
+            // Whoever left it there has ended: we have the lock, or nobody answers. (Of a name
+            // nobody had before there is none.)
+            if !alone && UnixStream::connect(&path).is_ok() {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
             let _ = std::fs::remove_file(&path);
             match UnixListener::bind(&path) {
                 Ok(socket) => {
                     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
                     return Ok(Listener { socket, path, served: false });
                 }
-                Err(e) => why = e,
+                // (somebody did so just now)
+                Err(e) if !alone && std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) => return Err(e),
+                Err(e) => why = io::Error::other(format!("{}: {e}", path.display())),
             }
         }
         Err(why)
