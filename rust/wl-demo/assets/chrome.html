@@ -1236,7 +1236,7 @@ async function loadAddons() {
   if (!chips.length) {
     const none = document.createElement('span');
     none.className = 'none';
-    none.textContent = d.supported && d.private ? 'None allowed here. In a normal window, open Add-ons and turn on Allow in private windows.' : d.supported ? 'None yet. The ones made for Firefox work here' : 'Only in WolfLite for Windows so far';
+    none.textContent = d.supported && d.private ? 'None allowed here. In a normal window, open Add-ons and turn on Allow in private windows. They run in one private window at a time.' : d.supported ? 'None yet. The ones made for Firefox work here' : 'Only in WolfLite for Windows so far';
     chips.push(none);
   }
   $('addons').replaceChildren(...chips);

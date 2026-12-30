@@ -235,9 +235,14 @@ pub fn give_up(why: &io::Error) -> ! {
         _ if cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer.\n\nWait a moment and try again. If that doesn't help and you see no WolfLite window, log out and in again.\n\n({why})"),
         None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
     };
+    cant_start(&text)
+}
+
+/// The same with any other reason.
+pub fn cant_start(text: &str) -> ! {
     eprintln!("WolfLite can't start: {text}");
     if !crate::is_hidden() {
-        show(&text);
+        show(text);
     }
     std::process::exit(1)
 }

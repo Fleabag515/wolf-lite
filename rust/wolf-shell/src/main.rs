@@ -175,22 +175,35 @@ fn ipc_flag() -> &'static str {
 /// pages live in memory) and is deleted when the window closes.
 fn engine_dir(private: bool) -> std::path::PathBuf {
     if private {
-        private_dir(std::process::id(), wl_demo::tor::port().is_some())
+        private_dir(std::process::id(), wl_demo::tor::port().is_some(), BESIDE.load(std::sync::atomic::Ordering::Relaxed))
     } else {
         wl_demo::data_dir().join("webview")
     }
 }
 
-/// Windows: all private windows share one, and with it their cookies; one that goes through
-/// Tor has its own. Linux: each has its own, in a folder that is itself in memory (never the
+/// Windows: private windows share one, and with it their cookies. One that goes through Tor has
+/// its own, and while add-ons run in one, the others share a second folder without any
+/// (`beside`; see [`prepare_private`]). Linux: each has its own, in a folder that is itself in memory (never the
 /// one with WolfLite's data).
-fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
+fn private_dir(window: u32, tor: bool, beside: bool) -> std::path::PathBuf {
     if cfg!(windows) {
-        return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else { "private".into() });
+        return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else if beside { BESIDE_ADDONS.into() } else { "private".into() });
     }
-    let memory = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let memory = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| is_mine(d));
     let shared = || Some(std::path::PathBuf::from(SHARED_MEMORY)).filter(|d| d.is_dir());
     memory.or_else(shared).unwrap_or_else(std::env::temp_dir).join(format!("{PRIVATE_WINDOW}{window}"))
+}
+
+/// A folder of this user's. (After `su` or `sudo -E`, XDG_RUNTIME_DIR can name another's, or none.)
+fn is_mine(folder: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let user = |path: &std::path::Path| std::fs::metadata(path).ok().filter(|m| m.is_dir()).map(|m| m.uid());
+        user(folder).is_some_and(|u| Some(u) == user("/proc/self".as_ref()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    folder.is_dir()
 }
 
 const PRIVATE_WINDOW: &str = "wolflite-private-";
@@ -255,7 +268,8 @@ fn sweep_private() {
         // (a window that is just opening isn't using its folder yet)
         let left = |f: &std::fs::DirEntry| {
             let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() > 60));
-            old && f.file_name().to_string_lossy().starts_with(TOR_WINDOW) && !f.path().join("EBWebView").join("lockfile").exists()
+            let name = f.file_name();
+            old && (name.to_string_lossy().starts_with(TOR_WINDOW) || name == BESIDE_ADDONS) && !f.path().join("EBWebView").join("lockfile").exists()
         };
         for f in std::fs::read_dir(wl_demo::data_dir()).into_iter().flatten().flatten().filter(left) {
             let _ = std::fs::remove_dir_all(f.path());
@@ -285,12 +299,15 @@ fn forget_shared_cache() {
 static PRIVATE_ADDONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const TOR_WINDOW: &str = "private-tor-";
+const BESIDE_ADDONS: &str = "private-beside";
+/// Is this private window's folder that one?
+static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `wolf-shell --forget WINDOW [--tor]`: started when a private window closes, to delete that
+/// `wolf-shell --forget WINDOW [--tor | --beside]`: started when a private window closes, to delete that
 /// folder as soon as the engine has let go of it. Another private window may still be using
 /// it, and then deletes it later.
-fn forget(window: u32, tor: bool) {
-    let dir = private_dir(window, tor);
+fn forget(window: u32, tor: bool, beside: bool) {
+    let dir = private_dir(window, tor, beside);
     let in_use = || dir.join("EBWebView").join("lockfile").exists();
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -312,17 +329,21 @@ fn engine_mode(private: bool, tor: bool, addons: bool) -> (bool, bool) {
     (extensions, !extensions)
 }
 
-/// How the engine is started: the same for every webview, or it refuses to make one.
-/// Add-ons are switched on, and WolfLite's own address is declared their shop: that is the
-/// one place the engine never lets add-ons read, change or send requests to, so they can't
-/// get at your history or settings there. The rest is what wry passes by itself.
-#[cfg(windows)]
-fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
-    use wry::WebViewBuilderExtWindows;
-    let mut args = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:{PORT}/");
-    // A test copy can be looked into with developer tools from outside.
-    let private = wl_demo::is_private();
-    if let Some(tor) = wl_demo::tor::port() {
+/// What the engine is started with. It has to be the same for every webview in a folder, or the
+/// engine refuses to make one, also when they belong to two WolfLite processes.
+///
+/// Where add-ons run, WolfLite's own address (`own`) is declared their shop: that is the one
+/// place the engine never lets add-ons read, change or send requests to, so they can't get at
+/// your history or settings there. There is only one such place, and each process has its own
+/// address: so add-ons run in no folder that two processes share. The rest is what wry passes
+/// by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn engine_args(private: bool, tor: Option<u16>, extensions: bool, own: impl FnOnce() -> String) -> String {
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required");
+    if extensions {
+        args.push_str(&format!(" --apps-gallery-url={}/", own()));
+    }
+    if let Some(tor) = tor {
         // Everything goes to Tor, and only Tor looks up the names of sites. Where it isn't
         // running, nothing loads.
         args.push_str(&format!(" --proxy-server=socks5://127.0.0.1:{tor} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\" --force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
@@ -330,8 +351,21 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
         // (a local address, or the real one behind a VPN, is what WebRTC tells sites)
         args.push_str(" --force-webrtc-ip-handling-policy=default_public_interface_only");
     }
+    args
+}
+
+/// How the engine is started: see [`engine_args`].
+#[cfg(windows)]
+fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    use wry::WebViewBuilderExtWindows;
+    let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port());
+    // With add-ons a private window's pages aren't in memory only, because the engine runs none
+    // there: they are in its own folder, which is deleted when it closes.
+    let (extensions, incognito) = engine_mode(private, tor.is_some(), PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
+    let mut args = engine_args(private, tor, extensions, port::own_base);
+    // A test copy can be looked into with developer tools from outside.
     if let Some(port) = std::env::var("WOLFLITE_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()).filter(|_| is_test_copy()) {
-        let port = port + private as u16 + wl_demo::tor::port().is_some() as u16;
+        let port = port + private as u16 + tor.is_some() as u16;
         args.push_str(&format!(" --remote-debugging-port={port}"));
     }
     if is_hidden() {
@@ -341,9 +375,6 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     if let (true, Ok(more)) = (is_test_copy(), std::env::var("WOLFLITE_ENGINE_ARGS")) {
         args = format!("{args} {more}");
     }
-    // With add-ons a private window's pages aren't in memory only, because the engine runs none
-    // there: they are in its own folder, which is deleted when it closes.
-    let (extensions, incognito) = engine_mode(private, wl_demo::tor::port().is_some(), PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
     builder.with_browser_extensions_enabled(extensions).with_incognito(incognito).with_additional_browser_args(args)
 }
 #[cfg(not(windows))]
@@ -505,7 +536,8 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
-        return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
+        let has = |flag: &str| args.iter().any(|a| a == flag);
+        return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), has("--tor"), has("--beside"));
     }
     // `--private PORT URL`: opened from the WolfLite on PORT (URL may be empty). With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
@@ -616,8 +648,8 @@ fn main() {
         sync_start_menu(wl_demo::Settings::load().start_menu);
         // What a private window that crashed left behind.
         #[cfg(windows)]
-        if private_dir(0, false).exists() {
-            std::thread::spawn(|| forget(0, false));
+        if private_dir(0, false, false).exists() {
+            std::thread::spawn(|| forget(0, false, false));
         }
     } else {
         prepare_private(&server);
@@ -667,10 +699,15 @@ fn main() {
             Some(before) => before.place().beside(),
             None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
         };
-        wins.push(make(&event_loop, win, place, (id, url, token)).expect("window"));
+        wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| port::cant_start(&format!("The web engine did not open a window.\n\nClose all WolfLite windows and try again.\n\n({e})"))));
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
+
+    #[cfg(target_os = "linux")]
+    if private {
+        close_when_told(event_loop.create_proxy());
+    }
 
     toolbar::keep_checking(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
@@ -792,8 +829,8 @@ fn main() {
                 server.closing();
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
-                    let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
-                    let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor]);
+                    let which = if wl_demo::tor::port().is_some() { "--tor" } else if BESIDE.load(std::sync::atomic::Ordering::Relaxed) { "--beside" } else { "" };
+                    let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), which]);
                 }
             }
             _ => {}
@@ -1282,28 +1319,58 @@ fn set_theme(theme: wl_demo::Theme, window: &tao::window::Window, chrome: &wry::
     }
 }
 
+/// Linux: a private window that is told to end (logging out, `kill`) closes as it does when you
+/// close it, so that its folder goes, too.
+#[cfg(target_os = "linux")]
+fn close_when_told(proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>) {
+    const SIGNALS: [i32; 3] = [1, 2, 15]; // SIGHUP, SIGINT, SIGTERM
+    for signal in SIGNALS {
+        let proxy = proxy.clone();
+        gtk::glib::unix_signal_add_local(signal, move || {
+            let _ = proxy.send_event(wl_demo::ShellCommand::Quit);
+            gtk::glib::ControlFlow::Break // (a second one ends it at once)
+        });
+    }
+}
+
+/// Windows: only one private window at a time has add-ons. This is held by it as long as it
+/// runs; the system deletes the file then, also after a crash.
+#[cfg(windows)]
+fn claim_addons() -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(wl_demo::data_dir().join("private-addons.lock")).ok()
+}
+
 /// Before a private window's engine starts: what one that crashed left behind goes, and
 /// site names are to be looked up over an encrypted connection only.
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn prepare_private(server: &wl_demo::ServerHandle) {
-    let dir = engine_dir(true);
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut dir = engine_dir(true);
     #[cfg(windows)]
     {
+        use std::sync::atomic::Ordering::Relaxed;
         if wl_demo::tor::port().is_some() {
             return; // Tor looks up the names
         }
-        let engine = dir.join("EBWebView");
-        let addons = |on| PRIVATE_ADDONS.store(on, std::sync::atomic::Ordering::Relaxed);
-        if engine.join("lockfile").exists() {
-            // Another private window is open: this one shares its cookies, and how it was started.
-            // What you allowed since then has to wait until all of them have closed.
-            let with = wl_demo::addons::marked(&dir);
-            addons(with.is_some());
-            server.only_addons(&with.unwrap_or_default());
+        let in_use = |dir: &std::path::Path| dir.join("EBWebView").join("lockfile").exists();
+        let claim = claim_addons();
+        if claim.is_none() || in_use(&dir) && dir.join(wl_demo::addons::MARKER).exists() {
+            // Add-ons run in another private window. They are kept away from that one's own pages,
+            // but would not be from this one's (see `engine_args`): so this one is apart.
+            BESIDE.store(true, Relaxed);
+            dir = engine_dir(true);
+        }
+        if in_use(&dir) {
+            // Another private window without add-ons is open: this one shares its cookies. What
+            // you allowed since then has to wait until all of them have closed.
+            server.only_addons(&[]);
             return;
         }
+        let engine = dir.join("EBWebView");
         let _ = std::fs::remove_dir_all(&dir);
-        if dir.exists() {
+        if dir.exists() || BESIDE.load(Relaxed) {
             // What is still in there can't be told from what add-ons may see: so there are none.
             let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
             server.only_addons(&[]);
@@ -1312,7 +1379,8 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
         let _ = std::fs::create_dir_all(&engine).and_then(|()| std::fs::write(engine.join("Local State"), dns.to_string()));
         let keys = server.addon_keys();
         if !keys.is_empty() && wl_demo::addons::mark(&dir, &keys).is_ok() {
-            addons(true);
+            PRIVATE_ADDONS.store(true, Relaxed);
+            std::mem::forget(claim);
             wl_demo::addons::bring_private_data(&dir);
         } else {
             server.only_addons(&[]);
@@ -1326,8 +1394,7 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
         if let Err(e) = new.create(&dir) {
-            eprintln!("WolfLite: no private window: no folder for it at {}: {e}", dir.display());
-            std::process::exit(1);
+            port::cant_start(&format!("There is no folder for a private window at {}, and it would leave traces elsewhere.\n\n({e})", dir.display()));
         }
     }
 }
@@ -1967,6 +2034,41 @@ mod tests {
                 assert_eq!(engine_mode(false, tor, addons), if tor { (false, true) } else { (true, false) });
             }
         }
+    }
+
+    /// Else the engine refuses to open the second one, or keeps add-ons away from the pages of one only.
+    #[test]
+    fn two_private_windows_start_the_engine_alike_and_add_ons_never_run_in_both() {
+        // (asking for this process's own address would be a difference)
+        let differs = || -> String { panic!("not the same for two of them") };
+        let shared = engine_args(true, None, engine_mode(true, false, false).0, differs);
+        assert!(!shared.contains("127.0.0.1") && !shared.contains("gallery"), "{shared}");
+        let tor = engine_args(true, Some(9999), engine_mode(true, true, true).0, differs);
+        assert!(!tor.contains("gallery") && tor.contains("--proxy-server=socks5://127.0.0.1:9999 "), "{tor}");
+        assert!(engine_args(true, None, true, || "http://127.0.0.1:1".into()).ends_with(" --apps-gallery-url=http://127.0.0.1:1/ --force-webrtc-ip-handling-policy=default_public_interface_only"));
+        if cfg!(windows) {
+            assert_ne!(private_dir(1, false, false), private_dir(1, false, true));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_private_window_at_a_time_can_have_add_ons() {
+        std::env::set_var("WOLFLITE_DATA_DIR", std::env::temp_dir().join(format!("wolflite-shell-test-{}", std::process::id())));
+        let first = claim_addons();
+        assert!(first.is_some() && claim_addons().is_none());
+        drop(first);
+        assert!(!wl_demo::data_dir().join("private-addons.lock").exists(), "nothing is left of it");
+        assert!(claim_addons().is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runtime_folder_counts_only_if_it_is_there_and_yours() {
+        assert!(is_mine(&std::env::current_dir().unwrap()));
+        assert!(!is_mine("/run/user/no-such-user".as_ref()));
+        assert!(!is_mine(&std::env::current_exe().unwrap()), "a file");
+        assert!(!is_mine("/proc/1/root/no".as_ref()));
     }
 
     /// (GLib remembers it for the whole process. No other test here uses it.)

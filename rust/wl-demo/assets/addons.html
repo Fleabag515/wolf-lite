@@ -131,7 +131,7 @@ async function loadMine() {
       else {
         if (a.private_for && !a.in_private) says(`Updated to ${a.version}, so it is off in private windows again.`);
         says(IN_PRIVATE);
-        if (a.in_private) says('Starts once all open private windows are closed. Turning it off reloads the pages open there.');
+        if (a.in_private) says('Starts once all open private windows are closed, and runs in one at a time: others you open next to that one have no add-ons, and other sign-ins. Turning it off reloads the pages open there.');
       }
       main.append(l);
     }
