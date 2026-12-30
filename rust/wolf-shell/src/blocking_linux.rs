@@ -72,10 +72,49 @@ unsafe extern "C" fn ready(store: *mut glib::gobject_ffi::GObject, result: *mut 
     }
 }
 
+/// `<link rel=dns-prefetch>` has the system look up a name, whatever proxy there is: a website
+/// could tell by it whose name server you use. WebKit from 2.42 on has a switch of its own for
+/// that, among its "features", and there the older one does nothing. (They are looked up while
+/// WolfLite runs, so that it still starts with an older WebKit. A window that a website opens
+/// has the settings of the tab it comes from.)
+fn no_dns_prefetching(settings: &webkit2gtk::Settings) {
+    use std::ffi::{c_char, c_void, CStr};
+    type Pointer = *mut c_void;
+    extern "C" {
+        fn dlsym(library: Pointer, name: *const c_char) -> Pointer;
+    }
+    settings.set_enable_dns_prefetching(false);
+    let find = |name: &CStr| Some(unsafe { dlsym(null_mut(), name.as_ptr()) }).filter(|f| !f.is_null());
+    let all = (|| Some((
+        find(c"webkit_settings_get_all_features")?, find(c"webkit_feature_list_get_length")?, find(c"webkit_feature_list_get")?,
+        find(c"webkit_feature_list_unref")?, find(c"webkit_feature_get_identifier")?, find(c"webkit_settings_set_feature_enabled")?,
+    )))();
+    let Some((list, length, get, unref, name, set)) = all else { return };
+    let mut done = false;
+    // (as they are declared in WebKitSettings.h and WebKitFeature.h)
+    unsafe {
+        let list = std::mem::transmute::<Pointer, extern "C" fn() -> Pointer>(list)();
+        let length = std::mem::transmute::<Pointer, extern "C" fn(Pointer) -> usize>(length)(list);
+        let get: extern "C" fn(Pointer, usize) -> Pointer = std::mem::transmute(get);
+        let name: extern "C" fn(Pointer) -> *const c_char = std::mem::transmute(name);
+        let set: extern "C" fn(*mut webkit::WebKitSettings, Pointer, glib::ffi::gboolean) = std::mem::transmute(set);
+        for feature in (0..length).map(|i| get(list, i)) {
+            if CStr::from_ptr(name(feature)).to_bytes().starts_with(b"LinkDNSPrefetch") {
+                set(settings.to_glib_none().0, feature, 0);
+                done = true;
+            }
+        }
+        std::mem::transmute::<Pointer, extern "C" fn(Pointer)>(unref)(list);
+    }
+    if !done {
+        eprintln!("WolfLite: this WebKit has no switch for looking up names ahead of time");
+    }
+}
+
 /// For a new tab.
 pub fn install(webview: &wry::WebView) {
     if let (Some(s), true) = (WebViewExt::settings(&webview.webview()), wl_demo::tor::port().is_some()) {
-        s.set_enable_dns_prefetching(false); // (it wouldn't ask Tor)
+        no_dns_prefetching(&s);
     }
     let Some(manager) = webview.webview().user_content_manager() else { return };
     add(&manager);
