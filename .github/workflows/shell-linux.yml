@@ -56,6 +56,11 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-scheme.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
 
+      - name: Site data test (cookies and all that sites stored are cleared, and nothing else)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-site-data.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
+
       # (bubblewrap makes a throwaway certificate authority trusted, for the test only. The apparmor
       # setting, where there is one, would keep it from working; the test fails if it doesn't.)
       - name: HTTPS first test (tried securely first, nothing sent without, a warning if there is none)

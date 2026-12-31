@@ -317,6 +317,8 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
 - **What earlier versions saved**: bookmarks of own pages get the new address when they are
   read (`own::old_page`), and the history leaves them out. The file changes with the next change
   you make. What own pages kept in localStorage starts anew once. `port.json` is only read.
+- **Own pages must not keep anything in web storage**: it is cleared along with that of websites
+  (8c). Put it in `Settings`. A unit test looks for it.
 - **Together with an earlier version** (0.4.2 and before, which has a port and no channel):
   it is found by its port, looked up in /proc/net/tcp and then asked, so a start of the new one
   hands over to it, and after an update the new one waits until that port is let go of. The
@@ -340,6 +342,7 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 100 ways for a website to get at them don't |
+| `smoke-site-data.py` | Cookies and site data: cleared by the button, at the end and at the next start, and what stays |
 | `smoke-https.py` | HTTPS first: nothing goes out unencrypted, and the warning page (its own proxy plays all sites; needs bubblewrap) |
 
 ## 8b. HTTPS first
@@ -376,6 +379,26 @@ what the engine does (`tab_events.rs`, `tab_events_linux.rs`). It is off in Tor 
   without a click (`Runtime.evaluate`, then `load_url` after 700 ms) are unproven. The script that
   leaves the error page (`on_the_error_page`) holds the warning's address, so it must do nothing on a
   website's page. That much was tried in Chrome.
+
+## 8c. Clear cookies and site data
+
+Settings > Cookies and site data: a button, and a switch for when WolfLite closes. The order is in
+`wl-demo/src/site_data.rs`, the engine's part in `wolf-shell/src/site_data.rs`.
+
+- **Websites are closed before anything is cleared**, never just reloaded: a page writes its storage
+  back as it goes. Their tabs stay and are asleep meanwhile; those you see are loaded again.
+- **At the end** (`leave` in `main.rs`) the windows are hidden, the pages closed, and after clearing,
+  or 3 s, WolfLite ends. Not longer: one that is started meanwhile waits only 5 s.
+- **`site-data-cleared`** in the data folder means that the profile is *clean*. It is written after
+  clearing at the end, and deleted at every start. Without it, and with the switch on, the start clears
+  before the first website loads (`clear_and_wait`). So a crash needs no special care.
+- **Not cleared**: site permissions, zoom, saved passwords and what forms remember, the list of
+  downloads (Windows), `sb-cache.json`, and what you typed when a site had the browser ask for a
+  password (until WolfLite closes). Anything new that is kept per website belongs in there, or in this list.
+- **Never use wry's `clear_all_browsing_data`**: on Windows it takes passwords and settings along.
+- **Windows was only ever compiled.** To be checked there first of all: that add-ons keep their data and
+  go on working, as the page promises (Microsoft doesn't say). Small windows of websites are WebView2's
+  own there and stay open; if there was one, the next start clears once more.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

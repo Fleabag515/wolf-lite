@@ -698,7 +698,7 @@ function setAddress(url) {
   shownUrl = url;
   const view = $('urlview'), omni = $('omni');
   if (isInternal(url)) {
-    const path = url.slice(ORIGIN.length).split('?')[0] || '/';
+    const path = url.slice(ORIGIN.length).split(/[?#]/)[0] || '/';
     const q = new URLSearchParams(url.split('?')[1] || '').get('q');
     $('url').value = path === '/start' ? (q || '') : '';
     const name = path === '/start' ? '' : (PAGE_NAMES[path] ?? path);
