@@ -390,15 +390,26 @@ folders, and can be run by themselves (what each needs is said at its top).
 **KNOWN_FAILING**, at the top of each, lists the checks for what WolfLite still gets wrong, with
 what it does today. They run and are reported, but don't fail the test. Whoever mends one takes
 it off the list, so that from then on it counts; the runner says when a listed one passes. A new
-check for something that isn't mended yet goes on the list, never away. What the user is to see
-(files on the command line, a data folder that can't be used, certificates) is on it because that
-is a choice to be made first.
+check for something that isn't mended yet goes on the list, never away.
+
+Being on the list doesn't make it right. **Choices to be made first** are only these: files and
+other odd arguments on the command line, `--help`, how a notice looks that something could not be
+read, saved or loaded, limits (200 tabs, five damaged copies, windows per click), asking before
+closing during a download, and what `mailto:` links do. **All others are defects** that wait for
+somebody: tabs that load one after the other, private windows that leave something behind or write
+over bookmarks, a session whose socket is gone, fields of a newer version that are dropped, the
+engine's files elsewhere if the data folder's name isn't UTF-8, redirects to http in the updater.
+
+Without root, `update-packaging` skips what needs a full disk or a .deb; `AS_ROOT=update-packaging`
+has the runner start it by `sudo`, as CI does. No check may depend on a server elsewhere.
 
 What was mended with these tests holds a few rules: a data file with one wrong entry loses that
 entry only, and is set aside as it was (`load_mended`); 'Clear history' takes the copies along
 (`forget_data`); a message that nobody can hear stops nothing (the `eprintln!` in `wl-demo` and
 `wolf-shell` is not the standard one); SIGTERM, SIGINT and SIGHUP close WolfLite like its window
-does (`signals_linux.rs`); an update that ends at once is taken back by the version it replaced.
+does (`signals_linux.rs`); an update that ends at once is taken back by the version it replaced;
+what was typed becomes an address in one place only (`wlAddress` in `suggest.js`); a name and
+password in an address go to the web engine and nowhere else (`without_login`).
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
