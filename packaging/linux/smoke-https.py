@@ -220,6 +220,8 @@ class App:
             m = until(lambda: re.search(r"FOR TESTS.*127\.0\.0\.1:(\d+)", self.said()), 30)
             self.port = int(m[1]) if m else 0
         check("WolfLite starts", until(lambda: any(t["title"] != "New Tab" or "insecure" in t["url"] for t in self.tabs()), 40), self.said())
+        if self.p.poll() is not None:
+            sys.exit("It ended at once. Does an earlier WolfLite have port 8090? It would hand over to that one.")
         time.sleep(2)
 
     def said(self): return open(self.log.name).read()
