@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 wl-sponsorblock = { path = "../wl-sponsorblock" }
+wl-search = { path = "../wl-search" }
 wl-import = { path = "../wl-import" }
 wl-update = { path = "../wl-update" }
 getrandom = "0.2"

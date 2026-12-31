@@ -204,11 +204,12 @@ const TOR_WINDOW: &str = "private-tor-";
 
 /// `wolf-shell --forget WINDOW [--tor]`: started when a private window closes, to delete that
 /// folder as soon as the engine has let go of it. Another private window may still be using
-/// it, and then deletes it later.
+/// it, and then deletes it later. (A busy computer can take long to end the engine, and what
+/// was private isn't to stay because of that.)
 fn forget(window: u32, tor: bool) {
     let dir = private_dir(window, tor);
     let in_use = || dir.join("EBWebView").join("lockfile").exists();
-    for _ in 0..40 {
+    for _ in 0..240 {
         std::thread::sleep(std::time::Duration::from_millis(250));
         if !in_use() && dir.join(WITH_ADDONS).exists() {
             wl_demo::addons::keep_private_data(&dir.join("EBWebView").join("Default"));
@@ -223,11 +224,13 @@ fn forget(window: u32, tor: bool) {
 /// How the engine is started: the same for every webview, or it refuses to make one.
 /// Add-ons are switched on, and WolfLite's own address is declared their shop: that is the
 /// one place the engine never lets add-ons read, change or send requests to, so they can't
-/// get at your history or settings there. The rest is what wry passes by itself.
+/// get at your history or settings there. Only 127.0.0.1 counts in that, not the port, and so
+/// the port isn't said: it differs from one private window to the next, and they share an
+/// engine. (9 is one that no page is ever loaded from.) The rest is what wry passes by itself.
 #[cfg(windows)]
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     use wry::WebViewBuilderExtWindows;
-    let mut args = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:{PORT}/");
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:9/");
     // A test copy can be looked into with developer tools from outside.
     let private = wl_demo::is_private();
     if let Some(tor) = wl_demo::tor::port() {
