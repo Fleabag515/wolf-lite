@@ -202,11 +202,12 @@ const TOR_WINDOW: &str = "private-tor-";
 
 /// `wolf-shell --forget WINDOW [--tor]`: started when a private window closes, to delete that
 /// folder as soon as the engine has let go of it. Another private window may still be using
-/// it, and then deletes it later.
+/// it, and then deletes it later. (A busy computer can take long to end the engine, and what
+/// was private isn't to stay because of that.)
 fn forget(window: u32, tor: bool) {
     let dir = private_dir(window, tor);
     let in_use = || dir.join("EBWebView").join("lockfile").exists();
-    for _ in 0..40 {
+    for _ in 0..240 {
         std::thread::sleep(std::time::Duration::from_millis(250));
         if !in_use() && dir.join(WITH_ADDONS).exists() {
             wl_demo::addons::keep_private_data(&dir.join("EBWebView").join("Default"));
