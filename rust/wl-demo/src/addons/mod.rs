@@ -207,6 +207,18 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Windows: files can still be held for a moment by an engine that is just ending, or by a virus
+/// scanner that looks at new ones. So this is tried for some seconds.
+fn patiently(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..12 {
+        if f().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    f()
+}
+
 /// Before the engine of private windows starts (in this folder).
 pub fn bring_private_data(engine: &Path) {
     let data = data_dir();
@@ -235,11 +247,19 @@ fn keep_private_data_in(data: &Path, engine: &Path) {
         for part in parts_of(&a.engine_id) {
             let (from, to) = (profile(engine).join(&part), private_store(data).join(&part));
             let new = to.with_extension("new");
-            let _ = std::fs::remove_dir_all(&new);
             // (the old copy stays if this one can't be made)
-            if from.is_dir() && copy_dir(&from, &new).is_ok() {
+            let copy = || {
+                let _ = std::fs::remove_dir_all(&new);
+                copy_dir(&from, &new)
+            };
+            let put = || {
                 let _ = std::fs::remove_dir_all(&to);
-                let _ = std::fs::rename(&new, &to);
+                std::fs::rename(&new, &to)
+            };
+            if from.is_dir() {
+                if let Err(e) = patiently(copy).and_then(|()| patiently(put)) {
+                    eprintln!("WolfLite: what an add-on stored in a private window could not be kept: {e}");
+                }
             }
             let _ = std::fs::remove_dir_all(&new);
         }
