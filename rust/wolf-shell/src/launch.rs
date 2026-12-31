@@ -50,9 +50,10 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
         // Two would get in each other's way in the same data folder, and on Windows the web
         // engine refuses to start for the second.
         Entered::Unreachable(why) => {
-            // (Perhaps it is only hard to reach that way.)
+            // (Perhaps it is only hard to reach that way. If not, that is what is wrong, and not
+            // that its port is taken.)
             #[cfg(not(target_os = "linux"))]
-            if let port::Claim::HandedOver = port::claim(|p| hand_over(p, asked))? {
+            if let Ok(port::Claim::HandedOver) = port::claim(|p| hand_over(p, asked)) {
                 return Ok(Start::HandedOver);
             }
             return if which().has_ended() { start(asked) } else { Err(io::Error::new(port::HANGS, why)) };
