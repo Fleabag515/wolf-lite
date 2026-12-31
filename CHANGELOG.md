@@ -3,6 +3,24 @@
 All notable changes to WolfLite. Format loosely follows Keep a Changelog;
 versions are phase-based until the first release train starts.
 
+## [0.4.3] — 2026-12-31
+
+### Added
+- A new icon: the two pane fox.
+- Tabs show the icon of the site that is open in them.
+
+### Changed
+- The program is smaller.
+- Closed tabs free their memory.
+- Private windows keep your bookmarks, and leave nothing behind when they close.
+- An update that fails to start is taken back, and the version before it runs again.
+
+### Fixed
+- Windows: a slow start no longer says that WolfLite can't start.
+- Windows: nothing is lost when WolfLite is closed while it is still starting.
+- Windows: the first window is all on the screen.
+- Windows: the installer sees a WolfLite that is still open.
+
 ## [0.1.0] — 2026-11-29 (Phase 0: foundation + bring-up)
 
 ### Added
