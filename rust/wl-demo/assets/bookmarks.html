@@ -62,7 +62,7 @@
 <script>
 const api = (p) => wlAsk(p).then(r => r.json());
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const safeUrl = (u) => /^(https?:\/\/|about:)/i.test(String(u)) ? String(u) : '#';
+const safeUrl = wlSafeUrl;   // (api.js)
 
 const change = (what, q) => api('/api/bookmarks/' + what + '?' + new URLSearchParams(q)).then(load);
 const list = document.getElementById('list'), find = document.getElementById('find');

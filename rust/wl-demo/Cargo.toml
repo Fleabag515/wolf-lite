@@ -27,6 +27,7 @@ wl-channel = { path = "../wl-channel" }
 flate2 = "1"
 sha2 = "0.10"
 ring = "0.17"
+url = "2"
 
 [build-dependencies]
 flate2 = "1"

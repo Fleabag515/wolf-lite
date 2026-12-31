@@ -43,8 +43,9 @@ impl Watch {
             (self.misses, self.allowed) = (0, MISSES);
         }
         let answered = self.answered.clone();
-        // Its last element, so that half a page doesn't count.
-        let _ = chrome.evaluate_script_with_callback("!!document.getElementById('setbtn') && location.pathname === '/chrome'", move |r| {
+        // Its last element, so that half a page doesn't count, and no other site's page does.
+        let ours = crate::js_str(&(crate::port::own_base() + "/chrome"));
+        let _ = chrome.evaluate_script_with_callback(&format!("!!document.getElementById('setbtn') && location.protocol + '//' + location.host + location.pathname === {ours}"), move |r| {
             if r == "true" {
                 answered.store(true, Relaxed);
             }
@@ -72,9 +73,16 @@ impl Watch {
     }
 }
 
-/// Sends [`ShellCommand::ToolbarGone`] when the toolbar's process has ended.
+/// Calls `gone` when the process of the page in this webview has ended: the toolbar, or the tab
+/// that is kept ready.
+#[cfg(target_os = "linux")]
+pub fn when_gone(webview: &wry::WebView, gone: impl Fn() + 'static) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    webview.webview().connect_web_process_terminated(move |_, _| gone());
+}
 #[cfg(windows)]
-pub fn say_when_gone(chrome: &wry::WebView, proxy: crate::Teller) {
+pub fn when_gone(webview: &wry::WebView, gone: impl Fn() + 'static) {
     use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
     use wry::WebViewExtWindows;
     let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
@@ -83,12 +91,12 @@ pub fn say_when_gone(chrome: &wry::WebView, proxy: crate::Teller) {
             unsafe { args.ProcessFailedKind(&mut kind)? };
         }
         if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-            let _ = proxy.send_event(ShellCommand::ToolbarGone);
+            gone();
         }
         Ok(())
     }));
     let mut token = Default::default();
-    if let Err(e) = unsafe { chrome.controller().CoreWebView2().and_then(|c| c.add_ProcessFailed(&failed, &mut token)) } {
-        eprintln!("WolfLite: a toolbar that crashes is noticed late: {e}");
+    if let Err(e) = unsafe { webview.controller().CoreWebView2().and_then(|c| c.add_ProcessFailed(&failed, &mut token)) } {
+        eprintln!("WolfLite: a page that crashes is noticed late: {e}");
     }
 }

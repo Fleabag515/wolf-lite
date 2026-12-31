@@ -25,6 +25,8 @@ mod addons;
 mod blocking;
 #[cfg(target_os = "linux")]
 mod blocking_linux;
+#[cfg(target_os = "linux")]
+mod private_linux;
 #[cfg(windows)]
 mod resize_edges;
 #[cfg(target_os = "linux")]
@@ -45,6 +47,8 @@ mod downloads_linux;
 mod drag_linux;
 #[cfg(target_os = "linux")]
 mod scheme_linux;
+#[cfg(target_os = "linux")]
+mod shown_linux;
 mod popup_guard;
 mod shortcuts;
 mod toolbar;
@@ -66,22 +70,6 @@ use wry::WebViewBuilder;
 /// A private window runs next to the others, on any port that is free.
 /// (Linux: there is no port. See scheme_linux.rs.)
 const PORT: port::Port = port::Port;
-/// For Tor.
-#[cfg(not(target_os = "linux"))]
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("no free port").port()
-}
-/// The same, without anything ever listening there.
-#[cfg(target_os = "linux")]
-fn free_port() -> u16 {
-    use gtk::{gio, prelude::*};
-    let any = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
-    let given = gio::Socket::new(gio::SocketFamily::Ipv4, gio::SocketType::Stream, gio::SocketProtocol::Tcp).and_then(|s| {
-        s.bind(&any, false)?;
-        s.local_address()
-    });
-    given.ok().and_then(|a| a.downcast::<gio::InetSocketAddress>().ok()).expect("no free port").port()
-}
 /// A copy started for testing leaves the Start menu entry of the installed one alone.
 fn is_test_copy() -> bool {
     std::env::var_os("WOLFLITE_PORT").is_some()
@@ -131,30 +119,34 @@ fn make_container(window: &tao::window::Window) -> Container {
 fn make_container(_window: &tao::window::Window) -> Container {}
 
 /// Linux page-to-app bridge. WebKit blocks http://127.0.0.1 calls from https pages,
-/// so injected scripts post {i, p} over wry's IPC channel instead. The server answers them
-/// right here, without a port, and only the page-facing endpoints; the reply goes back by
+/// so injected scripts post {i, p} to WebKit's message handler `ipc` instead. The server answers
+/// them right here, without a port, and only the page-facing endpoints; the reply goes back by
 /// evaluating `window.__wlReply(i, text)` in the page. What it refuses gets `null`.
 /// Pages can send messages of their own, and as many as they like: see [`from_script`].
+///
+/// wry registers that handler, but isn't given a function to call: it would first turn the
+/// page's address into an `http::Uri`, and any page can have one that isn't accepted there (one of
+/// more than 64 KB, say), which ended all of WolfLite.
 #[cfg(target_os = "linux")]
-fn with_bridge<'a>(
-    builder: WebViewBuilder<'a>,
-    tab_id: u64,
-    token: &str,
-    proxy: Teller,
-    guard: std::rc::Rc<popup_guard::Guard>,
-    server: wl_demo::ServerHandle,
-) -> WebViewBuilder<'a> {
+fn install_bridge(webview: &wry::WebView, tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>, server: wl_demo::ServerHandle, token: &str, shown: shown_linux::Shown) {
+    use javascriptcore::ValueExt;
+    use webkit2gtk::{UserContentManagerExt, WebViewExt};
+    use wry::WebViewExtUnix;
+    let Some(manager) = webview.webview().user_content_manager() else { return };
     let (token, open) = (token.to_string(), std::sync::Arc::new(()));
-    builder.with_ipc_handler(move |req: wry::http::Request<String>| {
-        if guard.heard(req.body()) {
+    manager.connect_script_message_received(Some("ipc"), move |_, message| {
+        // (Only a string: what a page made of something else may have no text at all.)
+        let Some(message) = message.js_value().filter(ValueExt::is_string) else { return };
+        let message = message.to_string();
+        if guard.heard(&message) {
             return;
         }
-        let Some((i, path, one)) = from_script(req.body(), &token, &open) else { return };
+        let Some((i, path, one)) = from_script(&message, &token, &open) else { return };
         let proxy = proxy.clone();
-        // The webview reports the real URL of the page that sent this message; the
-        // page cannot forge it. It is the origin the server checks.
+        // The page cannot forge this. It is the origin the server checks. (Not the address that
+        // comes with the message: that may be of a page that was only asked for.)
         let origin = {
-            let u = req.uri().to_string();
+            let u = shown.borrow();
             u.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default()
         };
         server.answer_later(wl_demo::Request::from_page(path, origin), move |r| {
@@ -163,7 +155,7 @@ fn with_bridge<'a>(
             let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
             drop(one);
         });
-    })
+    });
 }
 
 /// A message to the bridge: the tab's token, then {i, p}. Gives i, p, and one more of `open`, to
@@ -181,27 +173,19 @@ fn from_script(message: &str, token: &str, open: &std::sync::Arc<()>) -> Option<
     let msg: serde_json::Value = serde_json::from_str(message.strip_prefix(token)?).ok()?;
     Some((msg["i"].as_u64()?, msg["p"].as_str()?.to_string(), open.clone()))
 }
-#[cfg(not(target_os = "linux"))]
-fn with_bridge<'a>(
-    builder: WebViewBuilder<'a>,
-    _tab_id: u64,
-    _token: &str,
-    _proxy: Teller,
-    _guard: std::rc::Rc<popup_guard::Guard>, // (see tab_events.rs)
-    _server: wl_demo::ServerHandle,
-) -> WebViewBuilder<'a> {
-    builder
-}
 
 /// Init-script flag telling defense.js to use the bridge.
 fn ipc_flag() -> &'static str {
     if cfg!(target_os = "linux") { "window.WL_IPC=true;" } else { "" }
 }
 
-/// Where the web engine keeps its files. A private window's holds nothing about you (its
-/// pages live in memory) and is deleted when the window closes.
+/// Where the web engine keeps its files. A private window's is deleted when the window closes.
+/// (Windows: its pages live in memory, and aren't in there. Linux: the folder is in memory.)
 fn engine_dir(private: bool) -> std::path::PathBuf {
     if private {
+        #[cfg(target_os = "linux")]
+        return private_linux::folder();
+        #[cfg(not(target_os = "linux"))]
         private_dir(std::process::id(), wl_demo::tor::port().is_some())
     } else {
         wl_demo::data_dir().join("webview")
@@ -209,13 +193,38 @@ fn engine_dir(private: bool) -> std::path::PathBuf {
 }
 
 /// Windows: all private windows share one, and with it their cookies; one that goes through
-/// Tor has its own. Linux: each has its own, in a folder that is itself in memory.
+/// Tor has its own. Linux: this is where 0.4.2 and older had it, and these start `--forget` of
+/// the program that is there now, after an update; for this version see private_linux.rs.
 fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
     if cfg!(windows) {
         return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else { "private".into() });
     }
     let memory = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
-    memory.unwrap_or_else(wl_demo::data_dir).join(format!("wolflite-private-{window}"))
+    memory.unwrap_or_else(wl_demo::data_dir).join(format!("{PRIVATE_WINDOW}{window}"))
+}
+
+/// Up to version 0.4.2 private windows had the same cache and the same list of sites that want
+/// encryption as the others. What they left there can't be told apart, so all of it goes, once.
+/// (To be called before the web engine starts.)
+#[cfg(target_os = "linux")]
+fn drop_what_was_shared() {
+    let done = wl_demo::data_dir().join("cache-was-shared");
+    // (a test run with its own data folder leaves the user's files alone)
+    let not_ours = std::env::var_os("WOLFLITE_DATA_DIR").is_some() && ["XDG_CACHE_HOME", "XDG_DATA_HOME"].iter().any(|v| std::env::var_os(v).is_none());
+    let Some(name) = gtk::glib::prgname().filter(|n| !n.is_empty() && !not_ours && !done.exists()) else { return };
+    let cache = gtk::glib::user_cache_dir().join(name.as_str());
+    let sites = gtk::glib::user_data_dir().join(name.as_str());
+    for d in ["WebKitCache", "CacheStorage"] {
+        let _ = std::fs::remove_dir_all(cache.join(d));
+    }
+    // (the last two are SQLite's)
+    let files = ["", "-wal", "-shm"].map(|end| sites.join(format!("hsts-storage.sqlite{end}")));
+    for f in &files {
+        let _ = std::fs::remove_file(f);
+    }
+    if !files.iter().chain(&[cache.join("WebKitCache"), cache.join("CacheStorage")]).any(|f| f.exists()) {
+        let _ = wl_demo::write_atomic(&done, b"");
+    }
 }
 
 /// Lies in a private window's folder if add-ons run there.
@@ -226,6 +235,8 @@ const WITH_ADDONS: &str = "with-addons";
 static PRIVATE_ADDONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const TOR_WINDOW: &str = "private-tor-";
+/// (Linux)
+const PRIVATE_WINDOW: &str = "wolflite-private-";
 
 /// `wolf-shell --forget WINDOW [--tor]`: started when a private window closes, to delete that
 /// folder as soon as the engine has let go of it. Another private window may still be using
@@ -341,6 +352,42 @@ impl TabEntry {
         let _ = self.webview.evaluate_script(js);
     }
 
+    /// Back, forward or reload, by the engine itself. (A script in the page would do nothing
+    /// if the page may run none or its process is gone.)
+    fn act(&self, action: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            let page = self.webview.webview();
+            match action {
+                "back" => page.go_back(),
+                "fwd" => page.go_forward(),
+                _ => page.reload(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use wry::WebViewExtWindows;
+            let done = unsafe {
+                self.webview.controller().CoreWebView2().and_then(|c| match action {
+                    "back" => c.GoBack(),
+                    "fwd" => c.GoForward(),
+                    _ => c.Reload(),
+                })
+            };
+            if let Err(e) = done {
+                eprintln!("WolfLite: {action} in tab {}: {e}", self.id);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = self.webview.evaluate_script(match action {
+            "back" => "history.back()",
+            "fwd" => "history.forward()",
+            _ => "location.reload()",
+        });
+    }
+
     fn show(&mut self, visible: bool) {
         let _ = self.webview.set_visible(visible);
         if visible {
@@ -438,12 +485,21 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
     }
 }
 
+/// In the environment of a private window that another window opens: the address to show. Not on
+/// its command line, which every user of the computer can read for as long as it runs.
+const OPEN: &str = "WOLFLITE_OPEN";
+
 fn main() {
+    let to_open = std::env::var(OPEN).ok();
+    std::env::remove_var(OPEN); // (not for the programs that this one starts)
+    // (asked now, because later there may be another file, or none, in the program's place)
+    let _ = wl_update::running_binary();
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
-    // `--private PORT URL`: opened from the WolfLite on PORT (URL may be empty). With `--tor`
+    // `--private PORT`: opened from the WolfLite on PORT, to show the address in OPEN. (A version
+    // that still runs after an update puts it here: `--private PORT URL`.) With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
     // `--opener-channel NAME` and `--instead-channel NAME` say how to talk to those two; a
     // version that has no channels leaves them out, and then it goes over the ports.
@@ -478,8 +534,10 @@ fn main() {
         opener.name = opener_channel.unwrap_or(opener.name);
         wl_demo::go_private(opened_from, opener, has_channel);
         if args.iter().any(|a| a == "--tor") {
-            wl_demo::tor::use_port(free_port());
+            wl_demo::tor::go_through().unwrap_or_else(|e| port::give_up(&e));
         }
+        #[cfg(target_os = "linux")]
+        private_linux::keep_in_memory();
     }
     if after_update && !private && !launch::the_replaced_one_ends() {
         could_not_start(&asked, &port::OLD_STAYS.into());
@@ -515,6 +573,8 @@ fn main() {
         launch::get_the_lock_later(server.clone(), listener.is_some());
         listener.map(|l| launch::serve(launch::which().name, l, server.clone()))
     };
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(private_linux::forget_ended);
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);
         // What a private window that crashed left behind.
@@ -524,7 +584,7 @@ fn main() {
         }
     } else {
         prepare_private(&server);
-        if let Some(url) = after("--private", 2).filter(|_| asked.url.is_none()) {
+        if let Some(url) = to_open.as_ref().or(after("--private", 2)).filter(|_| asked.url.is_none()) {
             server.open_first(url);
         }
         wl_demo::tor::start(engine_dir(true));
@@ -534,6 +594,8 @@ fn main() {
         server.open_first(url);
     }
 
+    #[cfg(target_os = "linux")]
+    allow_more_files();
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -552,7 +614,13 @@ fn main() {
     DIM_NOW.store(dim_key(dim, dim_media), std::sync::atomic::Ordering::Relaxed);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
-    let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(Some(engine_dir(private)))));
+    // (Linux: a private window has nothing there; see private_linux::keep_in_memory)
+    let profile = Some(engine_dir(private)).filter(|_| !(private && cfg!(target_os = "linux")));
+    #[cfg(target_os = "linux")]
+    if !private {
+        drop_what_was_shared();
+    }
+    let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(profile)));
     let tell = event_loop.create_proxy();
     let making = server.clone();
     let make = move |target: &tao::event_loop::EventLoopWindowTarget<wl_demo::ShellCommand>, win: u64, place: Place, first: (u64, String, String)| {
@@ -745,6 +813,9 @@ fn main() {
                     wl_update::start_is_over(&wl_demo::data_dir());
                 }
                 wl_demo::tor::stop();
+                #[cfg(target_os = "linux")]
+                private_linux::forget();
+                #[cfg(not(target_os = "linux"))]
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
                     let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor]);
@@ -790,6 +861,19 @@ fn count_start(asked: &launch::Asked, runs: bool) -> Option<String> {
                 wl_update::cleanup_old(&exe);
             }
             None
+        }
+    }
+}
+
+/// As many open files as the system lets this process have. It usually starts with fewer (1024),
+/// and if it runs out of them the web engine ends the whole program.
+#[cfg(target_os = "linux")]
+fn allow_more_files() {
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < l.rlim_max {
+            l.rlim_cur = l.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &l);
         }
     }
 }
@@ -972,6 +1056,9 @@ impl Win {
             id: proxy.win,
             backdrop,
             spare: None,
+            spare_token: String::new(),
+            spare_gone: Default::default(),
+            spare_used: Default::default(),
             spare_due: Instant::now() + Duration::from_secs(2),
             spare_until: Instant::now() + READY_FOR,
             server,
@@ -1031,6 +1118,10 @@ impl Win {
         let there = !crashed && self.watch.check(&self.chrome);
         if if crashed { self.watch.crashed() } else { self.watch.is_gone() } {
             eprintln!("WolfLite: the toolbar was gone; making another one");
+            self.state.server.toolbar_lost();
+            // (By itself a process that hangs goes on for minutes after its page is closed.)
+            #[cfg(target_os = "linux")]
+            webkit2gtk::WebViewExt::terminate_web_process(&wry::WebViewExtUnix::webview(&self.chrome));
             (self.state.overlay, self.state.overlay_h) = (None, 0);
             match make_toolbar(&self.window, &mut self.state) {
                 Ok(new) => self.chrome = new,
@@ -1063,8 +1154,13 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     let builder = engine(WebViewBuilder::with_web_context(&mut context));
     #[cfg(not(target_os = "linux"))]
     let builder = builder.with_url(&url);
+    let only = url.clone();
     let chrome = attach(
         builder
+            // It never shows anything else: a website in its place could draw a false address bar.
+            // (Linux asks for frames too: that is the empty one an icon is loaded in, see chrome.html.)
+            .with_navigation_handler(move |to| to == only || to == "about:srcdoc")
+            .with_new_window_req_handler(|_| false)
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
             .with_initialization_script(&format!("{}window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", port_for_scripts(), state.id, state.server.marks_bar())),
@@ -1075,14 +1171,21 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     #[cfg(target_os = "linux")]
     {
         drag_linux::install(&chrome);
+        if tor {
+            blocking_linux::ask_only_tor(&chrome);
+        }
+        blocking_linux::no_cookies(&chrome, &engine_dir(private));
         // (The scheme can only be registered once there is a webview, and has to be before
         // the first one loads anything.)
-        scheme_linux::install(&chrome, &url, &state.server);
+        scheme_linux::install(&chrome, &url, &state.server, Default::default(), |_| {});
         chrome.load_url(&url)?;
     }
     #[cfg(windows)]
     {
-        toolbar::say_when_gone(&chrome, state.proxy.clone());
+        let proxy = state.proxy.clone();
+        toolbar::when_gone(&chrome, move || {
+            let _ = proxy.send_event(wl_demo::ShellCommand::ToolbarGone);
+        });
         if private {
             addons::protect(&chrome);
         }
@@ -1096,9 +1199,18 @@ fn page_script(unblocked: &[String]) -> String {
     packed!("defense.js").text().replace("/*OFF*/", &sites.join(","))
 }
 
-/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `with_bridge`.)
+/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `install_bridge`.)
 fn port_for_scripts() -> String {
     if cfg!(target_os = "linux") { String::new() } else { format!("window.WL_PORT={PORT};") }
+}
+
+/// How a message of icon.js begins. Then come the origin of its page, a new line, and the
+/// address of the icon the page declares (or nothing).
+const ICON_REPORT: &str = "wlicon";
+
+/// The origin and the icon's address in such a message, unless it is longer than one can be.
+fn icon_report(said: &str) -> Option<(&str, &str)> {
+    said.strip_prefix(ICON_REPORT).filter(|s| s.len() < 103_000)?.split_once('\n')
 }
 
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
@@ -1109,15 +1221,16 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         "{}window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         port_for_scripts(), js_str(token), state.dim, state.dim_media, ipc_flag()
     );
-    let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, token, state.proxy.clone(), guard.clone(), server.clone());
-    #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
-    let builder = builder.with_navigation_handler(allowed);
+    #[cfg(target_os = "linux")]
+    let shown = shown_linux::Shown::default();
+    let builder = engine(WebViewBuilder::with_web_context(&mut context));
+    let loads = on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone(), guard.clone());
+    #[cfg(not(target_os = "linux"))] // (there tab_events_linux.rs does it)
+    let builder = builder.with_navigation_handler(encrypted_only(id, state.proxy.clone(), guard.clone())).with_on_page_load_handler(loads).with_url(url); // (Linux: below)
     let webview = attach(
         builder
-            .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
@@ -1127,8 +1240,8 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_initialization_script(&packed!("dim.js").text())
             .with_initialization_script(&packed!("youtube.js").text())
             .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
-            .with_document_title_changed_handler(move |title| server.page_title(id, &title))
-            .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone(), guard.clone())),
+            .with_initialization_script(&if cfg!(windows) { packed!("icon.js").text() } else { String::new() }) // (Linux: tab_events_linux.rs)
+            .with_document_title_changed_handler(move |title| server.page_title(id, &title)),
         window,
         &state.container,
     )?;
@@ -1136,34 +1249,58 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         // A page that changed its own address (YouTube going to the next video) counts as a
         // visit; a jump within the page only changes the tab's address.
-        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        let (win, opens, moves, settles, icons) = (state.id, state.server.clone(), state.server.clone(), state.server.clone(), state.server.clone());
+        let icon = move |page: &str, said: &str| {
+            if let Some((_, icon)) = icon_report(said) {
+                icons.page_icon(id, page, icon);
+            }
+        };
+        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), icon, move || settles.tab_settled(id));
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
     {
-        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        use shown_linux::News;
+        let (win, opens, icons, server) = (state.id, state.server.clone(), state.server.clone(), state.server.clone());
+        // (wry's own handler for pages that load would give the address that was asked for last.)
+        scheme_linux::install(&webview, url, &state.server, shown.clone(), move |news| match news {
+            News::Page(url) => loads(wry::PageLoadEvent::Started, url.to_string()),
+            News::Loaded(url) => loads(wry::PageLoadEvent::Finished, url.to_string()),
+            News::Moved { before, now, loaded } => {
+                if let Some(visit) = address_change(before, now) {
+                    server.page_loads(id, now, !(visit && loaded)); // (else it is one once it has loaded)
+                }
+            }
+            News::Settled => server.tab_settled(id),
+            News::StillTo(url) => server.tab_goes_to(id, url),
+            News::SetsOut => {}
+        });
+        // (The page can't say this itself. The one the tab shows by now may be another one.)
+        let icon = move |said: &str| {
+            if let Some((page, icon)) = icon_report(said) {
+                icons.page_icon(id, page, icon);
+            }
+        };
+        install_bridge(&webview, id, state.proxy.clone(), guard.clone(), state.server.clone(), token, shown.clone());
+        tab_events_linux::install(&webview, guard.clone(), shown, move |url| opens.open_in_new_tab(win, url), icon);
         blocking_linux::install(&webview);
+        // (Not `with_url`: there wry lets one page load at a time, over all tabs. The others wait
+        // until it has finished, and for good if its tab is closed before that.)
+        webview.load_url(url)?;
     }
     Ok((webview, guard))
 }
 
-/// Behind Tor, whoever runs the last computer on the way could read and change a page that is
-/// not encrypted: its encrypted address is opened instead. (.onion sites are encrypted anyway.)
+/// Behind Tor, the encrypted address of a page is opened instead of the other one: see
+/// wl_demo::tor::encrypted.
+#[cfg(not(target_os = "linux"))]
 fn encrypted_only(tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>) -> impl Fn(String) -> bool {
     let last = std::cell::RefCell::new(None::<(String, Instant)>);
     move |url| {
-        let Some(rest) = url.strip_prefix("http://").filter(|_| wl_demo::tor::port().is_some()) else { return true };
-        let host = rest.split(['/', ':', '?', '#']).next().unwrap_or("");
-        if ["127.0.0.1", "localhost"].contains(&host) || host.ends_with(".onion") {
-            return true;
-        }
+        let Some(instead) = wl_demo::tor::port().and_then(|_| wl_demo::tor::encrypted(&url)) else { return true };
         // (a site that sends its visitors back to the other address gets one try)
         let again = last.borrow().as_ref().is_some_and(|(u, t)| *u == url && t.elapsed() < Duration::from_secs(10));
         if !again {
-            let instead = format!("https://{rest}");
             guard.instead(&instead);
             let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id, url: instead });
             *last.borrow_mut() = Some((url, Instant::now()));
@@ -1242,6 +1379,7 @@ const READY_FOR: Duration = Duration::from_secs(5 * 60);
 /// (it takes up some 20 MB).
 fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
     let now = Instant::now();
+    drop_dead(state);
     if now > state.spare_until {
         if state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(state.id, s.id)) {
             state.spare = None;
@@ -1251,7 +1389,15 @@ fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
     }
 }
 
+/// The tab that is kept ready goes if its page's process has ended.
+fn drop_dead(state: &mut ShellState) {
+    if state.spare_gone.get() && state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(state.id, s.id)) {
+        state.spare = None;
+    }
+}
+
 fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
+    drop_dead(state);
     if state.spare.is_some() {
         return;
     }
@@ -1261,6 +1407,19 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
         let mut ready = TabEntry::new(id, made);
         ready.show(false);
         ready.rest(true);
+        (state.spare_gone, state.spare_used) = Default::default();
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let (gone, used, proxy) = (state.spare_gone.clone(), state.spare_used.clone(), state.proxy.clone());
+            toolbar::when_gone(&ready.webview, move || {
+                gone.set(true);
+                // It was opened just before the engine said so: its page is loaded again, once.
+                if used.take().is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id: id, url: port::own_base() + "/start" });
+                }
+            });
+        }
+        state.spare_token = token;
         state.spare = Some(ready);
         state.server.tab_is_ready(state.id, id);
     }
@@ -1345,8 +1504,35 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
             wl_demo::addons::bring_private_data(&engine.join("Default"));
         }
     }
-    #[cfg(not(windows))]
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In a window of its own, which nothing waits for.
+fn say_no_private_window(window: &tao::window::Window, why: &std::io::Error) {
+    const TITLE: &str = "No private window";
+    let text = format!("WolfLite could not start its program again to open a private window. It may have been moved, removed or updated.\n\nClose WolfLite, start it again and try once more.\n\n({why})");
+    if is_hidden() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        let d = gtk::MessageDialog::new(Some(window.gtk_window()), gtk::DialogFlags::DESTROY_WITH_PARENT, gtk::MessageType::Error, gtk::ButtonsType::Close, TITLE);
+        d.set_title(TITLE);
+        d.set_secondary_text(Some(&text));
+        d.connect_response(|d, _| unsafe { d.destroy() });
+        d.show();
+    }
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), MB_OK | MB_ICONERROR) };
+    });
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (TITLE, text);
 }
 
 /// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
@@ -1390,6 +1576,11 @@ struct ShellState {
     backdrop: Backdrop,
     /// The next new tab, made already and out of sight, so that it is there at once.
     spare: Option<TabEntry>,
+    spare_token: String,
+    /// The process its page was in has ended. (Nobody would see that until it is opened.)
+    spare_gone: std::rc::Rc<std::cell::Cell<bool>>,
+    /// When it was opened, if it was.
+    spare_used: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
     /// Not before, and not after.
     spare_due: Instant,
     spare_until: Instant,
@@ -1502,7 +1693,15 @@ fn handle_command(
             }
             state.active = tab_id;
             // A new tab: the one that was kept ready for it.
-            if let Some(ready) = state.spare.take_if(|s| s.id == tab_id) {
+            if let Some(mut ready) = state.spare.take_if(|s| s.id == tab_id) {
+                if state.spare_gone.get() {
+                    // Its page's process has ended in the meantime: it would stay empty.
+                    match open_tab(tab_id, &(port::own_base() + "/start"), &state.spare_token.clone(), true, window, state) {
+                        Ok(made) => ready = TabEntry::new(tab_id, made),
+                        Err(e) => eprintln!("WolfLite: tab {tab_id} is empty: {e}"),
+                    }
+                }
+                state.spare_used.set(Some(Instant::now()));
                 tabs.insert(tab_id, ready);
                 state.spare_due = Instant::now() + Duration::from_secs(1);
                 state.spare_until = Instant::now() + READY_FOR;
@@ -1511,6 +1710,10 @@ fn handle_command(
             for e in tabs.values_mut() {
                 e.show(e.id == tab_id || state.split_right == Some(e.id));
             }
+            // On Linux a tab out of sight doesn't take on another size: it would still have the
+            // one from before split view ended, or before the window grew.
+            #[cfg(target_os = "linux")]
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             // Keys go to the tab you switched to. After Ctrl+W in a page, focus would
             // otherwise stay on the closed page and the next Ctrl+W would do nothing.
             if let Some(e) = tabs.get(&tab_id) {
@@ -1617,14 +1820,16 @@ fn handle_command(
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 entry.guard.expect(&url);
-                // (a website may not send itself there, and a script would do it in its name)
+                state.server.tab_goes_to(tab_id, &url);
+                // (by the engine, not a script in the page, whose process may be gone; on Linux
+                // it has to be known that this is WolfLite, and not the page)
                 #[cfg(target_os = "linux")]
-                if own_page(&url).is_some() {
-                    scheme_linux::send_to(&entry.webview, &url);
-                    return;
+                let sent = scheme_linux::send_to(&entry.webview, &url);
+                #[cfg(not(target_os = "linux"))]
+                let sent = entry.webview.load_url(&url);
+                if let Err(e) = sent {
+                    eprintln!("WolfLite: tab {tab_id} can't go there: {e}");
                 }
-                let js = format!("location.href = {};", js_str(&url));
-                let _ = entry.webview.evaluate_script(&js);
             }
         }
 
@@ -1649,14 +1854,11 @@ fn handle_command(
 
         wl_demo::ShellCommand::TabAction { tab_id, action } => {
             if let Some(entry) = tabs.get(&tab_id) {
-                let js = match action.as_str() {
-                    "back" => "history.back()",
-                    "fwd" => "history.forward()",
-                    "reload" => "location.reload()",
-                    _ => return,
-                };
+                if !["back", "fwd", "reload"].contains(&action.as_str()) {
+                    return;
+                }
                 entry.guard.expect("");
-                let _ = entry.webview.evaluate_script(js);
+                entry.act(&action);
             }
         }
 
@@ -1701,7 +1903,7 @@ fn handle_command(
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
                     let (win, server) = (state.id, state.server.clone());
-                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {});
+                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {}, |_, _| {}, || {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }
@@ -1756,7 +1958,7 @@ fn handle_command(
 
         C::PrivateWindow { url, tor, instead } => {
             // (what a private window keeps, a bookmark, goes to the one with your bookmarks)
-            let mut args = vec!["--private".to_string(), wl_demo::opened_from().unwrap_or(PORT.get()).to_string(), url];
+            let mut args = vec!["--private".to_string(), wl_demo::opened_from().unwrap_or(PORT.get()).to_string()];
             if tor {
                 args.push("--tor".into());
             }
@@ -1767,8 +1969,11 @@ fn handle_command(
                 args.extend(["--instead".into(), PORT.to_string(), "--at".into(), place]);
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached(&exe, &args)) {
+            let open = [(OPEN, url.as_str())];
+            let open = if url.is_empty() { &open[..0] } else { &open[..] };
+            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached_with(&exe, &args, open)) {
                 eprintln!("WolfLite: could not open a private window: {e}");
+                say_no_private_window(window, &e);
             }
         }
 
@@ -1983,6 +2188,17 @@ mod tests {
         kept.extend(hear(r#"tok{"i":3,"p":"/"}"#));
         assert_eq!(kept.len(), 8);
         assert!(hear(r#"tok{"i":3,"p":"/"}"#).is_none());
+    }
+
+    #[test]
+    fn what_a_page_says_about_its_icon() {
+        assert_eq!(icon_report("wliconhttps://a.test\nhttps://b.test/i.png"), Some(("https://a.test", "https://b.test/i.png")));
+        assert_eq!(icon_report("wliconhttps://a.test\n"), Some(("https://a.test", "")));
+        assert_eq!(icon_report("wliconhttps://a.test\nx\ny"), Some(("https://a.test", "x\ny")));
+        for no in ["", "wlicon", "wlicon\u{e9}", "wlclick\nx", "xwlicona\nb"] {
+            assert_eq!(icon_report(no), None, "{no}");
+        }
+        assert_eq!(icon_report(&format!("wlicona\n{}", "x".repeat(103_000))), None);
     }
 
     #[test]

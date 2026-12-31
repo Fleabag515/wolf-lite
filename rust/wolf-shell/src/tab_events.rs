@@ -31,7 +31,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
-    FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
+    FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler,
 };
 use windows::core::{Interface, PWSTR};
@@ -66,17 +66,25 @@ fn page_of(core: Option<&ICoreWebView2>) -> String {
 }
 
 /// Has the guard hear what clicks land on, and asks it when the tab is about to go elsewhere.
-unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::core::Result<()> {
+/// `icon`: as in [`install`].
+unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>, icon: impl Fn(&str, &str) + 'static) -> windows::core::Result<()> {
     let mut token = EventRegistrationToken::default();
-    fn hear(guard: &Guard, args: Option<ICoreWebView2WebMessageReceivedEventArgs>) {
+    fn text(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<String> {
         let mut text = PWSTR::null();
-        if args.is_some_and(|a| unsafe { a.TryGetWebMessageAsString(&mut text) }.is_ok()) {
-            guard.heard(&take_pwstr(text));
-        }
+        unsafe { args.TryGetWebMessageAsString(&mut text) }.is_ok().then(|| take_pwstr(text))
     }
     let g = guard.clone();
     core.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-        hear(&g, args);
+        let Some((args, said)) = args.and_then(|a| text(&a).map(|t| (a, t))) else { return Ok(()) };
+        // (Only here, where the tab's page itself is heard, and never a frame in it.)
+        if said.starts_with(crate::ICON_REPORT) {
+            // The engine says which page it is, whatever the message does.
+            let mut from = PWSTR::null();
+            args.Source(&mut from)?;
+            icon(&take_pwstr(from), &said);
+        } else {
+            g.heard(&said);
+        }
         Ok(())
     })), &mut token)?;
     // What a page has in a frame, a video player say. (The engine doesn't tell of frames in frames.)
@@ -86,7 +94,9 @@ unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::cor
             let Some(frame) = args.and_then(|a| a.Frame().ok()).and_then(|f| f.cast::<ICoreWebView2Frame2>().ok()) else { return Ok(()) };
             let g = g.clone();
             frame.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                hear(&g, args);
+                if let Some(said) = args.and_then(|a| text(&a)) {
+                    g.heard(&said);
+                }
                 Ok(())
             })), &mut EventRegistrationToken::default())
         })), &mut token)?;
@@ -120,7 +130,8 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 
 /// Hooks these up for tab `tab_id`'s webview. `open_tab` opens a new tab at the given
 /// address. `moved(url, visit)` is called when the page changes its own address
-/// (`visit` as in [`address_change`]).
+/// (`visit` as in [`address_change`]). `settled()`: it isn't on the way to anywhere any more.
+/// `icon(page, said)`: that page said this about its icon.
 pub fn install(
     webview: &wry::WebView,
     tab_id: u64,
@@ -128,6 +139,8 @@ pub fn install(
     guard: Option<std::rc::Rc<Guard>>,
     open_tab: impl Fn(String) + 'static,
     moved: impl Fn(&str, bool) + 'static,
+    icon: impl Fn(&str, &str) + 'static,
+    settled: impl Fn() + 'static,
 ) {
     let controller = webview.controller();
     let mut token = EventRegistrationToken::default();
@@ -159,9 +172,10 @@ pub fn install(
         }
 
         let Ok(core) = controller.CoreWebView2() else { return };
-        if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g)) {
+        if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g, icon)) {
             eprintln!("WolfLite: pop-up ads: {e}");
         }
+        let sends = guard.clone();
         let windows = NewWindowRequestedEventHandler::create(Box::new(move |core, args| {
             let Some(args) = args else { return Ok(()) };
             let mut uri = PWSTR::null();
@@ -182,7 +196,10 @@ pub fn install(
             if !guard.as_ref().map_or(user, |g| g.may_open(&page_of(core.as_ref()), &uri, user, sized)) {
                 return args.SetHandled(true);
             }
-            match new_window(&uri, sized) {
+            // (Behind Tor an address that isn't encrypted opens as a tab, where `encrypted_only`
+            // sees it. Later ones of a small window are stopped at the door: see wl_demo::tor.)
+            let plain = wl_demo::tor::port().and_then(|_| wl_demo::tor::encrypted(&uri)).is_some();
+            match new_window(&uri, sized && !plain) {
                 NewWindow::Popup => {}
                 NewWindow::Tab => {
                     args.SetHandled(true)?;
@@ -204,6 +221,33 @@ pub fn install(
         }));
         if let Err(e) = core.add_ContainsFullScreenElementChanged(&fullscreen, &mut token) {
             eprintln!("WolfLite: fullscreen: {e}");
+        }
+
+        // The way the tab is on, and whether it came to an end: at another page, or because it
+        // was cancelled. (One that another took the place of ends as well, maybe before the other
+        // one sets out.)
+        let way = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let w = way.clone();
+        let started = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let mut id = 0u64;
+            if let Some(args) = args {
+                args.NavigationId(&mut id)?;
+            }
+            w.set(id);
+            Ok(())
+        }));
+        let ended = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+            let mut id = 0u64;
+            if let Some(args) = args {
+                args.NavigationId(&mut id)?;
+            }
+            if id == way.get() && !sends.as_ref().is_some_and(|g| g.expects()) {
+                settled();
+            }
+            Ok(())
+        }));
+        if let Err(e) = core.add_NavigationStarting(&started, &mut token).and_then(|_| core.add_NavigationCompleted(&ended, &mut token)) {
+            eprintln!("WolfLite: pages that don't load: {e}");
         }
 
         // This also fires when a new page starts showing; that's reported by the

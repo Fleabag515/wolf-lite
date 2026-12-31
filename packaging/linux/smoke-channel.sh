@@ -28,6 +28,7 @@ wolflite_on() { curl -s -m 3 "http://127.0.0.1:$1/api/update" | grep -q '"curren
 has() { curl -s -m 5 "http://127.0.0.1:$1$2" | grep -q "$3"; }
 port_of() { ss -ltnpH | grep "pid=$1," | grep -o '127.0.0.1:[0-9]*' | cut -d: -f2; }
 shown() { xdotool search --onlyvisible --name "$1" > /dev/null 2>&1; }
+has_port() { [ -n "$(port_of "$1")" ]; }
 # (one that has ended, and that nobody asked about yet, has no command line)
 ended() { [ -z "$(tr -d '\0' 2>/dev/null < "/proc/$1/cmdline")" ]; }
 one_private() { [ "$(privates | wc -l)" = 1 ]; }
@@ -67,7 +68,7 @@ all_on() {
   # A private window, and what it asks the one it was opened from
   timeout 20 "$BIN" --private-window https://private.invalid/ > /dev/null 2>&1
   until_ok 40 one_private && ok "$W: a private window opens" || { bad "$W: no private window"; return; }
-  local A Q; A=$(privates); until_ok 40 test -n "$(port_of "$A")"; sleep 1; Q=$(port_of "$A")
+  local A Q; A=$(privates); until_ok 40 has_port "$A"; Q=$(port_of "$A")
   check "$W: with the address" until_ok 40 has "$Q" /api/tabs private.invalid
   check "$W: that only it knows" bash -c "! curl -s http://127.0.0.1:$P/api/tabs | grep -q private.invalid"
   check "$W: a bookmark made in it" has "$Q" "/api/bookmarks/add?title=Kept&url=https%3A%2F%2Fkept.invalid%2F$P" '"ok":true'
@@ -76,7 +77,7 @@ all_on() {
   # Another private window takes its place
   curl -s "http://127.0.0.1:$Q/api/window/close" > /dev/null; until_ok 20 no_private
   timeout 20 "$BIN" --private-window > /dev/null 2>&1; until_ok 40 one_private; A=$(privates)
-  until_ok 40 bash -c "ss -ltnpH | grep -q 'pid=$A,'"; Q=$(port_of "$A")
+  until_ok 40 has_port "$A"; Q=$(port_of "$A")
   until_ok 40 has "$Q" /api/tabs '"id"'
   check "$W: a private window is asked for another in its place" has "$Q" "/api/window/private?instead=1&tor=0" '"instead":true'
   check "$W: the old one closes" until_ok 60 ended "$A"
@@ -382,6 +383,8 @@ if [ -n "$OLD" ]; then
   kill -9 $OLDER; wait $OLDER 2>/dev/null
   check "after an update: and then runs" until_ok 40 wolflite_on 8391
   check "it closes" close 8391
+else
+  echo "SKIPPED: everything with an older WolfLite (none was given as the second argument)"
 fi
 
 # It is started once more while the first is still on its way to its first window, which takes

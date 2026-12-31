@@ -4,18 +4,33 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::prelude::*;
-use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use gtk::{gio, prelude::*};
+use javascriptcore::ValueExt;
+use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItemExt, HitTestResultExt, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use wl_demo::packed;
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
 use crate::scheme_linux;
+use crate::shown_linux::Shown;
 
-/// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
-/// page changes its own address (`visit` as in [`crate::address_change`]).
-/// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+/// Where icon.js runs: the page's own scripts can't reach it.
+const ICON_WORLD: &str = "wolflite";
+
+/// `shown`: the address of the page that is there. `open_tab` opens a new tab at the given
+/// address. `icon`: icon.js in the page said this.
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab: impl Fn(String) + Clone + 'static, icon: impl Fn(&str) + 'static) {
     let page = webview.webview();
+    // (Neither the page nor a frame in it can see this handler.)
+    if let Some(m) = page.user_content_manager() {
+        m.connect_script_message_received(Some("wlIcon"), move |_, said| {
+            if let Some(said) = said.js_value().filter(ValueExt::is_string) {
+                icon(&said.to_string());
+            }
+        });
+        m.register_script_message_handler_in_world("wlIcon", ICON_WORLD);
+    }
+    let icon_script = packed!("icon.js").text();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
         s.set_javascript_can_open_windows_automatically(true);
@@ -30,8 +45,6 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
     // Where the page, or a frame in it, was about to go (it isn't said which of them), and
     // whether that is back, forward or again.
     let next = Rc::new(RefCell::new(Vec::<(Instant, String, bool)>::new()));
-    // The address of the page that is there.
-    let shown = Rc::new(RefCell::new(String::new()));
     let (said, now, g) = (next.clone(), shown.clone(), guard.clone());
     page.connect_decide_policy(move |page, decision, kind| {
         // An answer came. Here it is known whether it is for the page itself.
@@ -54,7 +67,7 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             open(url);
         } else if scheme_linux::is_scheme(&url) && !scheme_linux::may_go(page, &url, again) {
             // (refused below)
-        } else if allowed(url.clone()) {
+        } else {
             let mut said = said.borrow_mut();
             said.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
             said.push((Instant::now(), url, again));
@@ -66,12 +79,12 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
     // Going to an ad without being asked is stopped here. (Not above, where a frame that goes
     // to one can't be told from the page itself.) By now the ad's site may have been asked for
     // the page, but nothing of it is shown or run.
-    let g = guard.clone();
+    let (g, now) = (guard.clone(), shown.clone());
     page.connect_load_changed(move |page, event| {
         let to = page.uri().unwrap_or_default().to_string();
         match event {
             LoadEvent::Started => {
-                let (from, mut asked) = (shown.borrow().clone(), next.take());
+                let (from, mut asked) = (now.borrow().clone(), next.take());
                 asked.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
                 let again = asked.iter().any(|(.., again)| *again);
                 // (For the first page of a tab, the address is there.) If the page itself goes
@@ -88,29 +101,43 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
                 }
             }
             LoadEvent::Redirected => {
-                if !g.may_leave(&shown.borrow(), &to, 0, true, false) {
+                if !g.may_leave(&now.borrow(), &to, 0, true, false) {
                     page.stop_loading();
                 }
             }
-            LoadEvent::Committed => *shown.borrow_mut() = to,
+            LoadEvent::Committed => {
+                // (Not given to the user content manager: windows that the page opens share that,
+                // and would speak for the tab.)
+                if now.borrow().starts_with("http") {
+                    g.ran();
+                    page.evaluate_javascript(&icon_script, Some(ICON_WORLD), None, gio::Cancellable::NONE, |_| {});
+                }
+            }
             _ => {}
         }
     });
-    let last = RefCell::new(String::new());
-    page.connect_uri_notify(move |page| {
-        let now = page.uri().unwrap_or_default().to_string();
-        let before = last.replace(now.clone());
-        // (a new page that loads is reported by the page-load handler)
-        if let (false, Some(visit)) = (page.is_loading(), crate::address_change(&before, &now)) {
-            moved(&now, visit);
+    let g = guard.clone();
+    encrypted_only(&page, move || g.encrypted_instead());
+    // One of WolfLite's own pages can't be downloaded, so the menu of a link to it doesn't offer it.
+    page.connect_context_menu(|_, menu, _, on| {
+        if on.link_uri().is_some_and(|u| scheme_linux::is_scheme(&u)) {
+            for item in menu.items().iter().filter(|i| i.stock_action() == ContextMenuAction::DownloadLinkToDisk) {
+                menu.remove(item);
+            }
         }
+        false
     });
     // A window nobody clicked for isn't opened, and a link's new window is a tab.
     page.connect_create(move |page, action| {
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
-        let (from, clicked, link) = (page.uri().unwrap_or_default(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
+        let (from, clicked, link) = (shown.borrow().clone(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
         // No website opens one of WolfLite's own pages. (WebKit doesn't let it get this far.)
-        if scheme_linux::is_scheme(&url) && !scheme_linux::shows_own(page) {
+        // From one of them to another it is a tab, also by "Open Link in New Window" in the menu:
+        // the small window below isn't one that they are shown in.
+        if scheme_linux::is_scheme(&url) {
+            if scheme_linux::shows_own(page) {
+                open_tab(url);
+            }
             return None;
         }
         // (whether a script's window is a small one isn't known yet)
@@ -120,15 +147,42 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             }
             return None;
         }
-        Some(script_window(page, url, guard.clone(), open_tab.clone()).upcast())
+        Some(script_window(page, from, url, guard.clone(), open_tab.clone()).upcast())
+    });
+}
+
+/// Behind Tor, whoever runs the last computer on the way could read and change what is not
+/// encrypted, so nothing of that gets out of this window (see wl_demo::tor, door.rs). If it was
+/// the page itself, its encrypted address is opened instead, in the same place. Not so a frame:
+/// that stays empty. (Only of the page itself is it said that it failed; before that, the two
+/// can't be told apart.) `goes`: called before.
+fn encrypted_only(page: &WebView, goes: impl Fn() + 'static) {
+    if wl_demo::tor::port().is_none() {
+        return;
+    }
+    let last = RefCell::new(None::<(String, Instant)>);
+    page.connect_load_failed(move |page, _, url, error| {
+        // (you, or the pop-up guard, stopped it, or it is on the way to another page already)
+        if error.matches(NetworkError::Cancelled) || error.is::<PolicyError>() {
+            return false;
+        }
+        let Some(instead) = wl_demo::tor::encrypted(url) else { return false };
+        // (a site that sends its visitors back to the other address gets one try)
+        if last.borrow().as_ref().is_some_and(|(u, t)| u == url && t.elapsed() < Duration::from_secs(10)) {
+            return false;
+        }
+        *last.borrow_mut() = Some((url.to_string(), Instant::now()));
+        goes();
+        page.load_uri(&instead);
+        true
     });
 }
 
 /// One that a script opens: with a size it is a small window of its own, such as those for
 /// signing in, which talk to the page they came from. Without, it is a tab as well.
-fn script_window(from: &WebView, url: String, guard: Rc<Guard>, open_tab: impl Fn(String) + 'static) -> WebView {
-    let opener = from.uri().unwrap_or_default();
+fn script_window(from: &WebView, opener: String, url: String, guard: Rc<Guard>, open_tab: impl Fn(String) + 'static) -> WebView {
     let page = WebView::with_related_view(from);
+    encrypted_only(&page, || ());
     let same = from.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()).map(|w| w.size());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.add(&page);

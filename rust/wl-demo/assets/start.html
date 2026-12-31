@@ -215,11 +215,11 @@
 <script>
 const api = (p) => wlAsk(p).then(r => r.json());
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const safeUrl = (u) => /^https?:\/\//i.test(String(u)) ? String(u) : '#';
+const safeUrl = wlSafeUrl;   // (api.js)
 const $ = (id) => document.getElementById(id);
 const box = $('box');
 
-function navTo(u) { if (safeUrl(u) !== '#') location.href = u; }
+function navTo(u) { const to = safeUrl(u); if (to !== '#') location.href = to; }
 
 /* ---------------------------------------------------------------- the sky */
 (() => {
@@ -265,7 +265,8 @@ const sug = WLSuggest(box, $('results'), {
   go: (text) => {
     const s = text.trim();
     if (!s) return;
-    if (/^(https?:\/\/)/i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '))) navTo(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+    if (wlOwn(s)) navTo(s);
+    else if (/^(https?:\/\/)/i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '))) navTo(/^https?:\/\//i.test(s) ? s : 'https://' + s);
     else searchFor(s);
   },
 });
@@ -356,7 +357,7 @@ async function fill() {
   const flat = (l) => l.flatMap(m => m.items ? flat(m.items) : m);
   const marks = flat(b.bookmarks || []).filter(m => safeUrl(m.url) !== '#').slice(0, 8);
   $('chips').innerHTML = marks.map(m =>
-    `<a class="chip" href="${esc(m.url)}" title="${esc(m.url)}">${mono(m.url, m.title)}<span>${esc(m.title || host(m.url))}</span></a>`).join('');
+    `<a class="chip" href="${esc(safeUrl(m.url))}" title="${esc(m.url)}">${mono(m.url, m.title)}<span>${esc(m.title || host(m.url))}</span></a>`).join('');
   $('marks').hidden = !marks.length;
 
   // The tabs from last time, until they are brought back, and tabs you closed, then or now.

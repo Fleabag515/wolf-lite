@@ -43,7 +43,7 @@
   .tab.active::after { right: -10px; background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--chrome-bar) 10px); }
 
   .tab-fav { width: 16px; height: 16px; flex: 0 0 auto; display: grid; place-items: center; color: var(--text-3); }
-  .tab-fav img { width: 16px; height: 16px; border-radius: 3px; }
+  .tab-fav img, .tab-fav canvas { width: 16px; height: 16px; border-radius: 3px; display: block; }
   .tab-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--fs-sm); line-height: 16px;
                -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent); }
   .tab.active .tab-title { font-weight: var(--fw-medium); }
@@ -106,6 +106,7 @@
                overflow: hidden; white-space: nowrap; font-size: var(--fs-base); color: var(--text-3);
                -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
   .omni-view b { color: var(--text); font-weight: var(--fw-regular); }
+  .omni-sec.loading ~ .omni-field b { color: inherit; }
   .omni.has-view:not(:focus-within) .omni-view { display: flex; }
   #star { width: 28px; height: 28px; margin-right: 2px; border-radius: var(--radius-full); }
   #star.starred { color: var(--accent); }
@@ -122,9 +123,12 @@
   @media (prefers-color-scheme: dark) { body.private { --chrome-strip: #150e24; --chrome-bar: #281c40; --chrome-tab-hover: #21173a; --chrome-line: #110b1d; --chrome-field: #3a2b59; --chrome-field-hover: #423263;
                  --accent: #c3a9ff; --accent-solid: #7d5be0; --accent-soft: rgba(195, 169, 255, .14); } }
   #privately { display: none; align-items: center; gap: 7px; align-self: center; height: 26px; margin-right: 10px; padding: 0 12px 0 10px; border-radius: var(--radius-full);
-               background: var(--accent-soft); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
+               background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--chrome-strip); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
+  #privately { position: relative; z-index: 2; flex: none; white-space: nowrap; }   /* one line, and above the tabs when there are too many */
   #privately .icon { width: 16px; height: 16px; }
+  #privately:not(.brief) .short, #privately.brief .long { display: none; }
   body.private #privately { display: flex; }
+  #privately.no-tor { background: linear-gradient(var(--danger-soft), var(--danger-soft)) var(--chrome-strip); color: var(--danger); pointer-events: auto; cursor: pointer; }
   body.private :is(#historybtn, #setbtn), body.private:not(.with-addons) #extbtn { display: none; }
 
   /* ---------------------------------- bookmarks bar */
@@ -351,7 +355,21 @@ const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
-if (window.WL_TOR) $('privately').lastChild.textContent = 'Private, through Tor';
+// A window that hides your address says so only while that is true, whatever tab is open.
+let noTor = false;
+function showTor(t) {
+  if (!t) return;
+  const e = $('privately');
+  noTor = !!t.error;
+  const [long, short] = t.ready ? ['Private, through Tor', 'Through Tor'] : noTor ? ['No Tor, nothing loads. Start it', 'No Tor. Start it'] : ['Connecting to Tor\u2026', 'Connecting\u2026'];
+  e.lastChild.innerHTML = `<span class="long">${long}</span><span class="short">${short}</span>`;
+  e.title = noTor ? `${t.error}. Without it, this window opens no site. Click to start it again.` : '';
+  e.classList.toggle('no-tor', noTor);
+  if (noTor) { e.setAttribute('role', 'button'); e.tabIndex = 0; } else { e.removeAttribute('role'); e.removeAttribute('tabindex'); }
+}
+if (window.WL_TOR) showTor({});
+$('privately').onclick = () => { if (noTor) api('/api/tor/start'); };
+$('privately').onkeydown = (e) => { if (noTor && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); api('/api/tor/start'); } };
 let tabs = [], lastJson = '';
 const tabEls = new Map();
 const activeTab = () => tabs.find(t => t.active);
@@ -361,18 +379,110 @@ function favOrigin(u) {
   if (isInternal(u)) return 'wl';
   try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; }
 }
-function setFav(el, url) {
-  const o = favOrigin(url);
-  if (el.dataset.origin === o) return;
-  el.dataset.origin = o;
-  const slot = el.querySelector('.tab-fav');
-  if (o === 'wl') { slot.innerHTML = '<img src="/wolf-mark.svg" alt="">'; return; }
+/* Some pictures take very long to draw, and nothing else happens here meanwhile. So the time is
+   added up, for each site and (as '') for all: after 2 s of one, or 10 s of all, within ten
+   minutes there are no more of them for ten minutes. (If this page hangs for good it is replaced:
+   see Watch in tab_icon.rs.) */
+const REST = 600000, stalls = new Map(), drawing = new Set();
+let clock = 0, lastLook = 0;
+function lookAtClock() {
+  const now = performance.now(), late = now - lastLook - 200;
+  lastLook = now;
+  if (late < 200 || document.hidden) return;   // (hidden: all timers are late)
+  for (const site of new Set(['', ...[...drawing].map((d) => d.site)])) {
+    let s = stalls.get(site);
+    if (!s || now - s.since > REST) stalls.set(site, s = { since: now, ms: 0, until: 0 });
+    s.ms += late;
+    if (s.ms > (site ? 2000 : 10000)) s.until = now + REST;
+  }
+}
+// How long there is no picture of this site, in ms.
+function resting(site) {
+  return Math.max(0, ...['', site].map((s) => (stalls.get(s)?.until ?? 0) - performance.now()));
+}
+function setFav(el, t) {
+  // (a new number: the page has another icon)
+  const site = favOrigin(t.url), want = site + ' ' + (t.icon ?? '');
+  if (el.dataset.icon === want) return;
+  const slot = el.querySelector('.tab-fav'), before = el.dataset.site;
+  el.dataset.icon = want;
+  el.dataset.site = site;
+  clearTimeout(el.favTimer);
+  if (site === 'wl') { slot.innerHTML = '<img src="/wolf-mark.svg" alt="">'; return; }
+  // Another site: the old icon goes at once. The same: it stays until the new one is there.
+  if (before !== site) slot.innerHTML = icon('globe');
+  if (!site) return;
+  // If the page has said nothing yet it is given time to. (Where no script runs, it never does.)
+  el.favTimer = setTimeout(loadFav, t.icon == null ? 3000 : 0, el, t.id, site, want);
+}
+async function loadFav(el, id, site, want) {
+  const still = () => el.isConnected && el.dataset.icon === want, slot = el.querySelector('.tab-fav');
+  const later = (ms) => {
+    slot.innerHTML = icon('globe');
+    el.favTimer = setTimeout(loadFav, ms, el, id, site, want);
+  };
+  if (!still()) return;
+  if (resting(site)) return later(resting(site) + 100);
+  let d;
+  try { d = await api('/api/tabs/icon?id=' + id); } catch { return; }
+  if (!still() || d.site !== site) return;
+  if (d.wait) return later(d.wait * 1000);
+  for (const address of d.icons) {
+    const pic = await loadPicture(address, site);
+    if (!still()) return;
+    if (pic) { slot.replaceChildren(pic); return; }
+    if (resting(site)) return later(resting(site) + 100);
+  }
   slot.innerHTML = icon('globe');
-  if (!o) return;
-  const img = new Image();               // swap in the site icon only once it loads
-  img.alt = '';
-  img.onload = () => { if (el.dataset.origin === o && img.naturalWidth) slot.replaceChildren(img); };
-  img.src = o + '/favicon.ico';
+}
+/* A website's picture, drawn once at the size of a tab's icon; null if there is none. The
+   address is the website's choice: it is the src of an <img>, never part of any HTML. That is
+   in a frame of its own, because one that goes on loading for ever only ends with that. The
+   frame's own page also says that nothing unencrypted is loaded for an encrypted site, wherever
+   its icon redirects to: a device in your network, say. (credentialless: WebView2 then loads
+   it without the cookies of the tabs. WebKit doesn't know it, and has blocking_linux.rs.) */
+function loadPicture(address, site) {
+  return new Promise((done) => {
+    const frame = document.createElement('iframe'), it = { site };
+    let img;
+    frame.hidden = true;
+    frame.credentialless = true;
+    frame.srcdoc = site.startsWith('https:') ? '<meta http-equiv="Content-Security-Policy" content="img-src https: data:">' : '<p>';
+    drawing.add(it);
+    if (!clock) { lastLook = performance.now(); clock = setInterval(lookAtClock, 200); }
+    const end = (pic) => {
+      clearTimeout(limit);
+      frame.remove();
+      lookAtClock();
+      // (It may be drawn only after it is here.)
+      setTimeout(() => {
+        lookAtClock();
+        drawing.delete(it);
+        if (!drawing.size) { clearInterval(clock); clock = 0; }
+      }, 1000);
+      done(pic);
+    };
+    const limit = setTimeout(end, 10000, null);
+    const draw = () => {
+      const w = img.naturalWidth, h = img.naturalHeight, pic = document.createElement('canvas');
+      if (!(w >= 1 && h >= 1 && w <= 2048 && h <= 2048)) return end(null);
+      const size = pic.width = pic.height = 16 * Math.max(2, Math.ceil(devicePixelRatio)), scale = size / Math.max(w, h);
+      try {
+        const c = pic.getContext('2d');
+        c.imageSmoothingQuality = 'high';
+        c.drawImage(img, (size - w * scale) / 2, (size - h * scale) / 2, w * scale, h * scale);
+      } catch { return end(null); }
+      end(pic);
+    };
+    frame.onload = () => {
+      img = frame.contentDocument.createElement('img');
+      img.onerror = () => end(null);
+      img.onload = draw;
+      img.referrerPolicy = 'no-referrer';
+      img.src = address;
+    };
+    document.body.append(frame);
+  });
 }
 function makeTab(t) {
   const el = document.createElement('div');
@@ -408,7 +518,7 @@ function renderTabs() {
     el.classList.toggle('split', t.split);
     el.classList.toggle('asleep', t.asleep);
     el.setAttribute('aria-selected', t.active);
-    setFav(el, t.url);
+    setFav(el, t);
   }
   for (const [id, el] of tabEls) if (!seen.has(id)) { tabEls.delete(id); removeTabEl(el); }
   // A reopened tab goes back between the others: put any that is out of place in order
@@ -431,11 +541,16 @@ function removeTabEl(el) {
 }
 function fitTabs() {
   // space left for tabs once the mark, new-tab button, drag gap and window controls are placed
-  const avail = $('strip').clientWidth - (window.WL_TOR ? 400 : window.WL_PRIVATE ? 320 : 220);
+  // and the words about a private window (measured at their full length)
+  const words = $('privately');
+  words.classList.remove('brief');
+  const avail = $('strip').clientWidth - 220 - (words.offsetWidth && words.offsetWidth + 10);
   const w = Math.min(232, avail / Math.max(1, tabs.length));
   for (const el of tabEls.values()) el.classList.toggle('narrow', w < 88);
+  words.classList.toggle('brief', !!window.WL_TOR && w < 88);
 }
 window.addEventListener('resize', fitTabs);
+new ResizeObserver(fitTabs).observe($('privately'));  // (its words change)
 
 function closeTab(id) {
   tabs = tabs.filter(t => t.id !== id);  // optimistic: animate out immediately
@@ -556,7 +671,15 @@ function show(d) {
   renderTabs();
   if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
-  if (a) { setAddress(a.url); setSecurity(a.url); updateStar(a.url, news); }
+  // The address and the lock are those of the page that is there. What was asked for may be
+  // shown while it loads, but without a lock: the page that is there can keep it from coming.
+  // (Not WolfLite's own pages: they come at once, and a website would look like one of them.)
+  if (a) {
+    const to = a.going_to && !isInternal(a.going_to) ? a.going_to : '';
+    setAddress(to || a.url);
+    setSecurity(a.url, !!to || !a.there && !isInternal(a.url));
+    updateStar(a.url, news);
+  }
   const sp = tabs.some(t => t.split);
   $('splitbtn').classList.toggle('is-on', sp);
   $('splitbtn').setAttribute('aria-pressed', sp);
@@ -565,6 +688,7 @@ function show(d) {
   showPop(d.popup);
   showUpd(d.update);
   showBar(d.bar);
+  showTor(d.tor);
   if (news) { marksRev = d.marks; loadMarks(); }
 }
 const again = () => { if (state) show(state); };
@@ -734,10 +858,11 @@ function setAddress(url) {
     omni.classList.add('has-view');
   } catch { omni.classList.remove('has-view'); }
 }
-function setSecurity(url) {
+function setSecurity(url, loading) {
   const el = $('sec');
   let cls = 'internal', ic = 'search', tip = 'WolfLite page';
-  if (!isInternal(url)) {
+  if (loading) { cls = 'loading'; ic = 'more'; tip = 'Loading'; }
+  else if (!isInternal(url)) {
     if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
     else if (url.startsWith('http://')) { cls = 'insecure'; ic = 'alert'; tip = 'Connection is not secure'; }
     else if (url.startsWith('chrome-extension://')) { cls = 'other'; ic = 'extensions'; tip = 'A page of an add-on'; }
@@ -752,7 +877,7 @@ function setSecurity(url) {
 function go(input) {
   const a = activeTab(), s = input.trim();
   if (!a || !s) return;
-  const url = looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
+  const url = wlOwn(s) || (looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s));
   api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url));
   shownUrl = null;
   $('url').blur();
@@ -989,7 +1114,9 @@ function choices(id, at) {
   openMenu(anchor, b.items
     ? [row(`Open all ${inside(b).length} in tabs`, 'external', then(() => openAll(inside(b)))), row('New folder in it', 'plus', () => newFolder(anchor, id, at)), row('Rename', 'edit', () => editMark(anchor, id, { at })), line(),
        row(inside(b).length ? 'Remove with all that is in it' : 'Remove', 'trash', then(() => mark('remove', { id })), 'danger')]
-    : [row('Open in new tab', 'external', then(() => openMark(b, true))), row('Open in private window', 'private', then(() => goPrivate(b.url))), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
+    : [row('Open in new tab', 'external', then(() => openMark(b, true))),
+       // (WolfLite's own pages aren't opened in one)
+       ...(isInternal(b.url) ? [] : [row('Open in private window', 'private', then(() => goPrivate(b.url)))]), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
 }
 const field = (label, input) => el('label', {}, label, input);
 const text = (value, more) => el('input', { type: 'text', value, spellcheck: false, autocomplete: 'off', ...more });
@@ -1151,12 +1278,41 @@ document.addEventListener('drop', async (e) => {
   const t = tabs.find(t => t.id === id) || ((await api('/api/tabs?id=' + id)).tabs || [])[0];
   if (!t || !canMark(t.url)) return;
   if (!at) return starTab(t, spot);
-  const page = pageOf(t), had = (await mark('check', { url: page.url })).id;
+  keepAt(pageOf(t), at);
+});
+// Bookmarks a page in that place of the bar.
+async function keepAt(page, at) {
+  const had = (await mark('check', { url: page.url })).id;
   const made = had ? {} : await mark('add', { ...page, ...(at.into ? { in: at.into.dataset.id } : { before: at.before ? at.before.dataset.id : 0 }) });
   if (made.error) return notAdded($('star'), made.error);
   await loadMarks();
   if (had) showWhere(had);
-});
+}
+// Anything else that is dragged here comes from a page or another program. Left alone, the engine
+// would show a link in place of the toolbar, or run it here if it is a script. A web address
+// opens in a new tab on the strip and becomes a bookmark on the bar; the rest is refused.
+// (What nobody above has taken, so this comes last. Text may go into the address bar.)
+function overOther(e) {
+  const t = e.target.closest ? e.target : document.body;
+  if (e.defaultPrevented || t.closest('input, textarea')) return;
+  e.preventDefault();
+  const spot = !isOurs(e) && !dragged && e.dataTransfer.types.includes('text/uri-list') && t.closest('#strip, #marks');
+  if (!spot) return void (e.dataTransfer.dropEffect = 'none');
+  const at = spot.id === 'marks' && dropAt(e);
+  if (e.type !== 'drop') {
+    if (at && e.type === 'dragenter') markOver = e.target;
+    return at ? showDrop(at) : unmark();
+  }
+  markOver = null;
+  unmark();
+  let url = '';
+  try { url = new URL(e.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(l => l && l[0] !== '#')).href; } catch {}
+  if (!canMark(url)) return;
+  if (!at) return void api('/api/tabs/new?url=' + encodeURIComponent(url));
+  const title = new DOMParser().parseFromString(e.dataTransfer.getData('text/html'), 'text/html').body.textContent.trim();
+  keepAt(pageOf({ url, title }), at);
+}
+for (const what of ['dragenter', 'dragover', 'drop']) window.addEventListener(what, overOther);
 // It is bookmarked already: the bar shows for a moment where.
 function showWhere(id) {
   const top = marks.find(b => b.id === id || b.items && seek(id, b.items)), m = top && $('marklist').querySelector(`[data-id="${top.id}"]`);

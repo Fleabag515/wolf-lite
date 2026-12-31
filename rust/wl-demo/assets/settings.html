@@ -108,6 +108,7 @@
     <h1 class="title">Settings</h1>
     <a class="btn secondary btn-sm" href="/start"><svg class="icon icon-sm"><use href="/icons.svg#home"/></svg>Start</a>
   </header>
+  <p class="page-note" id="private-note" role="status" hidden><b>This is a private window. Settings are changed in a normal window.</b> What you change here is not kept: it holds until you close this window.</p>
 
   <h2 class="overline">Updates</h2>
   <p class="page-note">Checking fetches one small signed file from GitHub, at most once a day. Nothing about you or your browsing is sent. Updates are verified against a built-in key before they are installed.</p>
@@ -349,6 +350,7 @@ const CATEGORY_INFO = [
   ['music_offtopic', 'Non-music sections', 'Non-music parts in music videos'],
 ];
 let settings = null;
+api('/api/state').then((s) => { $('private-note').hidden = !s.private; });
 
 function render() {
   const ul = $('exceptions');
