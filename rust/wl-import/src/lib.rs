@@ -42,6 +42,8 @@ pub struct Item {
 pub struct Imported {
     pub bookmarks: Vec<Item>,
     pub history: Vec<Item>,
+    /// What there was and could not be read, in words.
+    pub problems: Vec<String>,
 }
 
 /// One place a browser's data may live on this OS.
@@ -168,10 +170,7 @@ fn profile_if_data(dir: &Path, id: &str, name: &str, firefox: bool) -> Option<Pr
     let bookmarks = if firefox {
         0
     } else {
-        std::fs::read_to_string(dir.join("Bookmarks"))
-            .ok()
-            .map(|s| parse_chromium_bookmarks(&s).len())
-            .unwrap_or(0)
+        chromium_bookmarks(dir).map_or(0, |b| b.len())
     };
     if !has_history && bookmarks == 0 {
         return None;
@@ -241,8 +240,24 @@ pub fn parse_profiles_ini(ini: &str) -> Vec<(String, String, bool)> {
 const OTHER: &str = "Other bookmarks";
 const MOBILE: &str = "Mobile bookmarks";
 
+/// The bookmarks of a Chromium profile: none if it has no file for them.
+fn chromium_bookmarks(dir: &Path) -> Result<Vec<Item>, String> {
+    let file = dir.join("Bookmarks");
+    // (Only a file: reading a pipe would never end.)
+    if !file.is_file() {
+        return Ok(Vec::new());
+    }
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(text).map(|v| bookmarks_in(&v)).map_err(|e| e.to_string())
+}
+
 /// The bookmarks in a Chromium `Bookmarks` JSON file, each with the folder it is in.
 pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
+    serde_json::from_str(json).map_or(Vec::new(), |v| bookmarks_in(&v))
+}
+fn bookmarks_in(root: &serde_json::Value) -> Vec<Item> {
     fn walk(v: &serde_json::Value, folder: &[String], out: &mut Vec<Item>) {
         match v["type"].as_str() {
             Some("url") => {
@@ -267,17 +282,13 @@ pub fn parse_chromium_bookmarks(json: &str) -> Vec<Item> {
         }
     }
     let mut out = Vec::new();
-    if let Ok(root) = serde_json::from_str::<serde_json::Value>(json) {
-        if let Some(roots) = root["roots"].as_object() {
-            for (name, r) in roots {
-                let folder = match name.as_str() {
-                    "bookmark_bar" => vec![],
-                    "synced" => vec![MOBILE.to_string()],
-                    _ => vec![OTHER.to_string()],
-                };
-                walk(r, &folder, &mut out);
-            }
-        }
+    for (name, r) in root["roots"].as_object().into_iter().flatten() {
+        let folder = match name.as_str() {
+            "bookmark_bar" => vec![],
+            "synced" => vec![MOBILE.to_string()],
+            _ => vec![OTHER.to_string()],
+        };
+        walk(r, &folder, &mut out);
     }
     out
 }
@@ -390,24 +401,35 @@ pub fn load(source: &str, profile: &str, bookmarks: bool, history: bool, history
         .find(|p| p.id == profile)
         .ok_or_else(|| format!("profile '{profile}' not found"))?;
     let mut out = Imported::default();
-    if bookmarks {
-        out.bookmarks = if src.firefox {
-            firefox_bookmarks(&prof.dir)?
-        } else {
-            std::fs::read_to_string(prof.dir.join("Bookmarks"))
-                .map(|s| parse_chromium_bookmarks(&s))
-                .unwrap_or_default()
-        };
-    }
-    if history && prof.has_history {
-        out.history = query_history(&prof.dir, src.firefox, history_limit)?;
-    }
+    // (If one of the two is damaged, the other one still comes.)
+    let mut take = |what: &str, items: Result<Vec<Item>, String>| {
+        items.unwrap_or_else(|e| {
+            out.problems.push(format!("{}: the {what} could not be read: {e}", src.name));
+            Vec::new()
+        })
+    };
+    let b = if bookmarks { take("bookmarks", if src.firefox { firefox_bookmarks(&prof.dir) } else { chromium_bookmarks(&prof.dir) }) } else { Vec::new() };
+    let h = if history && prof.has_history { take("history", query_history(&prof.dir, src.firefox, history_limit)) } else { Vec::new() };
+    (out.bookmarks, out.history) = (b, h);
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_chromium_bookmarks_are_not_taken_for_none() {
+        let d = std::env::temp_dir().join(format!("wl-import-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(chromium_bookmarks(&d).unwrap().is_empty(), "there is no file");
+        let good = r#"{"roots":{"bookmark_bar":{"children":[{"type":"url","name":"a","url":"https://a.test/"}]}}}"#;
+        for (text, n) in [(good.as_bytes().to_vec(), Some(1)), (format!("\u{feff}{good}").into(), Some(1)), (good[..40].into(), None)] {
+            std::fs::write(d.join("Bookmarks"), &text).unwrap();
+            assert_eq!(chromium_bookmarks(&d).ok().map(|b| b.len()), n);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn chromium_bookmarks_come_with_their_folders() {

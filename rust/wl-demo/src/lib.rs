@@ -16,6 +16,16 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
+/// What `eprintln!` does, but without its panic when nobody can hear it (the disk that the log is
+/// on is full, or the terminal is gone): that would end the thread, or WolfLite.
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($what:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($what)*);
+    }};
+}
+
 pub mod addons;
 pub mod blocking;
 pub mod bookmarks;
@@ -263,7 +273,7 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let mut s: Self = load_json(&Self::path());
+        let mut s: Self = load_mended(&Self::path(), mended_settings);
         s.youtube = s.youtube.sanitized();
         s
     }
@@ -271,6 +281,29 @@ impl Settings {
     pub fn save(&self) -> std::io::Result<()> {
         write_atomic(&Self::path(), &serde_json::to_vec_pretty(self)?)
     }
+}
+
+/// Each value that can't be what it says goes back to its default; the others stay.
+fn mended_settings(was: serde_json::Value) -> Option<Settings> {
+    fn fit<T: Default + serde::Serialize + serde::de::DeserializeOwned>(was: &serde_json::Value) -> serde_json::Value {
+        let mut good = serde_json::to_value(T::default()).unwrap_or_default();
+        for (k, v) in was.as_object().into_iter().flatten() {
+            let before = good.clone();
+            good[k] = v.clone();
+            if T::deserialize(&good).is_err() {
+                good = before;
+            }
+        }
+        good
+    }
+    if !was.is_object() {
+        return None;
+    }
+    let mut was = was;
+    if was["youtube"].is_object() {
+        was["youtube"] = fit::<YouTubeSettings>(&was["youtube"]);
+    }
+    serde_json::from_value(fit::<Settings>(&was)).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -500,7 +533,11 @@ impl SbState {
         SbState {
             // Unit tests never reach the real service: nothing listens on port 9.
             client: if cfg!(test) { SbClient::with_endpoint("http://127.0.0.1:9") } else { SbClient::new() },
-            cache: Mutex::new(SegmentCache::load(&cache_path()).unwrap_or_default()),
+            cache: Mutex::new({
+                let mut cache = SegmentCache::load(&cache_path()).unwrap_or_default();
+                cache.prune(now_unix(), wl_sponsorblock::DEFAULT_TTL_SECS);
+                cache
+            }),
             config: Mutex::new(SkipConfig::default()),
             asked: Mutex::new(Default::default()),
         }
@@ -534,6 +571,13 @@ impl SbState {
             }
         });
         true
+    }
+
+    /// Which videos were looked up is something you watched, too.
+    fn forget(&self) -> std::io::Result<()> {
+        *self.cache.lock().unwrap() = SegmentCache::default();
+        self.asked.lock().unwrap().clear();
+        forget_data(&cache_path())
     }
 
     /// Fresh segments for a video: cache first, live k-anonymity query on miss.
@@ -682,7 +726,7 @@ impl Components {
         let bookmarks = bookmarks::Bookmarks::load(old_ports.clone());
         let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
         if after_update && !settings.remember_tabs {
-            memory.forget_file(); // it was only for the restart
+            let _ = memory.forget_file(); // it was only for the restart
         }
         // The tabs from last time, only the front one loaded; without them, or if one of
         // WolfLite's own pages was in front, the start page. After an update you go on where
@@ -738,6 +782,9 @@ impl Components {
         });
         // (Not in tests, where these would save and fetch in the middle of another one.)
         if comps.shell_tx.is_some() && !cfg!(test) {
+            if !is_private() {
+                tidy_up();
+            }
             // What is open, written down shortly after it changes.
             let c = Arc::downgrade(&comps);
             std::thread::spawn(move || loop {
@@ -751,7 +798,11 @@ impl Components {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(20));
                 loop {
-                    let due = now_secs().saturating_sub(c.update.lock().unwrap().checked_at) >= 86_400;
+                    // (one that failed counts for nothing: again in an hour)
+                    let due = {
+                        let u = c.update.lock().unwrap();
+                        u.error.is_some() || now_secs().saturating_sub(u.checked_at) >= 86_400
+                    };
                     if due && c.settings.lock().unwrap().update_check {
                         run_update_check(&c);
                         if let Err(e) = c.addons.update() {
@@ -775,7 +826,12 @@ impl Components {
 
     /// One of WolfLite's own pages, where they have a scheme.
     fn is_own_page(&self, url: &str) -> bool {
-        self.start_url.starts_with(own::BASE) && own::path(url).is_some()
+        self.start_url.starts_with(own::BASE) && own::path(url).is_some() && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    }
+
+    /// May a tab be sent there? The engine refuses anything else, or worse: runs it.
+    fn may_open(&self, url: &str) -> bool {
+        is_openable_url(url) || self.is_addon_page(url) || self.is_own_page(url)
     }
 
     /// A page of an add-on you have, such as its settings.
@@ -1095,9 +1151,8 @@ impl Components {
             return;
         }
         let (open, watched) = (self.shown_tabs(), self.watched.lock().unwrap().clone());
-        if let Err(e) = self.memory.lock().unwrap().save(&open, &watched, now) {
-            eprintln!("WolfLite: could not save the open tabs: {e}");
-        }
+        let done = self.memory.lock().unwrap().save(&open, &watched, now);
+        say_once("the open tabs", done);
     }
 
     /// Writes down the pages visited, if the setting says so: at most once a minute, unless
@@ -1110,8 +1165,11 @@ impl Components {
         }
         let newest: Vec<HistoryEntry> = self.history.lock().unwrap().iter().take(HistoryFiles::VISITS_MAX).cloned().collect();
         match serde_json::to_vec(&newest).map_err(Into::into).and_then(|v| write_atomic(&HistoryFiles::visits(), &v)) {
-            Ok(()) => *saved = (visits, now_secs()),
-            Err(e) => eprintln!("WolfLite: could not save the history: {e}"),
+            Ok(()) => {
+                *saved = (visits, now_secs());
+                say_once("the history", Ok(()));
+            }
+            Err(e) => say_once("the history", Err(e)),
         }
     }
 
@@ -1170,7 +1228,8 @@ impl Components {
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
         // WolfLite's own pages are not something you visited.
-        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) || own::old_page(url, &self.old_ports).is_some() {
+        // (Nor is one with a book for an address: a page could fill the disk with those.)
+        if is_private() || url.len() > LONGEST_VISIT || url.starts_with(self.start_url.trim_end_matches("start")) || own::old_page(url, &self.old_ports).is_some() {
             return;
         }
         let now = std::time::SystemTime::now()
@@ -1199,6 +1258,23 @@ impl Components {
 // ---------------------------------------------------------------------------
 // HTTP plumbing (small, honest, std-only)
 // ---------------------------------------------------------------------------
+
+/// What can't be saved is tried again every second or two. It is said once.
+fn say_once(what: &'static str, done: std::io::Result<()>) {
+    static SAID: Mutex<std::collections::BTreeMap<&str, String>> = Mutex::new(std::collections::BTreeMap::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    match done.err().map(|e| e.to_string()) {
+        None => drop(said.remove(what)),
+        Some(why) => {
+            if said.insert(what, why.clone()).as_ref() != Some(&why) {
+                eprintln!("WolfLite: could not save {what}: {why}");
+            }
+        }
+    }
+}
+
+/// A visit to an address longer than this isn't written down.
+const LONGEST_VISIT: usize = 16 * 1024;
 
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -1406,11 +1482,13 @@ impl Response {
     fn to_http(&self, keep: bool) -> Vec<u8> {
         let reason = match self.status {
             200 => "OK",
+            400 => "Bad Request",
             403 => "Forbidden",
             404 => "Not Found",
             413 => "Payload Too Large",
             414 => "URI Too Long",
             431 => "Request Header Fields Too Large",
+            501 => "Not Implemented",
             _ => "",
         };
         let mut out = format!("HTTP/1.1 {} {reason}\r\n", self.status);
@@ -1521,13 +1599,15 @@ pub fn data_dir() -> std::path::PathBuf {
             if cfg!(windows) {
                 env("APPDATA").map(|p| p.join("WolfLite"))
             } else if cfg!(target_os = "macos") {
-                env("HOME").map(|p| p.join("Library/Application Support/WolfLite"))
+                std::env::home_dir().map(|p| p.join("Library/Application Support/WolfLite"))
             } else {
                 env("XDG_DATA_HOME")
-                    .or_else(|| env("HOME").map(|h| h.join(".local/share")))
+                    // (Without HOME: what the system's list of users says.)
+                    .or_else(|| std::env::home_dir().filter(|h| !h.as_os_str().is_empty()).map(|h| h.join(".local/share")))
                     .map(|p| p.join("wolflite"))
             }
-            .unwrap_or_else(|| std::env::temp_dir().join("wolflite"))
+            // (A name that nobody else can have prepared in a folder for all.)
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("wolflite-{}", random_name())))
         });
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]
@@ -1537,11 +1617,19 @@ pub fn data_dir() -> std::path::PathBuf {
         }
         if overridden.is_none() {
             let legacy = std::env::temp_dir().join("wl-demo");
+            #[cfg(unix)] // (The temp folder is for all: only what is yours.)
+            let yours = |p: &std::path::Path| {
+                use std::os::unix::fs::MetadataExt;
+                let user = |m: std::io::Result<std::fs::Metadata>| m.ok().filter(|m| !m.is_symlink()).map(|m| m.uid());
+                user(std::fs::symlink_metadata(p)).is_some_and(|u| Some(u) == user(std::fs::metadata("/proc/self").or_else(|_| std::fs::metadata(&dir))))
+            };
+            #[cfg(not(unix))]
+            let yours = |_: &std::path::Path| true;
             for name in ["settings.json", "bookmarks.json", "imported-history.json", "sb-cache.json"] {
                 let (from, to) = (legacy.join(name), dir.join(name));
                 // Move (copy, then delete the original) so a legacy copy can never
                 // be re-imported later, for example after "Clear history".
-                if from.is_file() && !to.exists() && std::fs::copy(&from, &to).is_ok() {
+                if yours(&legacy) && yours(&from) && from.is_file() && !to.exists() && std::fs::copy(&from, &to).is_ok() {
                     let _ = std::fs::remove_file(&from);
                 }
             }
@@ -1579,6 +1667,9 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         ));
     }
     let _g = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // A link stays one, and what it leads to is written.
+    let real = path.is_symlink().then(|| std::fs::canonicalize(path).ok()).flatten();
+    let path = real.as_deref().unwrap_or(path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1612,6 +1703,12 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 ///    and saving to that file is refused for this run.
 /// A UTF-8 byte-order mark is accepted.
 pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> T {
+    // (Reading a named pipe, say, would never end.)
+    if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        eprintln!("WolfLite: {} is no file; leaving it untouched", path.display());
+        blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+        return T::default();
+    }
     let mut bytes = None;
     for attempt in 0..3 {
         match std::fs::read(path) {
@@ -1643,14 +1740,90 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
     }
 }
 
+/// The same for a file with many things in it, of which one may be wrong: `mend` makes the best
+/// of what is there. The file is still set aside as it was.
+fn load_mended<T: serde::de::DeserializeOwned + serde::Serialize + Default>(path: &std::path::Path, mend: impl FnOnce(serde_json::Value) -> Option<T>) -> T {
+    let there = path.is_file();
+    let read = load_json(path);
+    if !there || path.exists() {
+        return read;
+    }
+    let was = copies(path).pop().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    let was = String::from_utf8_lossy(&was);
+    let Some(mended) = serde_json::from_str(was.strip_prefix('\u{feff}').unwrap_or(&was)).ok().and_then(mend) else { return read };
+    // (else the next start would find no file, and everything gone)
+    if let Err(e) = serde_json::to_vec(&mended).map_err(Into::into).and_then(|v| write_atomic(path, &v)) {
+        eprintln!("WolfLite: could not save {}: {e}", path.display());
+    }
+    mended
+}
+
+/// The entries of a list that can be read.
+fn mended_list<T: serde::de::DeserializeOwned>(was: serde_json::Value) -> Option<Vec<T>> {
+    match was {
+        serde_json::Value::Array(all) => Some(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()),
+        _ => None,
+    }
+}
+
+/// What was set aside of a data file (see [`load_json`]), the oldest first.
+fn copies(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return Vec::new() };
+    let prefix = format!("{name}.corrupt-");
+    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&prefix)).map(|e| e.path()).collect();
+    all.sort();
+    all
+}
+
+/// Deletes a data file with all copies of it, for good.
+fn forget_data(path: &std::path::Path) -> std::io::Result<()> {
+    if is_private() {
+        return Ok(()); // it has none of its own
+    }
+    let gone = |p: &std::path::Path| match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let first = match std::fs::canonicalize(path) {
+        // (what the link leads to counts, not the link)
+        Ok(real) if path.is_symlink() => std::fs::write(real, ""),
+        _ => gone(path),
+    };
+    copies(path).iter().map(|p| gone(p)).fold(first, |a, b| a.and(b))
+}
+
+/// What a WolfLite that was killed left behind: files half written (`NAME.json.PROCESS.N.tmp`),
+/// and downloads of updates. (Private windows write here too, so theirs stay while they run.)
+fn tidy_up() {
+    // (One that has ended may still be listed there, but not with its program.)
+    let runs = |process: &str| std::fs::read_link(std::path::Path::new("/proc").join(process).join("exe")).is_ok();
+    for e in std::fs::read_dir(data_dir()).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(mut rest) = name.strip_suffix(".tmp").map(|n| n.rsplit('.')) else { continue };
+        let number = |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let (Some(_), Some(process), Some("json")) = (rest.next().filter(number), rest.next().filter(number), rest.next()) else { continue };
+        // (Elsewhere than on Linux it can't be seen whether that process runs, but no write takes minutes.)
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t > Duration::from_secs(600)));
+        if !runs(process) && (old || cfg!(target_os = "linux")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    for e in std::fs::read_dir(data_dir().join("updates")).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(e.path());
+    }
+}
+
 fn quarantine(path: &std::path::Path, why: &str) {
     if is_private() {
         return;
     }
-    let ts = now_secs();
-    let mut dest = path.as_os_str().to_os_string();
-    dest.push(format!(".corrupt-{ts}"));
-    let dest = std::path::PathBuf::from(dest);
+    // (two in one second: the second one doesn't take the place of the first)
+    let dest = (now_secs()..).map(|ts| {
+        let mut dest = path.as_os_str().to_os_string();
+        dest.push(format!(".corrupt-{ts}"));
+        std::path::PathBuf::from(dest)
+    });
+    let dest = dest.into_iter().find(|p| p.symlink_metadata().is_err()).unwrap();
     match std::fs::rename(path, &dest) {
         Ok(()) => eprintln!("WolfLite: {} was unreadable ({why}); kept as {}", path.display(), dest.display()),
         Err(e) => {
@@ -1660,19 +1833,8 @@ fn quarantine(path: &std::path::Path, why: &str) {
         }
     }
     // keep only the 5 newest quarantined copies of this file
-    if let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
-        let prefix = format!("{name}.corrupt-");
-        let mut old: Vec<_> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
-            .map(|e| e.path())
-            .collect();
-        old.sort();
-        for p in old.iter().rev().skip(5) {
-            let _ = std::fs::remove_file(p);
-        }
+    for p in copies(path).iter().rev().skip(5) {
+        let _ = std::fs::remove_file(p);
     }
 }
 
@@ -1780,7 +1942,16 @@ fn apply_update(u: &wl_update::Update, progress: impl Fn(u8)) -> Result<(), Stri
     r?;
     // Keep the previous build until the new one has proven it starts and stays up.
     let _ = wl_update::mark_pending(&data_dir(), APP_VERSION, &u.version);
-    wl_update::spawn_detached(&cur, &["--after-update"]).map_err(|e| format!("installed, but could not relaunch: {e}"))
+    let Err(why) = wl_update::spawn_new_build(&cur, &["--after-update"]) else { return Ok(()) };
+    // It can't run here. This one goes on, and is what starts the next time.
+    wl_update::forget_pending(&data_dir());
+    if deb {
+        return Err(format!("The new version was installed, but it does not start on this computer ({why}). Keep this window open and install the version before again."));
+    }
+    match wl_update::undo_swap(&cur) {
+        Ok(()) => Err(format!("The new version does not start on this computer ({why}), so you still have the one before.")),
+        Err(e) => Err(format!("The new version does not start on this computer ({why}), and the one before could not be put back: {e}")),
+    }
 }
 
 /// Your history on disk: what came from other browsers and, in a file that is written often
@@ -1799,19 +1970,19 @@ impl HistoryFiles {
     }
     /// Newest first. (A page can be in both.)
     fn load(visits: bool, own: &str, old_ports: &[u16]) -> Vec<HistoryEntry> {
-        let mut all: Vec<HistoryEntry> = if visits { load_json(&Self::visits()) } else { Vec::new() };
+        let mut all: Vec<HistoryEntry> = if visits { load_mended(&Self::visits(), mended_list) } else { Vec::new() };
         let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
-        all.extend(load_json::<Vec<HistoryEntry>>(&Self::imported()).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
+        all.extend(load_mended::<Vec<HistoryEntry>>(&Self::imported(), mended_list).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
         all.retain(|h| !h.url.starts_with(own) && own::old_page(&h.url, old_ports).is_none()); // (they used to be in it)
         all.sort_by_key(|h| std::cmp::Reverse(h.ts));
         all
     }
-    fn forget_visits() {
-        let _ = std::fs::remove_file(Self::visits());
+    fn forget_visits() -> std::io::Result<()> {
+        forget_data(&Self::visits())
     }
-    fn forget() {
-        let _ = std::fs::remove_file(Self::imported());
-        Self::forget_visits();
+    fn forget() -> std::io::Result<()> {
+        let imported = forget_data(&Self::imported());
+        Self::forget_visits().and(imported)
     }
 }
 
@@ -1870,7 +2041,8 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(Result<Request, Re
         _ => return None,
     }
     // (No route cares about the method: a request with a body changes something.)
-    let mut req = Request::new(request_line.split_whitespace().nth(1).unwrap_or("/"));
+    let Some(path) = request_line.split_whitespace().nth(1) else { return refuse(400, "no path") };
+    let mut req = Request::new(path);
     let mut content_length = 0usize;
     let mut keep = request_line.trim_end().ends_with("HTTP/1.1") && !request_line.starts_with("HEAD ");
     let mut line = String::new();
@@ -1892,7 +2064,11 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(Result<Request, Re
         if let Some((k, v)) = line.split_once(':') {
             let v = v.trim().to_string();
             match k.trim().to_ascii_lowercase().as_str() {
-                "content-length" => content_length = v.parse().unwrap_or(0),
+                "content-length" => match v.parse() {
+                    Ok(n) => content_length = n,
+                    Err(_) => return refuse(400, "bad length"),
+                },
+                "transfer-encoding" => return refuse(501, "send it in one piece"),
                 "connection" => keep &= !v.eq_ignore_ascii_case("close"),
                 "accept-encoding" => req.gzip = v.contains("gzip"),
                 "host" => req.host = Some(v),
@@ -1908,9 +2084,12 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(Result<Request, Re
         return Some((Err(refused), false));
     }
     if content_length > 0 {
-        reader.by_ref().take(content_length as u64).read_to_string(&mut req.body).ok();
+        // (Never a part of it, and never nothing instead: that would be another request.)
+        let whole = reader.by_ref().take(content_length as u64).read_to_string(&mut req.body);
+        if whole.ok() != Some(content_length) {
+            return Some((Err(Response::text(400, "application/json", r#"{"error":"the request is cut off or is not text"}"#)), false));
+        }
     }
-    keep &= req.body.len() == content_length;
     Some((Ok(req), keep))
 }
 
@@ -2017,7 +2196,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/tabs/new" => {
             let url = query_get(&params, "url").unwrap_or("").to_string();
             // The engine refuses anything else (e.g. "https //x"), so don't make a tab for it.
-            if !is_openable_url(&url) && !comps.is_addon_page(&url) && !comps.is_own_page(&url) {
+            if !comps.may_open(&url) {
                 return json_err("not a web address");
             }
             let tab_id = comps.open_tab(win, url);
@@ -2216,6 +2395,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                         st.restore_tabs = v == "1";
                     }
                     if let Err(e) = st.save() {
+                        // (nothing was written, so nothing is deleted below either)
                         (st.remember_tabs, st.restore_tabs) = previous;
                         save_error = Some(format!("could not save settings: {e}"));
                     }
@@ -2223,8 +2403,10 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 (st.remember_tabs, st.restore_tabs)
             };
             if !remember {
-                comps.memory.lock().unwrap().forget_file();
-                HistoryFiles::forget_visits();
+                let tabs = comps.memory.lock().unwrap().forget_file();
+                if let Err(e) = HistoryFiles::forget_visits().and(tabs) {
+                    save_error = Some(format!("could not delete all of what was kept: {e}"));
+                }
                 *comps.visits_saved.lock().unwrap() = (u64::MAX, 0); // all of it, once it is on again
             }
             json_ok(serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }))
@@ -2269,13 +2451,17 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/tabs/navigate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             let url = query_get(&params, "url").unwrap_or("").to_string();
+            // (A script instead of an address would run in the page that is open, and that may
+            // be one of WolfLite's own.)
+            if !comps.may_open(&url) {
+                return json_err("not a web address");
+            }
             let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
                 tab.url = url.clone();
                 tab.win
             });
-            if let Some(there) = there {
-                comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
-            }
+            let Some(there) = there else { return json_err("no such tab") };
+            comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
             json_ok(serde_json::json!({ "ok": true }))
         }
 
@@ -2290,6 +2476,10 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         }
 
         "/api/window/close" => {
+            // (not the one used last if the one that is named is gone already)
+            if query_get(&params, "win").is_some_and(|w| w.parse() != Ok(win)) {
+                return json_err("no such window");
+            }
             comps.tell(win, ShellCommand::WindowClose);
             json_ok(serde_json::json!({ "ok": true }))
         }
@@ -2389,7 +2579,14 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/bookmarks/add" | "/api/bookmarks/folder" | "/api/bookmarks/edit" | "/api/bookmarks/move" | "/api/bookmarks/remove" => {
             use wl_channel::Change;
             let text = |k| query_get(&params, k);
-            let num = |k| text(k).map(|v| v.parse::<u64>().unwrap_or(0));
+            // (0 is the bar, or the end of a list: what can't be read is not that)
+            if ["id", "in", "before"].iter().any(|k| text(k).is_some_and(|v| v.parse::<u64>().is_err())) {
+                return json_err("not a number");
+            }
+            if text("id").is_none() && matches!(route, "/api/bookmarks/edit" | "/api/bookmarks/move" | "/api/bookmarks/remove") {
+                return json_err("which one?");
+            }
+            let num = |k| text(k).and_then(|v| v.parse::<u64>().ok());
             let change = wl_channel::Bookmark {
                 change: match route.rsplit('/').next() {
                     Some("add") => Change::Add,
@@ -2419,8 +2616,8 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/bookmarks/bar" => {
             let saved = {
                 let mut st = comps.settings.lock().unwrap();
-                st.bookmarks_bar = Some(query_get(&params, "on") == Some("1"));
-                st.save()
+                let previous = st.bookmarks_bar.replace(query_get(&params, "on") == Some("1"));
+                st.save().inspect_err(|_| st.bookmarks_bar = previous)
             };
             match saved {
                 Ok(()) => json_ok(serde_json::json!({ "ok": true })),
@@ -2566,10 +2763,23 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 let s = comps.settings.lock().unwrap().clone();
                 return json_ok(serde_json::to_value(&s).unwrap());
             }
-            let incoming: Settings = match serde_json::from_str(&req.body) {
-                Ok(s) => s,
+            // (What isn't named stays as it is.)
+            #[derive(serde::Deserialize)]
+            struct Form {
+                exceptions: Option<Vec<String>>,
+                sb_skip_categories: Option<Vec<String>>,
+            }
+            let form: serde_json::Map<String, serde_json::Value> = match serde_json::from_str(&req.body) {
+                Ok(m) => m,
                 Err(e) => return json_err(&format!("bad settings json: {e}")),
             };
+            let form: Form = match serde_json::from_value(form.into()) {
+                Ok(f) => f,
+                Err(e) => return json_err(&format!("bad settings json: {e}")),
+            };
+            let mut incoming = comps.settings.lock().unwrap().clone();
+            incoming.exceptions = form.exceptions.unwrap_or(incoming.exceptions);
+            incoming.sb_skip_categories = form.sb_skip_categories.unwrap_or(incoming.sb_skip_categories);
             // Apply SB categories live.
             let enabled: std::collections::HashSet<wl_sponsorblock::Category> = incoming
                 .sb_skip_categories
@@ -2703,6 +2913,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let snapshot = {
                 let mut st = comps.settings.lock().unwrap();
                 if route == "/api/dim/set" {
+                    let previous = (st.dim_on, st.dim_strength, st.dim_media);
                     if let Some(v) = query_get(&params, "on") {
                         st.dim_on = v == "1";
                     }
@@ -2713,6 +2924,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                         st.dim_media = v == "1";
                     }
                     if let Err(e) = st.save() {
+                        (st.dim_on, st.dim_strength, st.dim_media) = previous;
                         save_error = Some(format!("could not save settings: {e}"));
                     }
                 }
@@ -2736,8 +2948,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             if route == "/api/update/set" {
                 if let Some(v) = query_get(&params, "enabled") {
                     let mut st = comps.settings.lock().unwrap();
-                    st.update_check = v == "1";
+                    let previous = std::mem::replace(&mut st.update_check, v == "1");
                     if let Err(e) = st.save() {
+                        st.update_check = previous;
                         update_save_error = Some(format!("could not save settings: {e}"));
                     }
                 }
@@ -2807,7 +3020,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 Err(e) => return json_err(&e),
             };
             let (b_seen, mut b_added, mut h_added) = (data.bookmarks.len(), 0usize, 0usize);
-            let mut save_errors: Vec<String> = Vec::new();
+            let mut save_errors: Vec<String> = data.problems;
             if !data.bookmarks.is_empty() {
                 match comps.bookmarks.lock().unwrap().import(data.bookmarks) {
                     Ok(n) => b_added = n,
@@ -2845,10 +3058,14 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/history/clear" => {
             comps.history.lock().unwrap().clear();
             comps.watched.lock().unwrap().clear();
-            HistoryFiles::forget();
             comps.memory.lock().unwrap().clear();
+            // (the file with the open tabs is written anew)
+            let tabs = comps.memory.lock().unwrap().forget_file();
             comps.save_tabs(true);
-            json_ok(serde_json::json!({ "ok": true }))
+            match HistoryFiles::forget().and(comps.sb.forget()).and(tabs) {
+                Ok(()) => json_ok(serde_json::json!({ "ok": true })),
+                Err(e) => json_err(&format!("could not delete all of the history: {e}")),
+            }
         }
 
         "/api/stats" => {
@@ -3220,7 +3437,7 @@ pub(crate) mod tests {
     #[test]
     fn with_the_scheme_own_pages_open_from_own_pages_only_and_are_not_remembered() {
         let _turn = tabs::tests::turn();
-        HistoryFiles::forget();
+        HistoryFiles::forget().unwrap();
         let file = data_dir().join("port.json");
         write_atomic(&file, b"40123").unwrap();
         let visit = |url: &str, ts| serde_json::json!({ "title": url, "url": url, "ts": ts });
@@ -3257,7 +3474,7 @@ pub(crate) mod tests {
         assert_eq!(json_of(&other.answer(&Request::new("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")))["error"], "not a web address");
         assert!(other.comps.old_ports.is_empty());
         let _ = std::fs::remove_file(file);
-        HistoryFiles::forget();
+        HistoryFiles::forget().unwrap();
     }
 
     #[test]
@@ -3516,6 +3733,61 @@ pub(crate) mod tests {
         write_atomic(&f, b"[]").unwrap();
         assert_eq!(std::fs::read(kept[0].path()).unwrap(), original);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn one_wrong_value_takes_no_other_with_it() {
+        let v = serde_json::json!({ "exceptions": ["keep.test"], "remember_tabs": false, "dim_strength": 300, "theme": 5, "youtube": { "thumb_width": 70000, "layout": false }, "unknown": 1 });
+        let s = mended_settings(v).unwrap();
+        assert_eq!((&s.exceptions[..], s.remember_tabs, s.dim_strength), (&["keep.test".to_string()][..], false, default_dim_strength()));
+        assert_eq!((s.youtube.thumb_width, s.youtube.layout), (320, false));
+        assert!(mended_settings(serde_json::json!([])).is_none());
+
+        let path = scratch("mend").join("history.json");
+        let was = r#"[{"title":"a","url":"https://a.test/","ts":1},{"title":7}]"#;
+        std::fs::write(&path, was).unwrap();
+        for _ in 0..2 {
+            let l: Vec<HistoryEntry> = load_mended(&path, mended_list);
+            assert_eq!((l.len(), &l[0].url[..]), (1, "https://a.test/"));
+            assert_eq!(copies(&path).iter().map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>(), [was], "set aside once");
+        }
+        // Another damaged one in the same second doesn't take its place.
+        std::fs::write(&path, "{ bad").unwrap();
+        assert!(load_mended::<Vec<HistoryEntry>>(&path, mended_list).is_empty());
+        assert_eq!(copies(&path).len(), 2);
+        forget_data(&path).unwrap();
+        assert!(copies(&path).is_empty() && !path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_file_that_is_a_link_stays_one() {
+        let (path, real) = (scratch("link").join("settings.json"), scratch("link-to").join("real.json"));
+        std::fs::write(&real, "1").unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        write_file(&path, b"2").unwrap();
+        assert!(path.is_symlink() && std::fs::read(&real).unwrap() == b"2");
+        forget_data(&path).unwrap();
+        assert_eq!(std::fs::read(&real).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_tab_is_only_sent_to_an_address() {
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let get = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        for bad in ["javascript%3Aalert(1)", "file%3A%2F%2F%2Fetc%2Fpasswd", "", "nonsense"] {
+            assert!(get(&format!("/api/tabs/navigate?id=1&url={bad}"))["error"].is_string(), "{bad}");
+        }
+        assert!(get("/api/tabs/navigate?id=99&url=https%3A%2F%2Fa.test%2F")["error"].is_string());
+        assert!(!get("/api/tabs")["tabs"][0]["url"].as_str().unwrap().contains("nonsense"));
+        assert_eq!(get("/api/tabs/navigate?id=1&url=https%3A%2F%2Fa.test%2F")["ok"], true);
+        assert!(get("/api/window/close?win=99")["error"].is_string());
+        assert!(get("/api/bookmarks/move?id=1&in=abc")["error"].is_string());
+        // Never a part of a request.
+        let cut = |head: &str, body: &str| request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{head}\r\n\r\n{body}"));
+        assert!(cut("Content-Length: abc", "{}").starts_with("HTTP/1.1 400"));
+        assert!(cut("Transfer-Encoding: chunked", "2\r\n{}\r\n0\r\n\r\n").starts_with("HTTP/1.1 501"));
     }
 
     #[test]
@@ -4150,7 +4422,7 @@ pub(crate) mod tests {
     fn pages_you_visited_are_there_on_the_next_start_unless_you_dont_want_that() {
         let _turn = tabs::tests::turn();
         isolate();
-        HistoryFiles::forget();
+        HistoryFiles::forget().unwrap();
         let get = |port: u16, p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
         let urls = |port: u16| get(port, "/api/history")["items"].as_array().unwrap().iter().map(|h| h["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         std::fs::write(HistoryFiles::imported(), r#"[{"title":"Imported","url":"https://old.test/","ts":5}]"#).unwrap();

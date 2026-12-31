@@ -108,7 +108,8 @@ loadClosed();
 
 document.getElementById('clear').onclick = async () => {
   if (!confirm('Clear all browsing history, including closed tabs and history imported from other browsers? This cannot be undone.')) return;
-  await api('/api/history/clear');
+  const r = await api('/api/history/clear');
+  if (r && r.error) alert(r.error);
   loadClosed();
   load().then(applyFilter);
 };

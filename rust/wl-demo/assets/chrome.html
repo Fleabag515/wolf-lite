@@ -347,7 +347,7 @@ const ICONS = '/icons.svg#';
 const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}${n}"/></svg>`;
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
 const isInternal = (u) => { if (!u) return true; try { return originOf(new URL(u)) === ORIGIN; } catch { return false; } };
-const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
+const looksLikeUrl = (s) => /^(https?:\/\/)/i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '));
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
@@ -752,7 +752,7 @@ function setSecurity(url) {
 function go(input) {
   const a = activeTab(), s = input.trim();
   if (!a || !s) return;
-  const url = looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
+  const url = looksLikeUrl(s) ? (/^https?:\/\//i.test(s) ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
   api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url));
   shownUrl = null;
   $('url').blur();

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{data_dir, load_json, now_secs, write_atomic};
+use crate::{data_dir, load_json, load_mended, mended_list, now_secs, write_atomic};
 
 pub mod adapt;
 pub mod store;
@@ -177,14 +177,17 @@ impl Addons {
 
     fn load_from(data: &Path) -> Self {
         let (root, list_path) = (data.join("addons"), data.join("addons.json"));
-        let mut list: Vec<Addon> = load_json(&list_path);
+        // Without a list it can't be known what isn't needed any more, so all of it stays.
+        let known = std::fs::read(&list_path).is_ok_and(|b| serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(&b).is_ok());
+        let mut list: Vec<Addon> = load_mended(&list_path, mended_list);
         list.retain(|a| zip::safe_path(&a.key).is_some() && !a.key.contains('/'));
         let mut changed = false;
         for a in list.iter_mut() {
             let (dir, next) = (root.join(&a.key), root.join(format!("{}.next", a.key)));
             let Some(about) = std::fs::read(next.join(ABOUT_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()) else { continue };
             let old = root.join(format!(".old-{}", random_name()));
-            if std::fs::rename(&dir, &old).is_ok() {
+            // (none there: WolfLite was killed between these two)
+            if std::fs::rename(&dir, &old).is_ok() || !dir.exists() {
                 if std::fs::rename(&next, &dir).is_ok() {
                     a.about = about;
                     a.wants_more.clear();
@@ -202,7 +205,7 @@ impl Addons {
         // Leftovers: packages nobody said yes to, and versions that were replaced.
         for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !list.iter().any(|a| name == a.key || name == format!("{}.next", a.key)) {
+            if name.starts_with('.') || known && !list.iter().any(|a| name == a.key || name == format!("{}.next", a.key)) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -354,7 +357,12 @@ impl Addons {
             _ => return None,
         };
         zip::safe_path(icon)?;
-        Some((std::fs::read(dir.join(icon)).ok().filter(|b| b.len() < 4_000_000)?, kind))
+        let file = std::fs::canonicalize(dir.join(icon)).ok()?;
+        // (a link in it may lead elsewhere)
+        if !file.is_file() || !file.starts_with(std::fs::canonicalize(dir).ok()?) {
+            return None;
+        }
+        Some((std::fs::read(file).ok().filter(|b| b.len() < 4_000_000)?, kind))
     }
 
     /// Gets newer versions. They are used from the next start on.
@@ -448,6 +456,27 @@ mod tests {
         again.remove("ff-1", engine).unwrap();
         assert!(Addons::load_from(&d).list.lock().unwrap().is_empty() && !root.join("ff-1").exists());
         assert_eq!(ops.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn no_add_on_is_lost_with_its_list_or_when_wolflite_is_killed_while_it_is_replaced() {
+        let d = folder("lost");
+        let root = d.join("addons");
+        let a = Addons::load_from(&d);
+        let (token, _) = a.prepare_package("firefox:t", package("ff-4", "1", "")).unwrap();
+        let old = a.add(&token, |_| Ok("id".into())).unwrap();
+        a.stage(&old, &package("ff-4", "2", "")).unwrap();
+        std::fs::rename(root.join("ff-4"), root.join(".old-x")).unwrap();
+        assert_eq!(Addons::load_from(&d).get("ff-4").unwrap().about.version, "2");
+        assert!(root.join("ff-4").is_dir() && !root.join(".old-x").exists());
+        for damage in ["[{\"key\":", "{}", ""] {
+            std::fs::write(d.join("addons.json"), damage).unwrap();
+            Addons::load_from(&d);
+            assert!(root.join("ff-4").is_dir(), "{damage}");
+        }
+        std::fs::write(d.join("addons.json"), "[]").unwrap();
+        Addons::load_from(&d);
+        assert!(!root.join("ff-4").exists(), "removed while it was in use");
     }
 
     #[test]
