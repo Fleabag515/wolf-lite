@@ -211,8 +211,9 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 /// scanner that looks at new ones. So this is tried for some seconds.
 fn patiently(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     for _ in 0..12 {
-        if f().is_ok() {
-            return Ok(());
+        match f() {
+            Ok(()) => return Ok(()),
+            Err(e) => { use std::io::Write; let _ = std::fs::OpenOptions::new().append(true).create(true).open(std::env::temp_dir().join("retry.txt")).and_then(|mut o| writeln!(o, "{} tried again: {e}", std::process::id())); }
         }
         std::thread::sleep(Duration::from_millis(250));
     }

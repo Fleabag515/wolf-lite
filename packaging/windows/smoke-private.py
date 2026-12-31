@@ -404,12 +404,12 @@ try:
     tor.close()
 
     # One opens at the moment in which another has just closed: what tidies up after that must not take its folder.
-    for n in range(4):
+    for n in range(16):
         before = page(f"r{n}")
         check(f"R: the add-on works in window {n}", works(a, f"r{n}"))
         a.close()
         tidy = [subprocess.Popen([BIN, "--forget", "0"], env=env) for _ in range(4)]
-        time.sleep(0.15 * n)
+        time.sleep(0.15 * (n % 6))
         a = private(page(f"s{n}"))
         until(lambda: a.addons() == ["ch-yes"])
         check(f"R: a window that opens just then has the add-on, {n}", works(a, f"s{n}"))
