@@ -582,6 +582,7 @@ try {
     $null = Wait-Until 15 { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue; -not (Test-Path $work) }
 }
 if ($script:fails) { Write-Host "SMOKE FAILED ($script:fails failed, $script:passes ok)"; exit 1 }
-if ($script:passes -lt 50) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
+# (all of them are some 120: raise this along with them)
+if ($script:passes -lt 115) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
 Write-Host "SMOKE OK ($script:passes checks)"
 exit 0
