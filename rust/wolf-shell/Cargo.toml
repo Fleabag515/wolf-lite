@@ -21,6 +21,7 @@ soup = { package = "soup3", version = "0.5" }
 # (the versions wry uses)
 webkit2gtk = { version = "2.0.1", features = ["v2_40"] }
 webkit2gtk-sys = { version = "2.0.1", features = ["v2_24"] }
+javascriptcore-rs = "1.1"
 
 # Start menu shortcut, the window's resize edges, and a tab's shortcut keys and
 # new-window links (the same windows and webview2-com versions tao and wry use).

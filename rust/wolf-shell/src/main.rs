@@ -25,6 +25,8 @@ mod addons;
 mod blocking;
 #[cfg(target_os = "linux")]
 mod blocking_linux;
+#[cfg(target_os = "linux")]
+mod dim_linux;
 #[cfg(windows)]
 mod resize_edges;
 #[cfg(target_os = "linux")]
@@ -368,6 +370,7 @@ fn dim_key(level: u8, media: bool) -> u32 {
 /// just before the page scripts, which then keep the values it set (WL_DIM ?? ...),
 /// or just after, when __wlDim applies them. When the page is there it is checked once
 /// more: a change made while it was on its way reached the page before it instead.
+/// (Linux: dim_linux.rs sees to all that.)
 fn on_page_load(
     tab_id: u64,
     created_with: u32,
@@ -384,7 +387,7 @@ fn on_page_load(
         }
         let now = DIM_NOW.load(std::sync::atomic::Ordering::Relaxed);
         let finished = matches!(ev, wry::PageLoadEvent::Finished);
-        if finished || now != created_with {
+        if cfg!(windows) && (finished || now != created_with) {
             let (level, media) = (now & 0xFF, now >> 8 != 0);
             let set = format!("window.WL_DIM={level};window.WL_DIM_MEDIA={media};window.__wlDim&&window.__wlDim({level},{media})");
             let js = if finished { format!("if(window.WL_DIM!=={level}||window.WL_DIM_MEDIA!=={media}){{{set}}}") } else { set };
@@ -944,6 +947,7 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         // (The scheme can only be registered once there is a webview, and has to be before
         // the first one loads anything.)
         scheme_linux::install(&chrome, &url, &state.server);
+        backdrop(&chrome, state.backdrop.toolbar());
         chrome.load_url(&url)?;
     }
     #[cfg(windows)]
@@ -972,8 +976,9 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let server = state.server.clone();
     let guard = std::rc::Rc::new(popup_guard::Guard::new(id, state.id, state.server.clone(), state.proxy.clone()));
     let init = format!(
-        "{}window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
-        port_for_scripts(), js_str(token), state.dim, state.dim_media, ipc_flag()
+        "{}window.WL_TAB_ID={id};window.WL_TOKEN={};{}{}",
+        port_for_scripts(), js_str(token), ipc_flag(),
+        if cfg!(windows) { format!("window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};", state.dim, state.dim_media) } else { String::new() }
     );
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
@@ -986,11 +991,11 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
-            .with_background_color(state.backdrop.page(url))
+            .with_background_color(state.backdrop.page(url, state.dim))
             .with_initialization_script(&init)
             .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
-            .with_initialization_script(&packed!("dim.js").text())
+            .with_initialization_script(&if cfg!(windows) { packed!("dim.js").text() } else { String::new() }) // (Linux: dim_linux.rs)
             .with_initialization_script(&packed!("youtube.js").text())
             .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
             .with_document_title_changed_handler(move |title| server.page_title(id, &title))
@@ -1010,6 +1015,8 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
+        dim_linux::install(&webview, state.dim, state.dim_media);
+        backdrop(&webview, state.backdrop.page(url, state.dim));
         tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
     }
@@ -1038,6 +1045,20 @@ fn encrypted_only(tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Gu
     }
 }
 
+/// Paints what is behind a page or the toolbar. (wry gives WebKitGTK 0 to 255 where it wants
+/// 0 to 1, and all but black came out white.)
+fn backdrop(webview: &wry::WebView, color: wry::RGBA) {
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::WebViewExt;
+        use wry::WebViewExtUnix;
+        let part = |v: u8| v as f64 / 255.0;
+        webview.webview().set_background_color(&gtk::gdk::RGBA::new(part(color.0), part(color.1), part(color.2), part(color.3)));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = webview.set_background_color(color);
+}
+
 /// What is seen until a page or the toolbar is drawn. Without it, that is white.
 #[derive(Clone, Copy)]
 struct Backdrop {
@@ -1064,13 +1085,16 @@ impl Backdrop {
         }
     }
     /// The start page is a night sky; WolfLite's other pages follow the theme (--bg). Behind
-    /// a website it has to be white: many leave out to say so.
-    fn page(self, url: &str) -> wry::RGBA {
+    /// a website it has to be white: many leave out to say so. (White as it is when dimmed by
+    /// `dim` percent, or it would flash up between two pages.)
+    fn page(self, url: &str, dim: u8) -> wry::RGBA {
+        let white = (255 * (100 - dim.min(100) as u32) / 100) as u8;
         match own_page(url) {
             Some("/start") if wl_demo::is_private() => (0x1d, 0x14, 0x30, 255),
             Some("/start") => (0x07, 0x0a, 0x18, 255),
             Some(_) if self.dark => (0x13, 0x14, 0x16, 255),
-            _ => (255, 255, 255, 255),
+            Some(_) => (255, 255, 255, 255),
+            None => (white, white, white, 255),
         }
     }
 }
@@ -1508,8 +1532,12 @@ fn handle_command(
             state.dim = level;
             state.dim_media = media;
             DIM_NOW.store(dim_key(level, media), std::sync::atomic::Ordering::Relaxed);
+            #[cfg(target_os = "linux")]
+            dim_linux::set(level, media);
             for e in tabs.values() {
+                #[cfg(not(target_os = "linux"))]
                 e.run(&format!("window.__wlDim&&window.__wlDim({level},{media})"));
+                backdrop(&e.webview, state.backdrop.page(&e.webview.url().unwrap_or_default(), level));
             }
         }
 
@@ -1538,7 +1566,7 @@ fn handle_command(
             set_theme(theme, window, chrome);
             state.backdrop = Backdrop::of(theme, window);
             window.set_background_color(Some(state.backdrop.toolbar()));
-            let _ = chrome.set_background_color(state.backdrop.toolbar());
+            backdrop(chrome, state.backdrop.toolbar());
         }
 
         #[cfg(windows)]
@@ -1599,7 +1627,7 @@ fn handle_command(
 
         C::Backdrop { tab_id, url } => {
             if let Some(e) = tabs.get(&tab_id) {
-                let _ = e.webview.set_background_color(state.backdrop.page(&url));
+                backdrop(&e.webview, state.backdrop.page(&url, state.dim));
             }
         }
 

@@ -1,16 +1,26 @@
 # Live checks
 
-The tests one folder up run the page scripts against fake pages. These two run them in a real browser engine. Neither is part of CI.
+The tests one folder up run the page scripts against fake pages. These run them in a real browser engine. None is part of CI.
 
-Both use a hidden, muted Edge or Chrome on a throwaway profile: no window, no sound, and none of your own browser's data. They need Node 22 or newer. Set `WL_BROWSER` to a browser's path if none is found.
+They use a hidden, muted Edge or Chrome on a throwaway profile: no window, no sound, and none of your own browser's data. They need Node 22 or newer. Set `WL_BROWSER` to a browser's path if none is found.
 
 ```sh
 cd rust
 node wolf-shell/js-tests/live/dim-live.js                # dimming, on a local test page (no network)
+node wolf-shell/js-tests/live/dim-pages.js               # dimming, on 85 or so kinds of pages (dim-cases.js), and while pages change (dim-changes.js)
+node wolf-shell/js-tests/live/dim-pages.js big=1         # ...and how long it takes on a very big one
 node wolf-shell/js-tests/live/youtube-live.js            # ad removal, on real YouTube
 node wolf-shell/js-tests/live/youtube-live.js probe=1    # ...and show what YouTube sent
 node wolf-shell/js-tests/live/youtube-live.js help       # every option
 ```
+
+On Linux `dim-pages.js` can also look at WolfLite itself, whose web engine differs (it needs xdotool and ImageMagick):
+
+```sh
+xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- node wolf-shell/js-tests/live/dim-pages.js app=target/debug/wolf-shell
+```
+
+A kind of page that isn't dimmed well is one more line in `dim-cases.js`: the page, and which color must be where. What has to happen, or not to happen, while a page is used goes into `dim-changes.js`: a function that runs in the page, and what it must return. `dim=<file>` runs another version of the script, to compare.
 
 ## When YouTube's ads or slow starts come back
 

@@ -54,6 +54,7 @@
   const frames = async (n) => { for (let i = 0; i < n; i++) await frame(); };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const brightness = (c) => { const m = c.match(/[\d.]+/g).map(Number); return Math.round(0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]); };
+  const ourRules = () => document.adoptedStyleSheets.reduce((n, s) => n + [...s.cssRules].filter((r) => /wl-dim-p/.test(r.selectorText)).length, 0);
   async function run() {
     const out = {};
     await frames(3);
@@ -102,9 +103,9 @@
 
     // ::before rules are shared, and checking again adds none
     out.pseudoColor = getComputedStyle($("ps1"), "::before").backgroundColor;
-    out.pseudoRules = $("wl-dim-style").sheet.cssRules.length;
+    out.pseudoRules = ourRules();
     for (let i = 0; i < 5; i++) { $("ps1").setAttribute("data-x", i); await frames(2); }
-    out.pseudoRulesAfterFiveChecks = $("wl-dim-style").sheet.cssRules.length;
+    out.pseudoRulesAfterFiveChecks = ourRules();
 
     // a change on <body> with 6000 dimmed cells below it: followed over a few frames, none of them long
     out.cellsDimmed = document.querySelectorAll(".cell[data-wl-dim]").length;
