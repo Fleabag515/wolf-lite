@@ -4846,6 +4846,15 @@ Sec-Fetch-Site: cross-site
         assert!(Settings::load().smartscreen);
         assert_eq!(get("/api/smartscreen/set?on=0")["restart"], false);
         assert!(!Settings::load().smartscreen);
+        // It can't be saved: the choice is what the file says. (A folder is in its place.)
+        let file = data_dir().join("settings.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        let v = get("/api/smartscreen/set?on=1");
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(v["error"].as_str().unwrap().starts_with("could not save settings"), "{v}");
+        assert_eq!(v["on"], false);
+        assert_eq!(get("/api/smartscreen")["on"], false, "nor does it come back later");
         // A file from before there was the switch.
         std::fs::write(data_dir().join("settings.json"), r#"{"dim_on":true}"#).unwrap();
         assert!(Settings::load().dim_on && !Settings::load().smartscreen);
@@ -4876,6 +4885,14 @@ Sec-Fetch-Site: cross-site
         assert!(json_of(&restart(&server.comps, tx, never))["error"].is_string(), "a second click");
         assert!(rx.try_recv().is_err());
         assert_eq!(json_of(&server.answer(&Request::new("/api/restart")))["error"], "only the desktop app can restart");
+
+        // Nor does an update begin then. (There is none here, so nothing is downloaded.)
+        let (tx, _rx) = mpsc::channel();
+        let app = no_port(Some(tx));
+        let update = || json_of(&app.answer(&Request::new("/api/update/apply")))["error"].clone();
+        assert_eq!(update(), "no update available");
+        app.comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(update(), "WolfLite is restarting already");
     }
 
     #[test]

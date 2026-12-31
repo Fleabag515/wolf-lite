@@ -56,6 +56,7 @@ all_on() {
   local A Q; A=$(privates); until_ok 40 test -n "$(port_of "$A")"; sleep 1; Q=$(port_of "$A")
   check "$W: with the address" until_ok 40 has "$Q" /api/tabs private.invalid
   check "$W: that only it knows" bash -c "! curl -s http://127.0.0.1:$P/api/tabs | grep -q private.invalid"
+  check "$W: SmartScreen is not for it to choose" has "$Q" "/api/smartscreen/set?on=1" 'chosen in a normal window'
   check "$W: a bookmark made in it" has "$Q" "/api/bookmarks/add?title=Kept&url=https%3A%2F%2Fkept.invalid%2F$P" '"ok":true'
   check "$W: is there in the one it was opened from" has "$P" "/api/bookmarks/check?url=https%3A%2F%2Fkept.invalid%2F$P" '"bookmarked":true'
 
