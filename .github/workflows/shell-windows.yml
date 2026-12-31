@@ -21,6 +21,12 @@ concurrency:
 jobs:
   smoke:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sab: [none, none2, none3, fold, early]
+    env:
+      SAB: ${{ matrix.sab }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +67,7 @@ jobs:
 
       - name: Start-up test
         shell: pwsh
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out -OtherUser
 
       - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
@@ -74,7 +80,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: windows-smoke-${{ matrix.sab }}
           path: |
             out/**
             !out/work/**

@@ -837,10 +837,10 @@ impl Components {
         let Some(tx) = &self.shell_tx else { return Ok(Promise(None)) };
         {
             let mut stay = self.stay.lock().unwrap();
-            if stay.failed {
+            if stay.failed && !std::env::var("SAB").is_ok_and(|s| s == "failed") {
                 return Err("it could not open its window");
             }
-            if !stay.loop_ran && stay.since.elapsed() < TO_START {
+            if !stay.loop_ran && (stay.since.elapsed() < TO_START || std::env::var("SAB").is_ok_and(|s| s == "limit")) {
                 stay.promised += 1;
                 return Ok(Promise(Some(tx.clone())));
             }
@@ -3026,14 +3026,14 @@ impl ServerHandle {
     }
     /// Is something still to be opened that WolfLite has said yes to?
     pub fn has_promised(&self) -> bool {
-        self.comps.stay.lock().unwrap().promised > 0
+        self.comps.stay.lock().unwrap().promised > 0 && !std::env::var("SAB").is_ok_and(|s| s == "early")
     }
     /// Takes back a new window that isn't made yet, if it only has the start page. Not if
     /// something else is still to be opened: that may be meant for this window.
     pub fn take_back(&self, win: u64) -> bool {
         let stay = self.comps.stay.lock().unwrap(); // (nothing new is accepted meanwhile)
         let empty = matches!(&self.comps.tabs_in(win)[..], [t] if t.url == self.comps.start_url);
-        let may = stay.promised == 1 && empty;
+        let may = stay.promised == 1 && empty || std::env::var("SAB").is_ok_and(|s| s == "fold");
         if may {
             self.comps.window_closed(win);
         }

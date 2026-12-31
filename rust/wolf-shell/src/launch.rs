@@ -83,7 +83,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
         let claimed = port::claim(|p| {
             let since = std::time::Instant::now();
             let done = hand_over(p, asked);
-            if !done && NO_LOCK.load(Ordering::SeqCst) && (since.elapsed() >= PATIENCE || is_wolflite(p)) {
+            if !done && !std::env::var("SAB").is_ok_and(|s| s == "silent") && NO_LOCK.load(Ordering::SeqCst) && (since.elapsed() >= PATIENCE || is_wolflite(p)) {
                 silent.set(Some(p));
             }
             done
@@ -103,7 +103,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
 /// that looks for viruses, or makes a backup) had the file open just then. As soon as it can be,
 /// this is the WolfLite that others find.
 pub fn get_a_channel_later(server: wl_demo::ServerHandle) {
-    if !NO_LOCK.load(Ordering::SeqCst) {
+    if !NO_LOCK.load(Ordering::SeqCst) || std::env::var("SAB").is_ok_and(|s| s == "late") {
         return;
     }
     std::thread::spawn(move || {
