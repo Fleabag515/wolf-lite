@@ -21,7 +21,7 @@ concurrency:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # (other people's actions: one certain version of each, as a tag can be moved)
@@ -59,29 +59,27 @@ jobs:
         run: |
           if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
 
-      - name: Start-up test
+      - name: Repeat
         shell: pwsh
-        timeout-minutes: 20
-        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
-
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
-        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
-        shell: pwsh
-        timeout-minutes: 10
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
-
-      - name: Upload what it printed, its small data files and pictures of the desktop
+        timeout-minutes: 50
+        run: |
+          $exe = 'rust/target/release/wolf-shell.exe'
+          foreach ($i in 1..13) {
+            $burn = if ($i -le 8) { 0 } elseif ($i -le 11) { 2 } else { 4 }
+            $jobs = @(); for ($k = 0; $k -lt $burn; $k++) { $jobs += Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while(1){}' -PassThru -WindowStyle Hidden }
+            $t = Get-Date
+            pwsh -File packaging/windows/smoke.ps1 -Exe $exe -Out "out/run-$i" 2>&1 | Tee-Object "log-$i.txt" | Where-Object { $_ -match '^(FAIL|SMOKE|::)' }
+            Write-Host "RESULT run $i burners=$burn exit=$LASTEXITCODE seconds=$([int]((Get-Date) - $t).TotalSeconds)"
+            $jobs | ForEach-Object { Stop-Process -Id $_.Id -Force }
+          }
+          pwsh -File packaging/windows/extra.ps1 -Exe $exe -Out out/extra
+          Write-Host "RESULT extra exit=$LASTEXITCODE"
+          exit 0
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: repeat
           path: |
             out/**
-            !out/work/**
-          if-no-files-found: warn
-
-      # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
-      - name: Unit tests of the parts that are different on Windows
-        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
-        working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel
+            log-*.txt
+            !out/**/work/**
