@@ -484,7 +484,7 @@ $('save').onclick = async () => {
     if (d.busy) { $('upd-meta').textContent = 'Installing the update, the app will restart'; inst.hidden = true; return; }
     if (d.available) { $('upd-meta').textContent = 'Version ' + d.available.version + ' is available' + (d.available.notes ? ': ' + d.available.notes : ''); inst.hidden = false; inst.textContent = 'Install ' + d.available.version; return; }
     inst.hidden = true;
-    $('upd-meta').textContent = d.error ? 'Could not check for a newer version. Check your internet connection and try again.' : d.checked_at ? 'Up to date. Last checked ' + when(d.checked_at) : 'Not checked yet';
+    $('upd-meta').textContent = d.error && d.error.startsWith('WolfLite for macOS') ? d.error : d.error ? 'Could not check for a newer version. Check your internet connection and try again.' : d.checked_at ? 'Up to date. Last checked ' + when(d.checked_at) : 'Not checked yet';
     $('upd-meta').title = d.error || '';
   };
   show(await api('/api/update'));

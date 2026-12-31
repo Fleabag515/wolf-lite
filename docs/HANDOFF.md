@@ -361,7 +361,7 @@ Built, tested and bundled by `shell-macos.yml` on GitHub's Macs only; nobody has
 - **To release it:** a developer signature and notarization (Apple Developer Program, secrets in
   CI), a job in `release-shell.yml` that takes the bundle, and an updater that swaps the whole
   signed `.app`: `wl_update::swap_exe` replaces one file, which breaks the bundle's signature.
-  Until a signed `macos` asset is in the manifest, the updater finds nothing there and does nothing.
+  Until then `run_update_check` says on macOS that it can't update, and asks nobody.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

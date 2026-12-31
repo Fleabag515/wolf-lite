@@ -1756,7 +1756,12 @@ fn update_kind() -> &'static str {
 
 /// Run one update check and record the outcome.
 fn run_update_check(comps: &Components) {
-    let r = wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, update_kind(), wl_update::PUBLIC_KEY_HEX);
+    // (No release has a WolfLite for Macs yet. "Up to date" would be a guess.)
+    let r = if cfg!(target_os = "macos") && !cfg!(test) {
+        Err("WolfLite for macOS is experimental and can't update itself yet. Newer builds are on github.com/Fleabag515/wolf-lite.".into())
+    } else {
+        wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, update_kind(), wl_update::PUBLIC_KEY_HEX)
+    };
     let mut st = comps.update.lock().unwrap();
     st.checked_at = now_secs();
     match r {
