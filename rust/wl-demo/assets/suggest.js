@@ -9,8 +9,8 @@
 //   const s = WLSuggest(input, panel, { api, open(url), search(text), go(text), switchTab(id), changed(rect) });
 //   input keydown handlers call s.key(event) first; it returns true when it used the key.
 (function () {
-  const looksLikeUrl = (s) => /^(https?:\/\/)/i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '));
-  const toUrl = (s) => (/^https?:\/\//i.test(s) ? s : 'https://' + s);
+  const looksLikeUrl = (s) => !!wlOwn(s) || /^(https?:\/\/)/i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '));
+  const toUrl = (s) => wlOwn(s) || (/^https?:\/\//i.test(s) ? s : 'https://' + s);
   const shortUrl = (u) => String(u).replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const icon = (n) => `<svg class="icon"><use href="/icons.svg#${n}"/></svg>`;

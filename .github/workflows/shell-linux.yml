@@ -56,6 +56,11 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-scheme.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
 
+      - name: Own pages test (bookmarks changed in several windows, the ways to these pages, and their old addresses)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-ownpages.py "$PWD/rust/target/release/wolf-shell"
+
       # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
       # (the README's download button and copy-paste lines) always gets the newest release.
       - name: Package (.tar.gz + .deb)

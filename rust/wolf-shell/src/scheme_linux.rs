@@ -20,7 +20,7 @@ struct View {
     /// The address of the page that is there.
     shows: String,
     /// It is on the way to this one of WolfLite's own pages, and may be.
-    sent_to: Option<String>,
+    sent_to: Option<url::Url>,
 }
 
 thread_local! {
@@ -40,7 +40,7 @@ fn name_of(page: &WebView) -> usize {
 /// is opened with.
 pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle) {
     let page = webview.webview();
-    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), View { shows: String::new(), sent_to: own::path(first).map(|_| first.to_string()) }));
+    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), View { shows: String::new(), sent_to: own::path(first).and_then(|_| parsed(first)) }));
     page.connect_load_changed(|page, event| {
         if event == LoadEvent::Committed {
             let shows = page.uri().unwrap_or_default().to_string();
@@ -66,6 +66,12 @@ pub fn is_scheme(url: &str) -> bool {
     url.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case(own::SCHEME))
 }
 
+/// The engine writes some characters of an address in another way than it was given them ("a b"
+/// becomes "a%20b"), so two of them are only compared after this.
+fn parsed(url: &str) -> Option<url::Url> {
+    url::Url::parse(url).ok()
+}
+
 /// Does it show one of WolfLite's own pages?
 pub fn shows_own(page: &WebView) -> bool {
     VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| own::path(&v.shows).is_some()))
@@ -75,7 +81,7 @@ pub fn shows_own(page: &WebView) -> bool {
 pub fn send_to(webview: &wry::WebView, url: &str) {
     VIEWS.with(|v| {
         if let Some(v) = v.borrow_mut().get_mut(&name_of(&webview.webview())) {
-            v.sent_to = Some(url.to_string());
+            v.sent_to = parsed(url);
         }
     });
     let _ = webview.load_url(url);
@@ -87,9 +93,10 @@ pub fn may_go(page: &WebView, url: &str, again: bool) -> bool {
     VIEWS.with(|v| {
         let mut v = v.borrow_mut();
         let Some(v) = v.get_mut(&name_of(page)).filter(|_| own::path(url).is_some()) else { return false };
-        let may = own::path(&v.shows).is_some() || again || v.sent_to.as_deref() == Some(url);
+        let to = parsed(url);
+        let may = own::path(&v.shows).is_some() || again || to.is_some() && v.sent_to == to;
         if may {
-            v.sent_to = Some(url.to_string()); // (it is asked once more when the answer is there)
+            v.sent_to = to; // (it is asked once more when the answer is there)
         }
         may
     })
@@ -147,4 +154,25 @@ fn finish(request: &URISchemeRequest, r: &Response) {
     }
     answer.set_http_headers(headers);
     request.finish_with_response(&answer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_the_same_however_the_engine_writes_it() {
+        let same = |a: &str, b: &str| parsed(a).is_some() && parsed(a) == parsed(b);
+        for (given, written) in [
+            ("wolf://localhost/start?q=a b", "wolf://localhost/start?q=a%20b"),
+            ("wolf://localhost/start?q=w\u{f6}lfe", "wolf://localhost/start?q=w%C3%B6lfe"),
+            ("wolf://localhost/start?q=\"x\"", "wolf://localhost/start?q=%22x%22"),
+            ("wolf://localhost/settings#a", "wolf://localhost/settings#a"),
+        ] {
+            assert!(same(given, written), "{given}");
+        }
+        for other in ["wolf://localhost/start?q=a", "wolf://localhost/start?q=a%20b&c", "wolf://localhost/settings?q=a%20b", "wolf://localhost/start", "wolf://localhost.evil.test/start?q=a%20b"] {
+            assert!(!same("wolf://localhost/start?q=a b", other), "{other}");
+        }
+    }
 }

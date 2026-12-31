@@ -622,9 +622,6 @@ pub struct Components {
     pub bookmarks: Mutex<bookmarks::Bookmarks>,
     /// The address of the start page.
     start_url: String,
-    /// The ports of 127.0.0.1 that WolfLite's own pages came from before they had a scheme.
-    /// (None where they still come from a port.)
-    old_ports: Vec<u16>,
     /// The tab each window has made already for the next new one.
     ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
     /// What was blocked on the page in each tab (popups.rs).
@@ -680,8 +677,11 @@ impl Components {
                 .collect();
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
-        let old_ports = if start_url.starts_with(own::BASE) { own::old_ports() } else { Vec::new() };
-        let bookmarks = bookmarks::Bookmarks::load(old_ports.clone());
+        let scheme = start_url.starts_with(own::BASE);
+        let mut bookmarks = bookmarks::Bookmarks::load(scheme);
+        if scheme {
+            own::move_saved(&mut bookmarks);
+        }
         let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
         if after_update && !settings.remember_tabs {
             memory.forget_file(); // it was only for the restart
@@ -714,7 +714,7 @@ impl Components {
             visits: Default::default(),
             visits_saved: Default::default(),
             sb,
-            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start"), &old_ports) }),
+            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start")) }),
             watched: Mutex::new(watched),
             settings: Mutex::new(settings),
             next_tab_id: Mutex::new(open.len() as u64),
@@ -733,7 +733,6 @@ impl Components {
             blocked: Default::default(),
             news: Default::default(),
             start_url: start_url.to_string(),
-            old_ports,
             ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
@@ -831,6 +830,13 @@ impl Components {
             }
         }
         serde_json::json!({ "wolflite": APP_VERSION })
+    }
+
+    /// The bookmarks, to be shown: as they are now, whichever WolfLite changed them.
+    fn marks(&self) -> std::sync::MutexGuard<'_, bookmarks::Bookmarks> {
+        let mut bs = self.bookmarks.lock().unwrap();
+        bs.refresh();
+        bs
     }
 
     fn change_bookmark(&self, b: &wl_channel::Bookmark) -> serde_json::Value {
@@ -1051,7 +1057,7 @@ impl Components {
     }
 
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
-        let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
+        let (bar, marks) = (self.marks_bar(), self.marks().rev);
         serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win) })
     }
 
@@ -1090,7 +1096,7 @@ impl Components {
     /// Does the bookmarks bar show?
     fn marks_bar(&self) -> bool {
         let chosen = self.settings.lock().unwrap().bookmarks_bar;
-        chosen.unwrap_or_else(|| !self.bookmarks.lock().unwrap().tree().is_empty())
+        chosen.unwrap_or_else(|| !self.marks().tree().is_empty())
     }
 
     /// The open tabs, each with the address to show for it.
@@ -1186,7 +1192,7 @@ impl Components {
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
         // WolfLite's own pages are not something you visited.
-        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) || own::old_page(url, &self.old_ports).is_some() {
+        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) {
             return;
         }
         let now = std::time::SystemTime::now()
@@ -1628,6 +1634,31 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 ///    and saving to that file is refused for this run.
 /// A UTF-8 byte-order mark is accepted.
 pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> T {
+    match read_json(path) {
+        Ok(v) => v.unwrap_or_default(),
+        Err(Unreadable::Not(e)) => {
+            eprintln!("WolfLite: cannot read {}: {e}; leaving it untouched", path.display());
+            blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            T::default()
+        }
+        Err(Unreadable::Broken(why)) => {
+            quarantine(path, &why);
+            T::default()
+        }
+    }
+}
+
+/// Why a data file could not be read.
+#[derive(Debug)]
+enum Unreadable {
+    /// It could not be opened or read.
+    Not(String),
+    /// There is something else in it.
+    Broken(String),
+}
+
+/// What [`load_json`] reads. None: the file is missing or empty.
+fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Option<T>, Unreadable> {
     let mut bytes = None;
     for attempt in 0..3 {
         match std::fs::read(path) {
@@ -1635,28 +1666,18 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
                 bytes = Some(b);
                 break;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) if attempt < 2 => std::thread::sleep(Duration::from_millis(60)),
-            Err(e) => {
-                eprintln!("WolfLite: cannot read {}: {e}; leaving it untouched", path.display());
-                blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
-                return T::default();
-            }
+            Err(e) => return Err(Unreadable::Not(e.to_string())),
         }
     }
     let bytes = bytes.unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim().is_empty() {
-        return T::default();
+        return Ok(None);
     }
-    match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(e) => {
-            quarantine(path, &e.to_string());
-            T::default()
-        }
-    }
+    serde_json::from_str(text).map(Some).map_err(|e| Unreadable::Broken(e.to_string()))
 }
 
 fn quarantine(path: &std::path::Path, why: &str) {
@@ -1714,29 +1735,40 @@ pub fn opened_from() -> Option<u16> {
     u16::try_from(PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed)).ok().filter(|p| *p != 0)
 }
 /// Has the window it was opened from make this change, if that is still open. `path`: the same
-/// as a request, for one without a channel. If it is open and can't be reached, the answer is
-/// an error: it would not know of a change made here, and would undo it with its next one.
-fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Option<serde_json::Value> {
-    let (opener, has_channel) = OPENER.get()?;
-    let command = wl_channel::Command::Bookmark(change.clone());
-    let answer = if *has_channel { opener.ask(&command, Duration::from_secs(3)).ok() } else { ask_port(path) };
-    if answer.is_some() {
+/// as a request, for one without a channel. That is an older version, which would not know of a
+/// change made here, and would undo it with its next one: if it is open and can't be reached,
+/// the answer is an error.
+fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Result<serde_json::Value, wl_channel::Failed> {
+    let Some((opener, has_channel)) = OPENER.get() else {
+        return Err(wl_channel::Failed::NotTold(std::io::ErrorKind::NotFound.into()));
+    };
+    if *has_channel {
+        return opener.ask(&wl_channel::Command::Bookmark(change.clone()), Duration::from_secs(3));
+    }
+    let answer = ask_port(path);
+    if answer.is_ok() {
         return answer;
     }
     // (it may be closing just now)
     for _ in 0..10 {
         if opener.has_ended() {
-            return None;
+            return answer;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Some(serde_json::json!({ "error": "The other WolfLite window can't be reached, so your bookmarks were not changed." }))
+    Ok(serde_json::json!({ "error": "The other WolfLite window can't be reached, so your bookmarks were not changed." }))
 }
-fn ask_port(path: &str) -> Option<serde_json::Value> {
+fn ask_port(path: &str) -> Result<serde_json::Value, wl_channel::Failed> {
+    use wl_channel::Failed;
     let patience = Duration::from_secs(3);
     let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().ok()?;
-    serde_json::from_str(&answer.into_string().ok()?).ok()
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().map_err(|e| match e {
+        wl_net::ureq::Error::Status(..) => Failed::Refused(e.to_string()),
+        _ if e.kind() == wl_net::ureq::ErrorKind::ConnectionFailed => Failed::NotTold(std::io::Error::other(e.to_string())),
+        _ => Failed::NoAnswer(std::io::Error::other(e.to_string())),
+    })?;
+    let answer = answer.into_string().map_err(Failed::NoAnswer)?;
+    serde_json::from_str(&answer).map_err(|e| Failed::NoAnswer(e.into()))
 }
 
 /// This build's version (workspace version).
@@ -1826,13 +1858,30 @@ impl HistoryFiles {
         data_dir().join("history.json")
     }
     /// Newest first. (A page can be in both.)
-    fn load(visits: bool, own: &str, old_ports: &[u16]) -> Vec<HistoryEntry> {
+    fn load(visits: bool, own: &str) -> Vec<HistoryEntry> {
         let mut all: Vec<HistoryEntry> = if visits { load_json(&Self::visits()) } else { Vec::new() };
         let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
         all.extend(load_json::<Vec<HistoryEntry>>(&Self::imported()).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
-        all.retain(|h| !h.url.starts_with(own) && own::old_page(&h.url, old_ports).is_none()); // (they used to be in it)
+        all.retain(|h| !h.url.starts_with(own)); // (they used to be in it)
         all.sort_by_key(|h| std::cmp::Reverse(h.ts));
         all
+    }
+    /// Only for [`own::move_saved`]: takes out WolfLite's own pages with the addresses they had.
+    fn leave_out(old_ports: &[u16]) -> Result<(), String> {
+        for file in [Self::visits(), Self::imported()] {
+            // (One that is broken is set aside when it is loaded.)
+            let mut all: Vec<HistoryEntry> = match read_json(&file) {
+                Ok(all) => all.unwrap_or_default(),
+                Err(Unreadable::Broken(_)) => continue,
+                Err(Unreadable::Not(why)) => return Err(why),
+            };
+            let before = all.len();
+            all.retain(|h| own::old_page(&h.url, old_ports).is_none());
+            if all.len() != before {
+                serde_json::to_vec(&all).map_err(Into::into).and_then(|v| write_atomic(&file, &v)).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
     fn forget_visits() {
         let _ = std::fs::remove_file(Self::visits());
@@ -2411,7 +2460,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         "/api/bookmarks" => {
             let on = comps.marks_bar();
-            let bs = comps.bookmarks.lock().unwrap();
+            let bs = comps.marks();
             json_ok(serde_json::json!({ "bookmarks": bs.tree(), "bar": on }))
         }
 
@@ -2436,11 +2485,22 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 before: num("before"),
             };
             // A bookmark is something to keep, from a private window too: the window it was
-            // opened from makes the change. If that one is closed, it is made here.
+            // opened from makes the change. If that one is closed, or doesn't do it, it is made
+            // here; that window reads the file again before it shows or changes anything.
             if is_private() {
-                if let Some(answer) = ask_opener(&change, &req.path) {
-                    comps.bookmarks.lock().unwrap().reload();
-                    return json_ok(answer);
+                use wl_channel::Failed;
+                let before = comps.marks().tree().to_vec();
+                match ask_opener(&change, &req.path) {
+                    Ok(answer) => return json_ok(answer),
+                    Err(Failed::NotTold(_)) => {}
+                    Err(e) => {
+                        eprintln!("WolfLite: the window this one was opened from did not save a bookmark ({e}), so this one does");
+                        // It may have done so just now, only too late to say it.
+                        let made = matches!(e, Failed::NoAnswer(_)).then(|| comps.bookmarks.lock().unwrap().made_meanwhile(&before, &change)).flatten();
+                        if let Some(id) = made {
+                            return json_ok(serde_json::json!({ "ok": true, "id": id }));
+                        }
+                    }
                 }
             }
             json_ok(comps.change_bookmark(&change))
@@ -2460,7 +2520,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         }
 
         "/api/bookmarks/check" => {
-            let bs = comps.bookmarks.lock().unwrap();
+            let bs = comps.marks();
             let it = bs.of(query_get(&params, "url").unwrap_or(""));
             json_ok(serde_json::json!({ "bookmarked": it.is_some(), "id": it.map(|b| b.0.id), "title": it.map(|b| &b.0.title), "in": it.map(|b| b.1) }))
         }
@@ -2517,7 +2577,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let q = query_get(&params, "q").unwrap_or("");
             let local = {
                 let history = comps.history.lock().unwrap();
-                let bookmarks = comps.bookmarks.lock().unwrap();
+                let bookmarks = comps.marks();
                 let tabs = comps.shown_tabs();
                 suggest::local(q, &history, &bookmarks.all(), &tabs, now_secs())
             };
@@ -3237,8 +3297,8 @@ pub(crate) mod tests {
         assert!(!d.join("atomic.json.tmp").exists(), "no temp file left behind");
         // settings and bookmarks round-trip through the new location
         let _ = std::fs::remove_file(d.join("bookmarks.json")); // (another test's)
-        bookmarks::Bookmarks::load(Vec::new()).add("t", "https://a.test", 0).unwrap();
-        assert_eq!(bookmarks::Bookmarks::load(Vec::new()).tree().len(), 1);
+        bookmarks::Bookmarks::load(false).add("t", "https://a.test", 0).unwrap();
+        assert_eq!(bookmarks::Bookmarks::load(false).tree().len(), 1);
         assert!(d.join("bookmarks.json").is_file());
         let _ = std::fs::remove_file(&f);
     }
@@ -3282,6 +3342,7 @@ pub(crate) mod tests {
         HistoryFiles::forget();
         let file = data_dir().join("port.json");
         write_atomic(&file, b"40123").unwrap();
+        let _ = std::fs::remove_file(own::moved());
         let visit = |url: &str, ts| serde_json::json!({ "title": url, "url": url, "ts": ts });
         let old = [visit("http://127.0.0.1:8090/settings", 1), visit("http://127.0.0.1:40123/history", 2), visit("http://127.0.0.1:8090/ui", 3), visit("https://a.test/", 4), visit("wolf://localhost/about", 5)];
         write_atomic(&HistoryFiles::visits(), serde_json::json!(old).to_string().as_bytes()).unwrap();
@@ -3291,10 +3352,10 @@ pub(crate) mod tests {
         let visited = || server.comps.history.lock().unwrap().iter().map(|h| h.url.clone()).collect::<Vec<_>>();
         assert_eq!(server.first_tabs()[0].2, "wolf://localhost/start");
         assert_eq!(visited(), ["https://a.test/", "http://127.0.0.1:8090/ui"]);
-        for own in ["wolf://localhost/settings", "http://127.0.0.1:40123/settings", "http://127.0.0.1:18090/start#x"] {
-            server.page_loads(1, own, false);
-        }
+        server.page_loads(1, "wolf://localhost/settings", false);
         assert_eq!(visited().len(), 2);
+        server.page_loads(1, "http://127.0.0.1:40123/settings", false);
+        assert_eq!(visited()[0], "http://127.0.0.1:40123/settings", "another program's: WolfLite has left the port");
 
         assert_eq!(get("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")["ok"], true);
         for bad in ["wolf%3A%2F%2Flocalhost%2Fapi%2Fhistory%2Fclear", "wolf%3A%2F%2Felsewhere%2F", "file%3A%2F%2F%2Fetc"] {
@@ -3312,9 +3373,10 @@ pub(crate) mod tests {
         assert!(saved.contains("kept.test") && !saved.contains("wolf:"), "{saved}");
 
         // Where there is a port, none of this is known.
+        std::fs::remove_file(own::moved()).unwrap();
         let other = no_port(None);
         assert_eq!(json_of(&other.answer(&Request::new("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")))["error"], "not a web address");
-        assert!(other.comps.old_ports.is_empty());
+        assert!(!own::moved().exists(), "and the old addresses are still in use");
         let _ = std::fs::remove_file(file);
         HistoryFiles::forget();
     }
@@ -4277,7 +4339,7 @@ pub(crate) mod tests {
         first.comps.save_visits(false);
         first.comps.record_visit("https://c.test/", "C");
         first.comps.save_visits(false);
-        assert_eq!(HistoryFiles::load(true, "-", &[]).len(), 3, "not more than once a minute");
+        assert_eq!(HistoryFiles::load(true, "-").len(), 3, "not more than once a minute");
         first.closing();
         let second = start();
         assert_eq!(urls(second.port), ["C", "https://b.test/", "A", "Imported"], "each once");
@@ -4291,10 +4353,10 @@ pub(crate) mod tests {
         assert_eq!(urls(start().port), ["Imported"]);
         get(second.port, "/api/tabs/setting/set?remember=1");
         second.closing();
-        assert_eq!(HistoryFiles::load(true, "-", &[]).len(), 5, "switched on again, it is all there");
+        assert_eq!(HistoryFiles::load(true, "-").len(), 5, "switched on again, it is all there");
         get(second.port, "/api/history/clear");
         second.closing();
-        assert!(HistoryFiles::load(true, "-", &[]).is_empty(), "cleared is cleared");
+        assert!(HistoryFiles::load(true, "-").is_empty(), "cleared is cleared");
     }
 
     #[test]

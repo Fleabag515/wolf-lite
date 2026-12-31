@@ -3379,6 +3379,7 @@ dependencies = [
  "serde_json",
  "soup3",
  "tao",
+ "url",
  "webkit2gtk",
  "webkit2gtk-sys",
  "webview2-com",
