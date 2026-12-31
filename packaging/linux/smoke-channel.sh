@@ -1,10 +1,12 @@
 #!/bin/bash
 # Headless test of how WolfLite's processes find and ask each other (rust/wl-channel): a second
 # start, private windows, one that takes the place of another, and a WolfLite that was killed,
-# is busy, hangs, was started from another environment, or can't have a lock or a socket. And
+# is busy, hangs, was started from another environment, or can't have a lock or a socket, and
+# what a start does if other programs have the ports of an older version. And
 # whether a version that an update installed is kept or replaced by the one before.
 # Run under `xvfb-run` (and a session bus), like smoke.sh:
 #   smoke-channel.sh <path-to-wolf-shell> [<path-to-an-older-wolf-shell>]
+# (The name of the older one has to begin with wolf-shell, too: that is how it is found.)
 # Needs curl, python3, strace, xdotool and ss. Uses a throwaway data folder. What each of them does is
 # looked at over HTTP, which is only there because of WOLFLITE_TEST_HTTP.
 set -u
@@ -265,10 +267,35 @@ updated() {
   check "it closes" close $((P+1))
   stop; kill -9 $FIRST 2>/dev/null; wait $FIRST 2>/dev/null
 }
+
+# Other programs have the ports of an older WolfLite, and never say a word: no start may even ask.
+neighbours() {
+  local P=$1 SILENT
+  # (with another WolfLite about, it is right to ask)
+  pgrep -u "$(id -u)" '^wolf-shell' > /dev/null && { echo "SKIPPED: silent neighbours: this user runs another WolfLite"; return; }
+  python3 -u -c '
+import socket, threading
+def one(s, port):
+    all = []
+    while True: all.append(s.accept()); print("asked on", port, flush=True)
+both = [(socket.create_server(("127.0.0.1", port)), port) for port in (8090, 18090)]
+print("listens", flush=True)
+for b in both: threading.Thread(target=one, args=b).start()' > "$T/silent.log" 2>&1 & SILENT=$!; OTHER="$OTHER $SILENT"
+  until_ok 20 grep -q listens "$T/silent.log" || bad "the silent neighbours did not start"
+  for how in "" --after-update; do
+    start $how
+    check "silent neighbours: it runs ($how)" until_ok 100 wolflite_on "$P"
+    check "silent neighbours: and did not ask them ($how)" bash -c "! grep -q asked '$T/silent.log'"
+    check "silent neighbours: it closes ($how)" close "$P"
+    stop
+  done
+  kill -9 $SILENT; wait $SILENT 2>/dev/null
+}
 start; all_on 8090 "alone"
 hard 8090
 WOLFLITE_TEST_HTTP=8391; odd 8391
 updated 8391
+neighbours 8391
 WOLFLITE_TEST_HTTP=8090
 
 if [ -n "$OLD" ]; then

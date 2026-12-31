@@ -113,15 +113,45 @@ fn test_http(server: &wl_demo::ServerHandle, private: bool) {
 pub mod older {
     /// Does it run, on a port it would have? `hand_over` is asked, as in [`super::claim`].
     pub fn takes_over(hand_over: impl Fn(u16) -> bool) -> bool {
+        if !may_run() {
+            return false;
+        }
         let mut ports = super::ports();
         // (it tried others only to take one that is free, and then wrote that one down)
         ports.truncate(if super::asked_for().is_some() { 1 } else { 2 });
         ports.into_iter().any(|p| is_open(p) && hand_over(p))
     }
 
-    /// After an update: has it ended?
-    pub fn has_ended() -> bool {
-        !is_open(super::ports()[0])
+    /// After an update: the port of the version before, if that has one and still runs.
+    pub fn port_in_use(is_wolflite: impl Fn(u16) -> bool) -> Option<u16> {
+        Some(super::first_choice()).filter(|p| may_run() && is_open(*p) && is_wolflite(*p))
+    }
+    /// Has the one on this port ended?
+    pub fn has_ended(port: Option<u16>) -> bool {
+        port.is_none_or(|p| !is_open(p))
+    }
+
+    /// Does this user run any other WolfLite? If not, the ports are not even asked: whoever has
+    /// one is another program, which may take its time to answer, or never do.
+    fn may_run() -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(all), Ok(me)) = (std::fs::read_dir("/proc"), std::fs::metadata("/proc/self")) else { return true };
+        let name = std::fs::read_to_string("/proc/self/comm").unwrap_or_default();
+        all.flatten()
+            .filter(|d| d.file_name().as_encoded_bytes()[0].is_ascii_digit())
+            .filter_map(|d| std::fs::read_to_string(d.path().join("status")).ok()) // (it may have just ended)
+            .any(|status| is_another(&status, name.trim_end(), std::process::id(), me.uid()))
+    }
+    /// `status`: /proc/PID/status. Is that a WolfLite of this user, but neither this process
+    /// (`pid`, called `name`) nor one that it started?
+    pub(super) fn is_another(status: &str, name: &str, pid: u32, user: u32) -> bool {
+        let get = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).unwrap_or("").trim();
+        let (its_name, pid) = (get("Name"), pid.to_string());
+        (its_name == name || its_name.starts_with("wolf-shell"))
+            && get("Uid").split_whitespace().nth(1) == Some(&user.to_string())
+            && get("Pid") != pid
+            && get("PPid") != pid
+            && !get("State").starts_with('Z')
     }
 
     /// Does a program of this user listen on 127.0.0.1, there? Any other isn't WolfLite, and is
@@ -305,6 +335,28 @@ mod tests {
         let all = std::fs::read_to_string("/proc/net/tcp").unwrap();
         let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
         assert!(older::listens(&all, p, me));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_wolflite_is_known_by_its_process() {
+        let is = |name: &str, state: &str, pid: u32, parent: u32, user: u32| {
+            let status = format!("Name:\t{name}\nUmask:\t0022\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{parent}\nTracerPid:\t0\nUid:\t{user}\t{user}\t{user}\t{user}\n");
+            older::is_another(&status, "renamed", 50, 1000)
+        };
+        assert!(is("wolf-shell", "S (sleeping)", 7, 1, 1000));
+        assert!(is("wolf-shell-0.4.", "R (running)", 7, 1, 1000) && is("renamed", "S (sleeping)", 7, 1, 1000));
+        assert!(!is("llama-swap", "S (sleeping)", 7, 1, 1000), "another program");
+        assert!(!is("wolf-shell", "S (sleeping)", 7, 1, 1001), "somebody else's");
+        assert!(!is("wolf-shell", "S (sleeping)", 50, 1, 1000), "this one");
+        assert!(!is("wolf-shell", "S (sleeping)", 51, 50, 1000), "started by this one");
+        assert!(!is("wolf-shell", "Z (zombie)", 7, 1, 1000), "has ended");
+        // (and what the system really says: of the program that started this one)
+        let parent = std::os::unix::process::parent_id();
+        let status = std::fs::read_to_string(format!("/proc/{parent}/status")).unwrap();
+        let name = std::fs::read_to_string(format!("/proc/{parent}/comm")).unwrap();
+        let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        assert!(older::is_another(&status, name.trim_end(), std::process::id(), me));
     }
 
     #[test]

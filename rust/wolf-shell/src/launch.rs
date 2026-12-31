@@ -72,8 +72,11 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
 /// After an update: waits until the WolfLite that it replaced has ended. False if it doesn't.
 /// It may still answer, but nothing is to be handed over to it: that would end with it.
 pub fn the_replaced_one_ends() -> bool {
+    // (another program on that port is nothing to wait for)
     #[cfg(target_os = "linux")]
-    use port::older::has_ended as its_port_is_free;
+    let its_port = port::older::port_in_use(is_wolflite);
+    #[cfg(target_os = "linux")]
+    let its_port_is_free = || port::older::has_ended(its_port);
     #[cfg(not(target_os = "linux"))]
     use port::first_choice_is_free as its_port_is_free;
     // Its lock (an older version has none) and its port come free when it has ended, its web
@@ -130,10 +133,13 @@ fn let_it_come_to_the_front() {
     }
 }
 
+/// How long whoever has a port may take to say what it is. Until then no window is there.
+const TO_SAY: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 1 } else { 5 });
+
 /// Is it a WolfLite that has this port? Asked in a way that every version understands, that
 /// changes nothing, and that tells another program nothing about you.
 fn is_wolflite(port: u16) -> bool {
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/update")).timeout(Duration::from_secs(5)).call();
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/update")).timeout(TO_SAY).call();
     let Some(a) = answer.ok().and_then(|a| a.into_string().ok()).and_then(|a| serde_json::from_str::<serde_json::Value>(&a).ok()) else { return false };
     a["current"].is_string() && ["available", "checked_at", "progress"].iter().all(|k| a.get(k).is_some())
 }
