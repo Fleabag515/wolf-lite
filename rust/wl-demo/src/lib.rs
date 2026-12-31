@@ -1064,11 +1064,15 @@ impl Components {
     fn update_state(&self) -> serde_json::Value {
         let enabled = self.settings.lock().unwrap().update_check;
         let st = self.update.lock().unwrap();
-        serde_json::json!({
+        let mut state = serde_json::json!({
             "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
             "available": st.available, "error": st.error, "busy": st.busy,
             "progress": st.progress, "updated": self.updated, "password": update_kind() == wl_update::DEB,
-        })
+        });
+        if let Some(why) = CANT_UPDATE {
+            state["cannot"] = why.into();
+        }
+        state
     }
 
     /// Does the bookmarks bar show?
@@ -1754,13 +1758,19 @@ fn update_kind() -> &'static str {
     K.get_or_init(|| wl_update::running_binary().map_or(wl_update::current_os(), |b| wl_update::kind(&b)))
 }
 
+/// Why this WolfLite never updates itself, where it doesn't.
+// (No release has a WolfLite for Macs yet. "Up to date" would be a guess.)
+const CANT_UPDATE: Option<&str> = if cfg!(target_os = "macos") && !cfg!(test) {
+    Some("WolfLite for macOS is experimental and can't update itself yet. Newer builds are on github.com/Fleabag515/wolf-lite.")
+} else {
+    None
+};
+
 /// Run one update check and record the outcome.
 fn run_update_check(comps: &Components) {
-    // (No release has a WolfLite for Macs yet. "Up to date" would be a guess.)
-    let r = if cfg!(target_os = "macos") && !cfg!(test) {
-        Err("WolfLite for macOS is experimental and can't update itself yet. Newer builds are on github.com/Fleabag515/wolf-lite.".into())
-    } else {
-        wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, update_kind(), wl_update::PUBLIC_KEY_HEX)
+    let r = match CANT_UPDATE {
+        Some(why) => Err(why.into()),
+        None => wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, update_kind(), wl_update::PUBLIC_KEY_HEX),
     };
     let mut st = comps.update.lock().unwrap();
     st.checked_at = now_secs();
