@@ -387,6 +387,31 @@ function Get-AllTabs([int]$Port) { @(1..6 | ForEach-Object { try { (Get-Api $Por
 try {
     [SmokeWindows]::Follow()
 
+    if ($Only -match 'loaded') {
+        foreach ($s in 5, 12, 20, 40) { Part "LOADED $s" {
+            Use-NewData "l$s"; $site = New-Site '127.0.0.1' 0 $html; $url = "http://127.0.0.1:$($site.Port)/page"
+            $env:WOLFLITE_PORT = Get-FreePort; $env:WOLFLITE_SLOW_START = "$s"
+            $one = Start-Wolf 'l' @("$url`?own"); Start-Sleep -Milliseconds 700; Remove-Item env:WOLFLITE_SLOW_START
+            foreach ($n in 1..3) { See-Start "l$s-$n" @("$url`?n=$n"); Check "loaded ${s}: start $n exit 0" ($saw -eq 'exit 0') $saw }
+            $port = Wait-Runs $one 'l'
+            $all = Wait-Until 90 { @(Get-AllTabs $port | Where-Object { $_.title -eq 'Smoke page' }).Count -eq 4 }
+            Check "loaded ${s}: all four pages are loaded, each in one tab" $all "$(Get-AllTabs $port | ConvertTo-Json -Compress)"
+            Note "asked for: $(@($site.Asked() | Where-Object { $_ -match 'page' }) -join ' ; ')"; Save-Screen "loaded$s.png"
+            $null = Get-Api $port '/api/window/close'; Test-Closes $one
+        } }
+        # As an administrator and as the same user without those rights
+        foreach ($first in 'head', 'old') { foreach ($second in 'main', 'head') { Part "RIGHTS $first runs as administrator, then $second without" {
+            Use-NewData "adm-$first-$second"; Use-Exe $first; $one = Start-Wolf 'adm'; $port = Wait-Runs $one "$first as administrator"; Start-Sleep 5
+            Use-Exe $second; $exe = $wolf
+            [IO.File]::WriteAllText("$work\low.cmd", "@echo off`r`nset WOLFLITE_DATA_DIR=$data`r`nwhoami /groups | findstr Label > `"$work\low.txt`"`r`n`"$exe`" https://low.invalid/ >> `"$work\low.txt`" 2>&1`r`necho ended with %errorlevel% >> `"$work\low.txt`"`r`n")
+            Remove-Item "$work\low.txt" -ErrorAction SilentlyContinue
+            runas.exe /trustlevel:0x20000 "cmd /c $work\low.cmd"
+            $open = Wait-Until 25 { @(Get-AllTabs $port).url -contains 'https://low.invalid/' }
+            $two = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $exe -and $_.ProcessId -ne $one.Id })
+            Note "RIGHTS $first/$second : open in the first=$open; a second one runs=$($two.Count), listens on $($two | ForEach-Object { (Get-Listening $_.ProcessId).LocalPort }); $((Get-Content "$work\low.txt" -Raw) -replace '\s+', ' ')"
+        } } }
+        Use-Exe 'head'
+    }
     if ($Only -match 'closing') {
         foreach ($which in 'head', 'main') { Use-Exe $which
             foreach ($way in 'X at once', 'X after 6 s', 'api after 6 s', 'api at once') { foreach ($rep in 1..5) { Part "CLOSING $which $way $rep" {
