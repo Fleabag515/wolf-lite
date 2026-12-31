@@ -1795,8 +1795,12 @@ fn forget_data(path: &std::path::Path) -> std::io::Result<()> {
 /// What a WolfLite that was killed left behind: files half written (`NAME.json.PROCESS.N.tmp`),
 /// and downloads of updates. (Private windows write here too, so theirs stay while they run.)
 fn tidy_up() {
-    // (One that has ended may still be listed there, but not with its program.)
-    let runs = |process: &str| std::fs::read_link(std::path::Path::new("/proc").join(process).join("exe")).is_ok();
+    // (Its number may be another program's by now. One that has ended may still be listed there,
+    // but not with its program; and an update gives that another name: "wolf-shell.old (deleted)".)
+    let program = |process: &str| Some(std::fs::read_link(std::path::Path::new("/proc").join(process).join("exe")).ok()?.file_name()?.to_string_lossy().into_owned());
+    let ours = program("self").unwrap_or_default();
+    let ours = ours.split('.').next().unwrap_or_default();
+    let runs = |process: &str| program(process).is_some_and(|p| p.starts_with(ours));
     for e in std::fs::read_dir(data_dir()).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some(mut rest) = name.strip_suffix(".tmp").map(|n| n.rsplit('.')) else { continue };
