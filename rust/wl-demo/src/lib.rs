@@ -4013,13 +4013,14 @@ pub(crate) mod tests {
             tx.send((std::time::Instant::now(), r)).unwrap();
         });
         assert!(rx.recv_timeout(Duration::from_millis(700)).is_err(), "nothing new: no answer yet");
-        let changed = std::time::Instant::now();
         get("/api/dim/set?on=1&strength=33");
+        let changed = std::time::Instant::now(); // (not before: it is written to the disk first, which can take long)
         let (at, r) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
         assert_eq!(v["dim"]["strength"], 33);
         assert_ne!(v["mark"], mark.as_str());
-        assert!(at - changed < Duration::from_millis(400), "{:?}", at - changed);
+        let late = at.saturating_duration_since(changed);
+        assert!(late < Duration::from_millis(400), "{late:?}");
         get("/api/dim/set?on=0");
         // It is for WolfLite's own toolbar only.
         assert!(request(port, &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n\r\n")).starts_with("HTTP/1.1 403"));
