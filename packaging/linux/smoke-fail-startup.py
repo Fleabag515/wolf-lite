@@ -20,13 +20,6 @@ from urllib.request import ProxyHandler, build_opener
 # What WolfLite gets wrong today. These checks still run and are reported, but do not fail the
 # test. Whoever fixes one takes it off this list; then it counts like the others.
 KNOWN_FAILING = {
-    # A message that can't be written ends the thread that says it (eprintln! panics)
-    "stderr-full": "exit code 101, no window",
-    "stderr-gone-saves-again": "the thread that saves has ended",
-    "stderr-gone-close": "exit code 101, and the last changes are not saved",
-    # main() reads its arguments with std::env::args()
-    "args-not-utf8": "exit code 101, no window",
-    "args-not-utf8-second": "exit code 101",
     # launch.rs, asked(): what it does not take is dropped without a word
     "args-file-first": "wolflite.desktop offers it for HTML files, but it opens none",
     "args-file-address": "ignored", "args-file-path": "ignored", "args-file-relative": "ignored",
@@ -36,27 +29,17 @@ KNOWN_FAILING = {
     "args-misspelt-private": "opened in a normal window",
     "args-help": "starts the browser", "args-version": "starts the browser",
     "args-too-long": "says that WolfLite does not answer, and to log out",
-    # The display is looked for last, by GTK, which ends the program
-    "display-none-says": "only a GTK warning", "display-wrong-says": "only a GTK warning", "display-wayland-gone-says": "only a GTK warning",
-    "display-none-leaves-nothing": "its socket stays",
     # A data folder that can't be written is only mentioned on stderr
     "data-is-file-shown": "not shown", "data-readonly-shown": "not shown", "data-forbidden-shown": "not shown",
-    "data-readonly-second": "a second browser runs in the same data folder",
-    "data-full-log": "a message every 1.5 s",
     "data-shared-mode": "set to 700 at each start",
     "data-not-utf8": "the web engine's files go to another folder",
     "home-relative-xdg": "used, below the current folder",
-    "home-unset": "data goes to /tmp/wolflite", "home-unset-foreign": "used, whoever made it",
     "runtime-unset-private": "a private window's files are in the data folder",
     "runtime-unset-private-crash": "they stay there",
     "runtime-other": "says that WolfLite does not answer",
     "runtime-none-second": "a second browser runs in the same data folder",
     "env-port-bad-says": "no message",
     "port-silent": "5 s before there is a window",
-    # wl-update, startup_check(): counts every start that does not last 20 s
-    "update-no-display": "the update is undone", "update-closed": "the update is undone",
-    # install.sh writes Exec= without quotes, with sed
-    "install-space": "the menu entry starts nothing", "install-signs": "install.sh fails",
 }
 
 HERE = Path(__file__).resolve().parent
@@ -677,9 +660,10 @@ def no_channel():
 def test_http():
     wrong = []
     for v in "abc", "80", "1023", "70000", "-1", "22100 ":
-        a = App(env={"WOLFLITE_TEST_HTTP": v, "DISPLAY": None})  # (it says so before it looks for one)
-        if a.ends(15) is None or "is ignored" not in a.said() or "FOR TESTS" in a.said():
+        a = App(env={"WOLFLITE_TEST_HTTP": v})
+        if not until(lambda: "is ignored" in a.said() or a.ended(), 15) or "is ignored" not in a.said() or "FOR TESTS" in a.said():
             wrong.append((v, a.how()))
+        a.kill()
     check("env-test-http-bad", "a WOLFLITE_TEST_HTTP that is no port, or a system one, is ignored, and it says so", not wrong, wrong)
     a = App(hook=False, env={"WOLFLITE_TEST_HTTP": "abc"}).up()
     listens = [l for l in subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True).stdout.splitlines() if f"pid={a.pid}," in l]

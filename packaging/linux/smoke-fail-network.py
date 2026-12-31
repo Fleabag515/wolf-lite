@@ -37,14 +37,10 @@ KNOWN_FAILING = {name: why for names, why in {
         "the last picture of the page stays, and nothing is said",
     "died-reload":
         "Reload is a script in a page that isn't there any more",
-    "much-saved":
-        "addresses are kept in history.json whatever their length",
     # Addresses
-    "go-javascript go-javascript-text go-data go-file go-view-source go-blob go-unknown go-empty go-relative go-unknown-tab go-unreadable-0 go-unreadable-1 go-unreadable-2":
-        "/api/tabs/navigate doesn't look at the address, and notes it before anything loads",
-    "typed-http-letters typed-not-sent":
-        "whatever begins with the letters http is taken for a whole address",
-    "typed-localhost typed-ipv6 typed-umlaut typed-cyrillic typed-capitals typed-question":
+    "go-unreadable-0 go-unreadable-1 go-unreadable-2":
+        "an http(s) address that the engine can't read is noted before anything loads",
+    "typed-localhost typed-ipv6 typed-umlaut typed-cyrillic":
         "the toolbar's rule for what is an address is too narrow, and the rest is sent to the search engine",
     "typed-local-http":
         "always https, and no second try",
@@ -53,12 +49,6 @@ KNOWN_FAILING = {name: why for names, why in {
     "basic-address basic-not-saved lookalike-user":
         "what stands before the @ of an address is shown and saved",
     # Downloads
-    "download-plain download-no-type":
-        "what the engine can't show is only saved if the server says that it is an attachment; else nothing happens at all",
-    "download-long-name":
-        "names are cut at 180 letters, not at the 255 bytes a file system takes",
-    "download-long-ending":
-        "the ending is cut off",
     "download-link-tab":
         "the empty tab stays",
     "download-close":
@@ -74,8 +64,6 @@ KNOWN_FAILING = {name: why for names, why in {
         "an error takes the place of the page",
     "start-file start-file-running":
         "files are ignored, though wolflite.desktop says that WolfLite opens text/html",
-    "start-not-unicode-running start-first-not-unicode":
-        "std::env::args() panics",
     "start-long-70k":
         "over 64 KB: it says that WolfLite does not answer",
     "ads-no-folder":
@@ -622,8 +610,10 @@ def addresses_typed():
                              ("umlaut", "münchen.de", r"https?://(münchen|xn--mnchen-3ya)\.de(/|$)"), ("cyrillic", "пример.рф", r"https?://(пример\.рф|xn--e1afmkfd\.xn--p1ai)(/|$)"), ("capitals", "HTTP://EXAMPLE.COM/x", r"(?i)http://example\.com/x"),
                              ("question", "example.com?q=1", r"https?://example\.com/?\?q=1")):
         was = w.tab(i).get("url", "")
-        type_address(text)
-        until(lambda: w.tab(i).get("url") != was, 5)
+        for _ in range(3):  # (the toolbar may be busy with the tab before, and miss some of it)
+            type_address(text)
+            if until(lambda: w.tab(i).get("url") != was, 5):
+                break
         now = w.tab(i).get("url", "")
         went = went and now != was
         check("typed-" + name, f"{text}, typed as an address, opens that", re.match(want, now), now)
@@ -1171,7 +1161,8 @@ def all_of_them():
                 if said:
                     count.update(said["count"])
                     mended.extend(said["mended"])
-    workers = [threading.Thread(target=work, args=[p], daemon=True) for p in ("22400-22449", "22449-22499")]
+    half = (PORTS.start + PORTS.stop) // 2
+    workers = [threading.Thread(target=work, args=[p], daemon=True) for p in (f"{PORTS.start}-{half}", f"{half}-{PORTS.stop}")]
     for t in workers: t.start()
     for t in workers:
         while t.is_alive(): t.join(1)  # (so that a signal gets through)

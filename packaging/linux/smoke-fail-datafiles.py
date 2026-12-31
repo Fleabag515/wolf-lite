@@ -21,32 +21,12 @@ from urllib.request import ProxyHandler, build_opener
 # What WolfLite gets wrong today. The checks are the real ones: they run, and are reported as "known failing",
 # but do not make this script fail. Whoever fixes one takes it off this list.
 KNOWN_FAILING = {
-    **dict.fromkeys(("1-truncated", "1-missing", "1-empty", "1-shape", "1-folder"), "the files of all add-ons are deleted when their list can't be read"),
     "2-kept": "a private window writes its bookmark over a damaged bookmarks.json",
     **dict.fromkeys(("3-opener-closed", "3-opener-hangs"), "a private window writes the bookmarks as they were when it opened"),
-    **dict.fromkeys(("4-range", "4-type", "4-null", "4-theme", "4-nested"), "one wrong setting resets all of them"),
-    **dict.fromkeys(("5-history", "5-imported", "5-tabs", "5-bookmarks"), "one wrong entry drops the whole list"),
-    **dict.fromkeys(("6-cleared", "6-turned-off"), "copies set aside and temporary files outlive 'Clear history'"),
-    "7-deep": "folders may be nested deeper than the file can be read again",
-    **dict.fromkeys(("8-bookmarks", "8-settings", "8-history"), "a file that is a link is replaced, and the real one left as it was"),
-    **dict.fromkeys(("9-folder", "9-read-only"), "without a lock two run in one data folder, and take each other's bookmarks away"),
-    **dict.fromkeys(("10-rolled-back", "10-address"), "closing a new version early, twice, counts as crashes"),
-    "12-foreign": "files that another user put into /tmp/wl-demo are taken over",
-    "13-killed": "an add-on is lost if WolfLite is killed while it is replaced",
-    "14-left-over": "temporary files of a killed WolfLite stay for ever",
     **dict.fromkeys(("15-told", "16-told", "16-unreadable-told", "18-filters", "18-webview"), "only stderr says so"),
-    "15-flood": "the same line every 1.5 seconds",
-    **dict.fromkeys(("17-other-screen", "17-largest"), "the window can be bigger than the screen"),
     **dict.fromkeys(("19-settings", "19-bookmarks"), "saving drops what a newer version added"),
-    **dict.fromkeys(("20-dim", "20-update", "20-bar"), "a setting that could not be saved is used all the same"),
-    "21-told": "'Clear history' says ok when it could not",
     **dict.fromkeys(("22-file", "22-in-a-file", "22-foreign"), "only stderr says that nothing can be kept"),
-    "24-term": "pages of the last minute are lost when the system ends WolfLite",
     "25-oldest": "the sixth damaged copy pushes out the first",
-    "25-same-second": "a copy set aside replaces one from the same second",
-    **dict.fromkeys(("27-binary-old", "27-folder-old"), "a marker that can't be read counts as none, and the version before is deleted"),
-    "28-pipe": "it waits for ever, without a window",
-    **dict.fromkeys(("29-expired", "29-cleared"), "the cache is never pruned, nor cleared with the history"),
 }
 # ===========================================================================================================
 

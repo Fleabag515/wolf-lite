@@ -19,28 +19,18 @@ from urllib.request import ProxyHandler, build_opener
 # ============================== KNOWN_FAILING ==============================
 # The name of a check: what WolfLite does today instead.
 KNOWN_FAILING = {
-    **{k: v for s in ("SIGTERM", "SIGINT", "SIGHUP") for k, v in {
-        f"{s}: a tab opened just before is not lost": "no signal is handled, so what was not saved yet (1.5 s of tabs) is lost",
-        f"{s}: the last visits are not lost": "the same; visits are written down once a minute",
-        f"{s}: its socket is gone": "the same; harmless, the next start replaces it",
-    }.items()},
-    "killed while saving: the half-written file goes away": "*.PID.N.tmp files are never cleaned up",
     "page's process killed: the tab says so, or loads again": "the last picture of the page stays, and nothing works in it",
     "page's process killed: another address can be opened in the tab": "NavigateTab runs a script in the dead page; the address bar shows the new address above the old page",
     "toolbar's process killed: within 4 seconds": "noticed after 7 missed checks of 1 s; only Windows is told at once",
     "started while another starts slowly: it ends with 0": "gives up after 8 s and says 'does not answer'",
     "started while another starts slowly: its address is opened": "the same; the address is lost",
-    "private and normal start in the same moment: the normal one is found later": "the private one lets go of the lock before it deletes its socket, which is the normal one's by then",
     "its socket is deleted: the next start still ends with 0": "it never listens again, and every start fails until it is closed",
     "its socket is deleted: and its address is opened": "the same",
     "the screen goes away: nothing of the private window is left after that": "on Linux nothing cleans up after a private window that did not close by itself",
     "private, killed: after the next start nothing of it is left": "the same",
     "private, killed, on the disk: after the next start no cookie of it is left": "the same, and without XDG_RUNTIME_DIR that is on the disk",
-    "no lock can be had: no two use the same data folder": "it runs without a lock",
     "private: closed, no trace of the pages is on the disk": "the engine's cache of private windows is in ~/.cache/wolf-shell and stays",
-    "private: closed, no zombie is left": "private windows are started and never waited for",
     "--instead: a page opened in the old one meanwhile is not lost": "whether it has only one tab is looked at when asked, not when closed",
-    "Tor window killed: its Tor ends": "the window stays a zombie of the main one, so for its Tor it still runs",
 }
 # ===========================================================================
 
@@ -664,7 +654,7 @@ def private_and_normal():
                 return True
             except OSError:
                 return False
-    need("the private one keeps the lock", until(lambda: os.path.exists(sock) and is_free(), 15, 0.02))
+    need("the private one keeps the lock", until(is_free, 15, 0.02))
     w.begin()
     need("the private one does not start", until(lambda: len(w.sockets()) != 1 or first.poll() is not None or w.privates() and w.port_of(w.privates()[0].pid), 30))
     until(lambda: w.privates() and w.port_of(w.privates()[0].pid), 20)
@@ -766,18 +756,18 @@ def screen_gone():
 
 @part
 def no_lock():
-    """Whether another one runs can't be found out."""
+    """The lock can't be made. (It then locks the data folder.)"""
     w = Wolf("no-lock")
     os.mkdir(w.lock)
     first = w.start()
     until(lambda: first.poll() is not None or w.is_up(), 40)
-    need("it had a lock", "running already?" in w.said(first) or first.poll())
     check("no lock can be had: it runs, or says why not", first.poll() is None and w.tabs() or first.poll() == 1 and w.said(first), first.poll())
     if first.poll() is None:
         port = free_port()
-        second = w.start(WOLFLITE_TEST_HTTP=str(port))
+        second = w.start("http://no-lock.invalid/", WOLFLITE_TEST_HTTP=str(port))
         both = until(lambda: second.poll() is not None or w.tabs(port), 30) and second.poll() is None
         check("no lock can be had: no two use the same data folder", not both, "two run at once")
+        check("no lock can be had: the second one hands over", second.poll() == 0 and until(lambda: any("no-lock.invalid" in t["url"] for t in w.tabs()), 3), second.poll())
 
 
 # ---------------------------------------------------------------- private windows

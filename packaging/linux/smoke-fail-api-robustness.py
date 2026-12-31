@@ -16,32 +16,16 @@ from urllib.parse import parse_qsl, quote, unquote_to_bytes, urlsplit
 KNOWN_FAILING = {
     # On Linux wry (web_context.rs, WebViewUriLoader) lets only one new tab load at a time, and waits until that has
     # finished. A tab that is closed before, or never finishes, stops every tab after it for good.
-    "tabs-closed-at-once", "tabs-keys-after", "tabs-beside-slow", "new-tab-control-character-after",
-    # Bookmarks that can't be read back: folders deeper than serde_json's 128 levels
-    "deep-folders", "deep-import",
-    # A window that isn't there: the one used last is closed instead (window_of)
-    "window-closed-twice", "window-close-unknown",
-    # /api/tabs/navigate checks neither the address nor the tab
-    "navigate-script", "bookmark-script-click", "navigate-bad-address", "navigate-unknown-tab", "sleeping-tab-address", "sleeping-tab-file",
+    "tabs-closed-at-once", "tabs-keys-after", "tabs-beside-slow",
     # Tabs from last time beyond 200 are dropped, and nothing says so
     "tabs-250-kept",
-    # POST /api/settings replaces what isn't named by its default
-    "settings-empty", "settings-partial", "settings-list", "settings-not-utf8",
-    # Import: a damaged file is passed over in silence, or keeps the good one from being used
-    "import-bookmarks-cut", "import-bookmarks-utf", "import-bookmarks-bom", "import-bookmarks-nested",
-    "import-history-garbage", "import-history-empty", "import-history-other", "import-pipe",
-    # ... and a great many: the time grows with the square of their number, and nothing else is answered meanwhile
-    "import-many-toolbar",
-    # Downloads: free_name counts 180 characters (a file system: 255 bytes), and cuts the ending off
-    "download-japanese", "download-emoji", "download-long",
-    # Addresses are kept whole, however long
-    "flood-addresses-size", "flood-history-size",
+    # Addresses are kept whole, however long, for as long as the tab is open
+    "flood-addresses-size",
     # Requests that make no sense, taken for others that do
-    "last-tab-closed", "bookmark-move-nothing", "bookmark-move-nonsense", "bookmark-add-nonsense", "bookmark-highest-id",
-    "bookmark-control-character", "new-tab-control-character", "switch-missing", "switch-nonsense",
-    "own-page-unknown", "icon-symlink",
+    "last-tab-closed", "switch-missing", "switch-nonsense",
+    "own-page-unknown",
     # HTTP (Linux: only the tests; Windows: the port)
-    "http-no-path", "http-not-utf8", "http-chunked", "http-bad-length", "http-cut-off",
+    "http-not-utf8",
 }
 # ===============================================================================
 
