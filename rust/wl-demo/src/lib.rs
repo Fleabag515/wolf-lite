@@ -2295,8 +2295,14 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/tabs/navigate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             let url = query_get(&params, "url").unwrap_or("").to_string();
-            // (Its address stays what it is until the page is there: see `tab_goes_to`.)
-            let there = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(|t| t.win);
+            // Its address stays what it is until the page is there (see `tab_goes_to`). But one
+            // that is asleep has no page: it is loaded with this address when you switch to it.
+            let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|t| {
+                if t.asleep {
+                    t.url = url.clone();
+                }
+                t.win
+            });
             if let Some(there) = there {
                 comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
             }
@@ -4158,6 +4164,13 @@ pub(crate) mod tests {
         assert_eq!(strip(port), ["a.test/ (asleep)", "b.test/ (front)", "c.test/ (asleep)"], "in place of the start page");
         assert_eq!(sent(), ["load 3 https://b.test/", "close 1"]);
         assert_eq!(get(port, "/api/tabs/closed")["last"].as_array().unwrap().len(), 0);
+
+        // One that is asleep can be sent elsewhere: that is what it loads when you switch to it.
+        for u in ["elsewhere", "c"] {
+            get(port, &format!("/api/tabs/navigate?id=4&url=https%3A%2F%2F{u}.test%2F"));
+            assert_eq!(strip(port)[2], format!("{u}.test/ (asleep)"));
+        }
+        sent();
 
         // Switching to a sleeping tab loads it, once.
         get(port, "/api/tabs/activate?id=4");
