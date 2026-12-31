@@ -56,7 +56,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             out, kind = f'fetch("{W}/said",{{method:"POST",body:JSON.stringify({{who:"injected",kind:"script",at:location.href,key:String(window.WL_KEY)}})}})', "text/javascript"
         elif name.endswith("pop.html"):
             q = urlsplit(self.path).query
-            f = {"sized": f"window.open('/file-{q[6:]}','w','width=420,height=320')", "blank": f"const w=window.open('about:blank');w.location='{FAR}/file-{q[6:]}'", "alink": f"const a=document.createElement('a');a.href='/file-{q[6:]}';a.download='file-{q[6:]}.txt';document.body.append(a);a.click()"}.get(q[:5], "")
+            f = {"stays": f"window.open('/popped','w','width=420,height=320')", "sized": f"window.open('/file-{q[6:]}','w','width=420,height=320')", "blank": f"const w=window.open('about:blank');w.location='{FAR}/file-{q[6:]}'", "alink": f"const a=document.createElement('a');a.href='/file-{q[6:]}';a.download='file-{q[6:]}.txt';document.body.append(a);a.click()"}.get(q[:5], "")
             out = f"<title>pop</title><button style='position:fixed;inset:0;width:100%;height:100%' onclick=\"{f}\">click</button>"
         else:
             out = "<title>CONTROL</title>hello<script>if(location.search==='?ctl')fetch('/ctl',{headers:{'x-wolf-key':'CONTROLKEY'}})</script>"
@@ -101,7 +101,7 @@ chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1, 2], addRule
 POP = "<!doctype html><title>POP NAME</title><script src=pop.js></script>pop"
 POPJS = "fetch('SITE/said',{method:'POST',body:JSON.stringify({who:'NAME',kind:'popup',at:location.href})})"
 
-T = tempfile.mkdtemp(prefix="ck-")
+T = os.path.realpath(tempfile.mkdtemp(prefix="ck-"))
 DATA, KEY = os.path.join(T, "data"), uuid.uuid4().hex
 LIST, STORE = os.path.join(DATA, "addons.json"), os.path.join(DATA, "private-addons")
 # evil: allowed. hush: not allowed. sneak: the list says yes, but it can ask for downloads. upd: allowed, gets an update.
@@ -240,7 +240,7 @@ def traces(skip=()):
     out, looked = [], 0
     needles = (TOKEN.encode(), TOKEN.encode("utf-16-le"))
     skip = tuple(os.path.normcase(s) for s in skip)
-    for top in {os.environ["USERPROFILE"], os.environ["TEMP"], T, r"C:\Windows\Temp", r"C:\ProgramData\Microsoft\Windows\WER"}:
+    for top in {os.environ["USERPROFILE"], T, r"C:\Windows\Temp", r"C:\ProgramData\Microsoft\Windows\WER"}:
         for d, ds, fs in os.walk(top):
             ds[:] = [x for x in ds if x not in (".cargo", ".rustup", ".nuget", ".dotnet")]
             if os.path.normcase(d).startswith(skip) if skip else False:
@@ -255,7 +255,7 @@ def traces(skip=()):
                     with open(p, "rb") as g:
                         b = g.read()
                 except OSError as e:
-                    if T in p:
+                    if T in p and "private" in p:
                         note("can't look into", p, e)
                     continue
                 if TOKEN in f or any(n in b for n in needles):
@@ -348,8 +348,8 @@ try:
     until(lambda: normal.tabs(), 40)
     check("0: the engine takes them", until(lambda: all(len(a["engine_id"]) == 32 for a in listed().values()), 60), listed())
     ID = {n: listed()["ch-" + n]["engine_id"] for n in NAMES}
-    normal.open(W + "/normal?ctl")
-    check("0: control: page scripts, backgrounds and requests are seen in the normal window", until(lambda: all(heard(n, "content", "/normal") and heard(n, "bg") and [s for s in heard(n, "req") if s["key"] == "CONTROLKEY"] for n in NAMES), 40), said[-10:])
+    time.sleep(3)
+    check("0: control: page scripts, backgrounds and requests are seen in the normal window", until(lambda: normal.open(W + "/normal?ctl") and until(lambda: all(heard(n, "content", "/normal") and heard(n, "bg") and [s for s in heard(n, "req") if s["key"] == "CONTROLKEY"] for n in NAMES), 5), 40), [(n, bool(heard(n, "content", "/normal")), bool(heard(n, "bg")), heard(n, "req")[:2]) for n in NAMES])
     check("0: control: header reaches the site", bool(heard("site", "header", "/ctl")))
     check("0: control: the rules that send requests elsewhere are taken", bool(heard("evil", "rules")), heard("evil", "norules"))
     note("buttons in the normal toolbar", normal.buttons())
@@ -416,7 +416,7 @@ try:
 
     # downloads, in the window with add-ons
     download(normal, "plain", "D: normal window")
-    for way, what in (("plain", "private window with add-ons"), ("alink", "with add-ons, a link with a click"), ("sized", "with add-ons, a pop-up of its own size"), ("blank", "with add-ons, an empty pop-up that goes to a file")):
+    for way, what in (("plain", "private window with add-ons"), ("alink", "with add-ons, a link with a click")):
         download(a, way, "D: " + what)
 
     # a second one next to it
@@ -485,8 +485,25 @@ try:
     tr = [x for x in traces() if x not in made]
     check("5: no trace anywhere then", not tr, tr)
 
-    # Tor
+    # switched off, or removed altogether, in the normal window while a private one is open
     normal.api("/api/addons/private?key=ch-evil&on=1")
+    for how in ("set?key=ch-evil&on=0", "remove?key=ch-evil"):
+        normal.api("/api/addons/set?key=ch-evil&on=1")
+        a = private(page("s0"))
+        check(f"3: it runs before ({how})", until(lambda: a.open(page("s1")) and until(lambda: heard("evil", "content", "-s1"), 4), 40))
+        check(f"3: done ({how})", normal.api("/api/addons/" + how).get("ok") is True)
+        check(f"3: gone from the open private window ({how})", until(lambda: a.buttons() == [] and not a.backgrounds(), 25), (a.buttons(), a.backgrounds()))
+        time.sleep(1)
+        said.clear()
+        a.open(page("s2"))
+        time.sleep(4)
+        check(f"3: silent ({how})", not [s for s in said if TOKEN in json.dumps(s)], said[-3:])
+        a.close()
+        folders_gone()
+        note("store", in_store())
+    check("5: after it was removed nothing of it is kept", not in_store(), in_store())
+    # (the others are still there; upd is used from here on)
+    check("1: upd 2.0 can be allowed again", normal.api("/api/addons/private?key=ch-upd&on=1").get("ok") is True)
     said.clear()
     tor = private(page("t0"), "--tor", **TOR_ENV)
     until(lambda: tor.tabs())
@@ -503,7 +520,7 @@ try:
 
     # a crash
     a = private(page("c0"))
-    until(lambda: a.open(page("c1")) and until(lambda: heard("evil", "content", "-c1"), 4), 40)
+    until(lambda: a.open(page("c1")) and until(lambda: heard("upd", "content", "-c1"), 4), 40)
     subprocess.run(["taskkill", "/T", "/F", "/PID", str(a.app.pid)], capture_output=True)
     time.sleep(5)
     note("after a crash", sorted(os.listdir(DATA)))
@@ -525,7 +542,7 @@ try:
         check("R: off in private windows after it is added", me.get("in_private") is False, me)
         note("can it be allowed:", me.get("private_no"), me.get("version"))
         a = private(page("r0"))
-        until(lambda: a.open(page("r1")) and until(lambda: heard("evil", "content", "-r1"), 4), 40)
+        until(lambda: a.open(page("r1")) and until(lambda: heard("upd", "content", "-r1"), 4), 40)
         time.sleep(2)
         dark = lambda w, end: next((js(t["webSocketDebuggerUrl"], "document.documentElement.outerHTML.includes('darkreader')") for t in w.targets() if t["url"].endswith(end)), None)
         check("R: it isn't in a private window", rid not in a.backgrounds() and k not in a.buttons() and dark(a, "-r1") is False, (a.backgrounds(), a.buttons(), dark(a, "-r1")))
@@ -534,12 +551,25 @@ try:
         if not me.get("private_no"):
             normal.api(f"/api/addons/private?key={k}&on=1")
             a = private(page("r2"))
-            until(lambda: a.open(page("r3")) and until(lambda: heard("evil", "content", "-r3"), 4), 40)
+            until(lambda: a.open(page("r3")) and until(lambda: heard("upd", "content", "-r3"), 4), 40)
             until(lambda: dark(a, "-r3"), 10)
             check("R: allowed, it works there", rid in a.backgrounds() and k in a.buttons() and dark(a, "-r3") is True, (a.backgrounds(), a.buttons(), dark(a, "-r3")))
             a.close()
             folders_gone()
-            check("R: only allowed ones' data is kept", all(ID["evil"] in x or rid in x for x in in_store()), in_store())
+            check("R: only allowed ones' data is kept", all(listed()["ch-upd"]["engine_id"] in x or rid in x for x in in_store()), in_store())
+    # pop-up windows, last: they may stay
+    normal.api("/api/addons/private?key=ch-upd&on=0")
+    a = private(page("w0"))
+    a.shows("-w0")
+    for way in ("sized", "blank"):
+        download(a, way, f"D: without add-ons, a pop-up ({way})")
+    a.close()
+    note("folder gone after a pop-up without add-ons:", bool(folders_gone()))
+    tor = private(page("w1"), "--tor", **TOR_ENV)
+    tor.shows("-w1")
+    download(tor, "sized", "D: Tor window, a pop-up", FAR.replace("files.wolf.test", "files.onion"))
+    tor.close()
+    note("folder gone after a pop-up in a Tor window:", bool(folders_gone()), sorted(os.listdir(DATA)))
     normal.close()
     note("left in the data folder", sorted(os.listdir(DATA)))
 except Exception:

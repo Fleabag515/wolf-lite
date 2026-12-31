@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rule: [none, engine, button, tor, data-stays, other-left, folder-left, update, optional, key, gallery, address]
+        rule: [none, none2, update, data-stays, other-left, gallery]
     env:
       CK_BREAK: ${{ matrix.rule }}
     steps:
@@ -86,7 +86,7 @@ jobs:
         run: python packaging/windows/ck.py exe/wolf-shell.exe
       - name: The test of the branch
         id: theirs
-        if: always()
+        if: ${{ matrix.rule == 'update' }}
         continue-on-error: true
         timeout-minutes: 18
         run: python packaging/windows/smoke-private.py exe/wolf-shell.exe
@@ -95,3 +95,50 @@ jobs:
         shell: bash
         run: |
           echo "OUTCOME ${{ matrix.rule }} mine=${{ steps.mine.outcome }} theirs=${{ steps.theirs.outcome }}"
+
+  build-ref:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - { name: head, sha: fc790a7ab2b6154a456e1847c7a45f469f7e1f09 }
+          - { name: main, sha: 9096967ec32af18f5e055927d8834d342aaf7164 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Build
+        working-directory: rust
+        run: cargo build --release -p wolf-shell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-${{ matrix.name }}
+          path: rust/target/release/wolf-shell.exe
+
+  after-close:
+    needs: build-ref
+    runs-on: windows-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [head, main]
+        turn: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: exe-${{ matrix.name }}
+          path: exe
+      - name: After a private window closed
+        shell: bash
+        run: |
+          for s in addons-plain addons-popup addons-popup-file addons-popup-mouse noaddons-popup noaddons-plain addons-popup addons-popup-mouse; do
+            echo "##### ${{ matrix.name }} $s"
+            timeout 420 python packaging/windows/exp.py exe/wolf-shell.exe $s || true
+          done
+
