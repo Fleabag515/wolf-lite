@@ -12,7 +12,7 @@
 
   /* ---------------------------------------------------------- tab strip */
   #strip { position: relative; height: var(--strip-h); display: flex; align-items: flex-end; background: var(--chrome-strip); padding-left: 10px; }
-  .mark { width: 18px; height: 18px; margin: 0 8px 8px 2px; flex: 0 0 auto; border-radius: 5px; }
+  .mark { width: 18px; height: 18px; margin: 0 8px 8px 2px; flex: 0 0 auto; }
   #tabs { display: flex; align-items: flex-end; height: var(--tab-h); flex: 0 1 auto; min-width: 0; padding: 0 8px; }
   .tab {
     /* width: tabs share the strip evenly. Without it the strip sizes itself from the
@@ -869,7 +869,11 @@ document.body.classList.toggle('marks-open', marksOn);
 $('marksbtn').classList.toggle('is-on', marksOn);
 const el = (tag, set, ...kids) => { const e = Object.assign(document.createElement(tag), set); e.append(...kids.filter(Boolean)); return e; };
 const svg = (name, cls) => { const t = el('template'); t.innerHTML = icon(name, cls); return t.content.firstChild; };
-const mark = (what, q) => api('/api/bookmarks/' + what + '?' + new URLSearchParams(q));
+const mark = async (what, q) => {
+  const r = await api('/api/bookmarks/' + what + '?' + new URLSearchParams(q));
+  if (r.error && what !== 'add') notAdded($('marksbtn'), r.error, 'Bookmarks not changed');   // (who adds one says so itself)
+  return r;
+};
 // A bookmark or folder by its id, and the folder it is in.
 function seek(id, list = marks, parent = 0) {
   for (const b of list) {
@@ -1192,7 +1196,7 @@ $('star').onclick = (e) => {
   if (menuOf === $('star')) return closeMenu();
   return starTab(a, $('star'));
 };
-const notAdded = (anchor, why) => openMenu(anchor, [form('Bookmark not added', [el('span', { textContent: why })], null, 'OK')], { width: 300 });
+const notAdded = (anchor, why, title = 'Bookmark not added') => openMenu(anchor, [form(title, [el('span', { textContent: why })], null, 'OK')], { width: 300 });
 // Bookmarks the page in a tab, if it isn't yet, and opens the panel for it.
 async function starTab(t, anchor) {
   if (starBusy) return;

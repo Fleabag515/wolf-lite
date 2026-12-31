@@ -3284,7 +3284,7 @@ dependencies = [
 
 [[package]]
 name = "wl-channel"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
@@ -3307,6 +3307,7 @@ dependencies = [
  "wl-channel",
  "wl-import",
  "wl-net",
+ "wl-search",
  "wl-sponsorblock",
  "wl-update",
 ]
@@ -3330,6 +3331,9 @@ dependencies = [
 [[package]]
 name = "wl-search"
 version = "0.4.2"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "wl-session"

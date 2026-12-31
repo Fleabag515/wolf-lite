@@ -229,7 +229,7 @@ pub fn claim(hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
 fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
     let mut why = io::Error::from(io::ErrorKind::AddrInUse);
     for &port in ports {
-        let bind = || TcpListener::bind(("127.0.0.1", port));
+        let bind = || if on_all_addresses(port) { Err(io::ErrorKind::AddrInUse.into()) } else { TcpListener::bind(("127.0.0.1", port)) };
         match bind() {
             Ok(l) => return Ok(Claim::Ours(l)),
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
@@ -251,6 +251,50 @@ fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Cl
         }
     }
     Err(why)
+}
+
+/// Windows: another program that listens on all addresses of this computer has the port on
+/// 127.0.0.1 as well, and still it could be taken there: from then on what is meant for that
+/// program would come to WolfLite. (Elsewhere the system says that it is in use.)
+#[cfg(windows)]
+fn on_all_addresses(port: u16) -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    // (one that listens on IPv6 only is no trouble: nothing answers here then)
+    port != 0 && listens_everywhere(port) && TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_millis(500)).is_ok()
+}
+#[cfg(not(windows))]
+fn on_all_addresses(_port: u16) -> bool {
+    false
+}
+
+/// Does a program listen on 0.0.0.0 or [::], there?
+#[cfg(windows)]
+fn listens_everywhere(port: u16) -> bool {
+    use windows::Win32::NetworkManagement::IpHelper::*;
+    // The system fills in a table: how many rows, and then the rows.
+    fn table(fill: impl Fn(*mut u64, *mut u32) -> u32) -> Option<Vec<u64>> {
+        let (mut b, mut size) = (Vec::new(), 0);
+        for _ in 0..5 {
+            match fill(b.as_mut_ptr(), &mut size) {
+                0 => return Some(b).filter(|b| !b.is_empty()),
+                122 => b = vec![0u64; size as usize / 8 + 128], // too small (and it may grow meanwhile)
+                _ => return None,
+            }
+            size = (b.len() * 8) as u32;
+        }
+        None
+    }
+    let here = u16::to_be(port) as u32;
+    let v4 = table(|b, size| unsafe { GetTcpTable(Some(b.cast()), size, false) }).is_some_and(|b| {
+        let t = b.as_ptr().cast::<MIB_TCPTABLE>();
+        let rows = unsafe { std::slice::from_raw_parts((&raw const (*t).table).cast::<MIB_TCPROW_LH>(), (*t).dwNumEntries as usize) };
+        rows.iter().any(|r| unsafe { r.Anonymous.State } == MIB_TCP_STATE_LISTEN && r.dwLocalAddr == 0 && r.dwLocalPort & 0xFFFF == here)
+    });
+    v4 || table(|b, size| unsafe { GetTcp6Table(b.cast(), size, false) }).is_some_and(|b| {
+        let t = b.as_ptr().cast::<MIB_TCP6TABLE>();
+        let rows = unsafe { std::slice::from_raw_parts((&raw const (*t).table).cast::<MIB_TCP6ROW>(), (*t).dwNumEntries as usize) };
+        rows.iter().any(|r| r.State == MIB_TCP_STATE_LISTEN && unsafe { r.LocalAddr.u.Byte } == [0; 16] && r.dwLocalPort & 0xFFFF == here)
+    })
 }
 
 /// Is the port free that this WolfLite would like best? After an update that is the one the
@@ -277,21 +321,29 @@ pub fn serve_on(listener: &TcpListener, keep: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// The kind of error for: a WolfLite runs already, and does not answer.
+pub const HANGS: io::ErrorKind = io::ErrorKind::ResourceBusy;
+/// ... for: the WolfLite that an update replaced does not end.
+pub const OLD_STAYS: io::ErrorKind = io::ErrorKind::ExecutableFileBusy;
+/// ... and for: the one that runs does not take an address of that length (it is of an earlier
+/// version, or the address is over 1 MiB).
+pub const TOO_LONG: io::ErrorKind = io::ErrorKind::ArgumentListTooLong;
+
+fn reason(why: &io::Error, asked_for: Option<u16>) -> String {
+    match asked_for {
+        _ if why.kind() == TOO_LONG => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
+        _ if why.kind() == OLD_STAYS => "The WolfLite from before the update is still open, and does not end.\n\nClose it, then start WolfLite again. If you see no window of it, log out and in again.".into(),
+        _ if why.kind() == HANGS || cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer, so it can't be reached.\n\nClose the WolfLite that is open, then try again. If you see no WolfLite window, wait a moment and try again, or log out and in again.\n\n({why})"),
+        Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
+        None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
+    }
+}
+
 /// Says why WolfLite can't start, in a window too (started from a menu, nobody sees what it
 /// prints), and ends it.
 pub fn give_up(why: &io::Error) -> ! {
-    // (launch.rs: the one that runs is of an earlier version, or the address is over 1 MiB)
-    let too_long = why.kind() == io::ErrorKind::ArgumentListTooLong;
-    // (main.rs, after an update)
-    let old_stays = why.kind() == io::ErrorKind::ResourceBusy;
-    let title = if too_long { "WolfLite can't open this address" } else { "WolfLite can't start" };
-    let text = match asked_for().filter(|_| !cfg!(target_os = "linux")) {
-        _ if too_long => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
-        _ if old_stays => "The WolfLite from before the update is still open, and does not end.\n\nClose it, then start WolfLite again. If you see no window of it, log out and in again.".into(),
-        Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
-        _ if cfg!(target_os = "linux") => format!("WolfLite is already open, but it can't be reached: it does not answer.\n\nClose the WolfLite that is open, then try again. If you see no WolfLite window, wait a moment and try again, or log out and in again.\n\n({why})"),
-        None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
-    };
+    let title = if why.kind() == TOO_LONG { "WolfLite can't open this address" } else { "WolfLite can't start" };
+    let text = reason(why, asked_for());
     eprintln!("{title}: {text}");
     if !crate::is_hidden() {
         show(title, &text);
@@ -400,6 +452,34 @@ mod tests {
         assert_eq!(*asked.borrow(), [a, b]);
         // ... but not if it has to be that one.
         assert_eq!(claim_one_of(&[a], |_| false).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn it_says_why_it_can_not_start() {
+        let hangs = io::Error::new(HANGS, "timed out");
+        assert!(reason(&hangs, None).contains("does not answer") && reason(&hangs, Some(8190)).contains("does not answer"));
+        for port in [None, Some(8190)] {
+            assert!(reason(&TOO_LONG.into(), port).contains("too long") && reason(&OLD_STAYS.into(), port).contains("from before the update"));
+        }
+        if cfg!(not(target_os = "linux")) {
+            let taken = io::Error::from(io::ErrorKind::AddrInUse);
+            assert!(reason(&taken, Some(8190)).contains("can't use port 8190") && reason(&taken, None).contains("free network port"));
+        }
+    }
+
+    #[test]
+    fn a_program_on_all_addresses_keeps_its_port() {
+        for all in ["0.0.0.0:0", "[::]:0"] {
+            let Ok(other) = TcpListener::bind(all) else { continue }; // (no IPv6 here)
+            let p = other.local_addr().unwrap().port();
+            #[cfg(windows)]
+            assert!(listens_everywhere(p), "{all}");
+            // (Rust's [::] is for IPv6 only on Windows, and then 127.0.0.1 is free)
+            let free = cfg!(windows) && all.starts_with('[');
+            assert_eq!(port_of(claim_one_of(&[p, 0], |_| false)) == p, free, "{all}");
+        }
+        #[cfg(windows)]
+        assert!(!listens_everywhere(taken().1), "only on 127.0.0.1");
     }
 
     #[test]

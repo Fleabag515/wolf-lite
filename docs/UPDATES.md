@@ -28,7 +28,8 @@ build has no updater yet (LibreWolf removes Mozilla's); see "Not done yet".
    can't start) has failed, and after two of those the third start puts the `.old` file back.
    A crash before it is known that this WolfLite is the one that runs is noticed by the next
    start: each leaves a note (`update-start-...` in the data folder) until it is known how it
-   went. Crashes of starts next to a new version that runs don't replace that one.
+   went. Crashes of starts next to a new version that runs don't replace that one, and starts
+   that can't reach it (it hangs, say) are no failed starts either.
    Closing WolfLite earlier, or a start that a running WolfLite takes over, is no failure.
    The new version waits up to 45 seconds for the old one to end, and says so if it doesn't.
 

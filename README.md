@@ -305,6 +305,7 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-demo` | What is behind the browser's own pages and settings (the name is historical) |
 | `rust/wl-demo/src/blocking.rs` | What is blocked: the list of ad and tracking networks (`assets/ad-networks.txt`) and its rules. The shell applies them to every request, before it's made |
 | `rust/wl-demo/src/tor.rs` | "Hide my address": gets the Tor Project's program and runs it for a private window |
+| `rust/wl-search/src/suggest.rs` | Address bar suggestions from your history, bookmarks and tabs |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
 | `rust/wl-net` | The one way out for WolfLite's own requests |
@@ -318,7 +319,7 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 WolfLite began as **"LibreWolf, minus the weight"**: a trimmed Firefox build with blocking built into the engine instead of added as an extension. That build still exists and is compiled in CI. The window above is the part you can download and use today.
 
 - **Engine-level blocking.** Firefox ships an ad-block engine in its own source (`etp_engine`, from Firefox 158) that is switched off. WolfLite turns it on with EasyList, EasyPrivacy and uBlock Origin lists. The patches are in [`patches/wl-native-blocking/`](patches/wl-native-blocking/).
-- **Its parts.** `rust/wl-adblock` (the MPL-licensed [`adblock`](https://crates.io/crates/adblock) engine with the full filter lists), `rust/wl-search` (local search) and `rust/wl-session` (compressed session storage, and import of Firefox sessions) are for that edition. The window above doesn't use them.
+- **Its parts.** `rust/wl-adblock` (the MPL-licensed [`adblock`](https://crates.io/crates/adblock) engine with the full filter lists), `rust/wl-search` (local search; the window above uses its address bar suggestions only) and `rust/wl-session` (compressed session storage, and import of Firefox sessions) are for that edition. The window above doesn't use the rest.
 - **Smaller.** WolfLite packages one language (en-US) instead of about 100, and adds a trimmed build configuration ([`firefox/mozconfig.lite`](firefox/mozconfig.lite)).
 
 First full CI build (Linux x86_64) compared with LibreWolf 161.0-1:
@@ -348,6 +349,14 @@ cargo run --release -p wl-adblock --example bench
 ```
 
 CI runs the tests on Windows and Linux for every change, installs and uninstalls the app the way the [Download](#download) steps do, and builds Linux packages and release drafts.
+
+CI also starts the app on both and uses it: `packaging/linux/smoke*` and [`packaging/windows/smoke.ps1`](packaging/windows/smoke.ps1). To run the Windows one, close your own WolfLite and then:
+
+```powershell
+pwsh -File packaging\windows\smoke.ps1 -Exe rust\target\release\wolf-shell.exe -Out out
+```
+
+Without a Windows computer, push your branch to `wintest/NAME` and GitHub runs it.
 
 Two checks run the page scripts in a real, hidden browser instead of a fake page: dimming on a local test page, and ad removal on real YouTube. They aren't part of CI. Reach for the second one when YouTube's ads or slow starts come back: see [`rust/wolf-shell/js-tests/live/`](rust/wolf-shell/js-tests/live/). To publish a release, see [`docs/UPDATES.md`](docs/UPDATES.md).
 
