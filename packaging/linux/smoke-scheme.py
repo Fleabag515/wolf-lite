@@ -236,7 +236,7 @@ try:
     Site.pages["/written"] = "<title>written</title>" + HUSH + f"<script>const again=`<title>written-again</title><audio autoplay {TONE}`;setTimeout(()=>{{document.open();document.write(again);document.close()}},2500)</script>"
     tone_in(t, "/player")
     silent = still(t, False, False)
-    click(56, 117)
+    click(56, 151)  # (below the bookmarks bar)
     check("a player in a closed shadow root counts, once it plays", silent and is_(t, True, False) and still(t, True, False), (silent, heard(t)))
     for page, title, why in (("/ad", "ad", "and one next to a silent ad"), ("/came-with-it", "came-with-it", "and one whose shadow root came with the page"), ("/alone", "alone", "and new Audio() that starts by itself"), ("/written", "written-again", "and a page that is written anew")):
         go(t, W + page)
