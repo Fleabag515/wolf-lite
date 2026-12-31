@@ -55,7 +55,7 @@ impl Tab {
         }
         self.most = usize::MAX; // (until they have asked again)
         let manager = self.manager.clone();
-        glib::timeout_add_local_once(Duration::from_secs(1), move || {
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
             if let Some(m) = manager.upgrade() {
                 of(&m, |t| t.most = MANY.max(2 * t.asked.len()));
             }
