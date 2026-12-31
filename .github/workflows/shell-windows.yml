@@ -4,137 +4,43 @@ on:
     branches: ["wintest/**"]
 permissions:
   contents: read
-concurrency:
-  group: shell-windows-${{ github.ref }}
-  cancel-in-progress: true
+  actions: read
 jobs:
-  build:
+  probe:
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}\rust\target
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with: { ref: 2fac1f192cbfea727f2360279e7abb4086395b2c, path: clean }
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: rust }
-      - shell: pwsh
-        run: |
-          mkdir exes
-          cd rust; cargo build --release -p wolf-shell; if ($LASTEXITCODE) { exit 1 }
-          copy target/release/wolf-shell.exe ../exes/sab.exe
-          cd ../clean/rust; cargo build --release -p wolf-shell; if ($LASTEXITCODE) { exit 1 }
-          copy ../../rust/target/release/wolf-shell.exe ../../exes/clean.exe
-          Get-FileHash ../../exes/*
-      - uses: actions/upload-artifact@v4
-        with: { name: exes, path: exes }
-  sabotage:
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        names: ["nohand,p500", "title,ownblank", "child,child2,nobar", "privhist,closepanic", "oldswitch,noall,nohang", "whoami,clean"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes }
+        with: { name: exes, path: exes, run-id: 52869772347, github-token: "${{ github.token }}" }
       - shell: pwsh
-        run: sabotage/loop.ps1 -Exe exes/sab.exe -Names '${{ matrix.names }}'
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sab-${{ strategy.job-index }}
-          path: |
-            log-*.txt
-            out/**
-            !out/*/work/**
+        run: |
+          curl.exe -sSfL -o exes/v042.exe https://github.com/Fleabag515/wolf-lite/releases/download/v0.4.2/WolfLite.exe
+          Get-FileHash exes/*
+          Write-Host '##### this branch'
+          pwsh -NoProfile -File sabotage/probe2.ps1 -Exe exes/clean.exe -Out out/new
+          Write-Host '##### the released 0.4.2'
+          pwsh -NoProfile -File sabotage/probe2.ps1 -Exe exes/v042.exe -Out out/old
+          Write-Host '##### the start-up test on the released 0.4.2'
+          pwsh -NoProfile -File packaging/windows/smoke.ps1 -Exe exes/v042.exe -Out out/smoke-old
+          exit 0
   stability:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: a, os: windows-latest, load: 0, times: 8 }
-          - { id: b, os: windows-latest, load: 0, times: 8 }
-          - { id: c, os: windows-2022, load: 0, times: 6 }
-          - { id: d, os: windows-latest, load: 8, times: 5 }
-    runs-on: ${{ matrix.os }}
+          - { id: e, load: 2, times: 6 }
+          - { id: f, load: 4, times: 4 }
+          - { id: g, load: 0, times: 12 }
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes }
+        with: { name: exes, path: exes, run-id: 52869772347, github-token: "${{ github.token }}" }
       - shell: pwsh
         run: |
-          "$((Get-CimInstance Win32_OperatingSystem).Caption) cores $env:NUMBER_OF_PROCESSORS"
           $b = @(); if (${{ matrix.load }}) { $b = 1..${{ matrix.load }} | % { Start-Process pwsh -ArgumentList '-NoProfile','-Command','while($true){}' -PassThru -WindowStyle Hidden } }
           sabotage/loop.ps1 -Exe exes/clean.exe -Names clean -Times ${{ matrix.times }}
-          foreach ($i in 1..3) {
-            $t = [Diagnostics.Stopwatch]::StartNew()
-            powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe exes/clean.exe 2>&1 | Tee-Object "log-install-$i.txt" | Out-Null
-            Write-Host "=== INSTALL #$i exit=$LASTEXITCODE seconds=$([int]$t.Elapsed.TotalSeconds)"
-            Get-Content "log-install-$i.txt" | ? { $_ -match '^FAIL' }
-          }
           $b | Stop-Process -Force
-          exit 0
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: stab-${{ matrix.id }}
-          path: |
-            log-*.txt
-            out/**
-            !out/*/work/**
-  probe:
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes }
-      - shell: pwsh
-        continue-on-error: true
-        run: |
-          $env:SAB_EXE = "$PWD\exes\sab.exe"
-          pwsh -NoProfile -File sabotage/probe.ps1 -Exe exes/clean.exe -Out out
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: probe
-          path: |
-            out/**
-            !out/work/**
-  installer:
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        how: [nochecksum, notopened, notclosed, control]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes }
-      - shell: pwsh
-        run: |
-          $f = 'packaging/windows/install.ps1'; $s = [IO.File]::ReadAllText("$PWD/$f"); $was = $s
-          switch ('${{ matrix.how }}') {
-            nochecksum { $s = $s.Replace('.Hash -ne $want', '.Hash -eq 1') }
-            notopened { $s = $s.Replace("        Start-Process `$exe`n", "        `$null = 1`n").Replace("        Start-Process `$exe`r`n", "        `$null = 1`r`n") }
-            notclosed { $s = $s.Replace('Stop-Process', 'Out-Null #') }
-          }
-          "changed: $($s -ne $was)"
-          [IO.File]::WriteAllText("$PWD/$f", $s)
-          $t = [IO.File]::ReadAllText("$PWD/packaging/windows/test-install.ps1")
-          $q = 'cmd /c $entry.QuietUninstallString'
-          $p = 'Write-Host "PROBE engine while open: $(@(Get-CimInstance Win32_Process -Filter "Name=''msedgewebview2.exe''" | Where-Object { $_.CommandLine -like "*$env:APPDATA\WolfLite\*" }).Count) matched of $(@(Get-Process msedgewebview2 -EA SilentlyContinue).Count)"; Write-Host "PROBE version: $((Get-Running).Path)"'
-          [IO.File]::WriteAllText("$PWD/packaging/windows/test-install.ps1", $t.Replace($q, "$p`r`n$q"))
-          powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe exes/clean.exe
-          Write-Host "=== INSTALLER ${{ matrix.how }} exit=$LASTEXITCODE"
           exit 0
