@@ -143,11 +143,19 @@ fn once_there(page: &WebView, then: impl FnOnce(&WebView) + 'static) {
 /// to the webview, and is itself held by it: each closed tab would stay in memory for good, with
 /// a file open. (No message can come any more.)
 fn let_go(page: &WebView) {
-    use glib::gobject_ffi::{g_signal_handlers_disconnect_matched, g_signal_lookup, G_SIGNAL_MATCH_ID};
+    use glib::gobject_ffi::{g_signal_handler_disconnect, g_signal_handler_find, g_signal_lookup, G_SIGNAL_MATCH_ID};
+    use std::ptr::null_mut;
     let Some(manager) = page.user_content_manager() else { return };
+    let from = manager.as_ptr().cast();
     unsafe {
         let signal = g_signal_lookup(c"script-message-received".as_ptr(), manager.type_().into_glib());
-        g_signal_handlers_disconnect_matched(manager.as_ptr().cast(), G_SIGNAL_MATCH_ID, signal, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        // (One by one: the older GLib of Ubuntu 22.04 disconnects none if only the signal is given.)
+        loop {
+            match g_signal_handler_find(from, G_SIGNAL_MATCH_ID, signal, 0, null_mut(), null_mut(), null_mut()) {
+                0 => break,
+                handler => g_signal_handler_disconnect(from, handler),
+            }
+        }
     }
 }
 
