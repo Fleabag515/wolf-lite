@@ -41,17 +41,18 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    take_pwstr, CallDevToolsProtocolMethodCompletedHandler, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler,
     BasicAuthenticationRequestedEventHandler, ClientCertificateRequestedEventHandler, ContentLoadingEventHandler, NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
 };
-use windows::core::{w, Interface, PWSTR};
+use windows::core::{w, Interface, HSTRING, PWSTR};
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
 use wl_demo::blocking::host;
 use wl_demo::https_first::Why;
+use wl_demo::reputation;
 use wry::WebViewExtWindows;
 
 use crate::{address_change, popup_guard::Guard, secure_first::Attempts, shortcuts::shortcut};
@@ -129,6 +130,29 @@ impl Way {
     }
 }
 
+/// Way `id` ended at an error page, and the engine doesn't say why. That the site refused is told
+/// at once, or, with SmartScreen on, once the page has said that it isn't SmartScreen's.
+unsafe fn unclear(core: Option<&ICoreWebView2>, secure: &Rc<Attempts>, way: &Rc<Way>, id: u64) {
+    if reputation::refused(reputation::runs(), None) {
+        secure.failed(Why::Refused);
+        return;
+    }
+    secure.over(); // (no answer: the engine's page stays)
+    let Some(core) = core else { return };
+    let (s, w) = (secure.clone(), way.clone());
+    let what = HSTRING::from(serde_json::json!({ "expression": reputation::IS_IT_THE_NETWORK, "awaitPromise": true, "returnByValue": true }).to_string());
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, said| {
+        // (unless the tab went elsewhere in the meantime)
+        if id == w.trying.get() && reputation::refused(true, Some(&said)) {
+            s.failed(Why::Refused);
+        }
+        Ok(())
+    }));
+    if let Err(e) = core.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &what, &done) {
+        eprintln!("WolfLite: which error page: {e}");
+    }
+}
+
 /// Tells how the ways end that `watch` lets begin.
 unsafe fn follow(core: &ICoreWebView2, secure: &Rc<Attempts>, way: &Rc<Way>) -> windows::core::Result<()> {
     let mut token = EventRegistrationToken::default();
@@ -142,14 +166,17 @@ unsafe fn follow(core: &ICoreWebView2, secure: &Rc<Attempts>, way: &Rc<Way>) -> 
             s.server.secure_arrived(s.tab_id, &page_of(core.as_ref()));
         } else if id == w.trying.get() {
             w.error_page.set(true);
+            if reputation::runs() {
+                s.over(); // (or the time could run out while SmartScreen's warning is there)
+            }
             if w.unclear.take() {
-                s.failed(Why::Refused);
+                unclear(core.as_ref(), &s, &w, id);
             }
         }
         Ok(())
     })), &mut token)?;
     let (s, w) = (secure.clone(), way.clone());
-    core.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+    core.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |core, args| {
         let Some(args) = args else { return Ok(()) };
         let (mut fine, mut id, mut status, mut http) = (BOOL(0), 0u64, COREWEBVIEW2_WEB_ERROR_STATUS::default(), 0i32);
         args.IsSuccess(&mut fine)?;
@@ -171,7 +198,7 @@ unsafe fn follow(core: &ICoreWebView2, secure: &Rc<Attempts>, way: &Rc<Way>) -> 
                 s.over();
                 w.unclear.set(true);
             }
-            Ending::Unclear => drop(s.failed(Why::Refused)),
+            Ending::Unclear => unclear(core.as_ref(), &s, &w, id),
             Ending::Failed(why) => drop(s.failed(why)),
         }
         Ok(())

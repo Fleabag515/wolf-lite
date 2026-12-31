@@ -249,6 +249,15 @@ fn engine_runs_in(dir: &std::path::Path) -> bool {
     dir.join("EBWebView").join("lockfile").exists()
 }
 
+/// Tries this, and if it fails once more after `wait`. (Whatever was in the way may be gone
+/// before anyone can look, so that is no reason not to.)
+fn or_once_more<T, E>(mut what: impl FnMut() -> Result<T, E>, wait: impl FnOnce()) -> Result<T, E> {
+    what().or_else(|_| {
+        wait();
+        what()
+    })
+}
+
 /// Waits until `there` says no, for 15 seconds at most.
 fn wait_while(there: impl Fn() -> bool) {
     for _ in 0..60 {
@@ -635,13 +644,14 @@ fn main() {
             None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
         };
         let (tab, clear) = ((id, url, token), clear_first && wins.is_empty());
-        let mut made = make(&event_loop, win, place.clone(), tab.clone(), clear);
-        if made.is_err() && cfg!(windows) && wins.is_empty() && engine_runs_in(&engine_dir(private)) {
-            // WolfLite was closed only just now, and its engine, which is still ending, was
+        let open = || make(&event_loop, win, place.clone(), tab.clone(), clear);
+        let made = if cfg!(windows) && wins.is_empty() {
+            // WolfLite may have been closed only just now, and its engine, which is still ending,
             // started without SmartScreen or with it: the other way round than this time.
-            wait_while(|| engine_runs_in(&engine_dir(private)));
-            made = make(&event_loop, win, place, tab, clear);
-        }
+            or_once_more(open, || wait_while(|| engine_runs_in(&engine_dir(private))))
+        } else {
+            open()
+        };
         wins.push(made.expect("window"));
     }
     #[cfg(target_os = "linux")]
@@ -2168,6 +2178,19 @@ mod tests {
         let js = on_the_error_page("http://127.0.0.1:8090/insecure?n=secret");
         assert_eq!(js.find("secret"), js.rfind("secret"));
         assert!(js.starts_with("if (location.protocol === 'chrome-error:') location.replace("), "{js}");
+    }
+
+    #[test]
+    fn the_first_window_is_tried_twice_and_no_more() {
+        for fails in 0..3 {
+            let (tries, waits) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let what = || {
+                tries.set(tries.get() + 1);
+                if tries.get() > fails { Ok(tries.get()) } else { Err(tries.get()) }
+            };
+            let r = or_once_more(what, || waits.set(waits.get() + 1));
+            assert_eq!((r, waits.get()), [(Ok(1), 0), (Ok(2), 1), (Err(2), 1)][fails]);
+        }
     }
 
     #[test]

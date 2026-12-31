@@ -431,9 +431,13 @@ thing. The decisions are in `wl-demo/src/reputation.rs`, the engine's part in `m
   right after closing can meet the old engine: the first window is tried once more when that has ended.
 - **Never in Tor windows.**
 - **Windows was only ever compiled**, and the addition to `test-install.ps1` never run. To look at first:
-  what the address bar, the history and HTTPS first (8b) make of SmartScreen's warning page. If the engine
-  calls it an error page with an unknown error, a site that was tried with https first gets
-  WolfLite's "not secure" warning in its place. (Going on from there is checked by SmartScreen again.)
+  what the address bar, the history and HTTPS first (8b) make of SmartScreen's warning page.
+- **HTTPS first must not replace SmartScreen's warning.** Another WebView2 browser found that the engine
+  gives both that and some failed connections as an unknown error. So with checks on, the error page is
+  asked for `main-frame-error`, an element of Chromium's own (`IS_IT_THE_NETWORK`), and only with it
+  comes WolfLite's warning. Without an answer the engine's page stays. Check on Windows: `http://` to
+  Microsoft's test page, and to a site that refuses https. If the engine needs more than 3 s for its
+  warning, WolfLite's "too slow" one can still come first; going on from there is checked again.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
