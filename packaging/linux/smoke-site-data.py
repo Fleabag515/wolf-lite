@@ -6,7 +6,7 @@ Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smo
     smoke-site-data.py <path-to-wolf-shell> [<folder for screenshots>]
 Needs xdotool and ImageMagick. Uses throwaway folders, and WOLFLITE_TEST_HTTP to look inside. It opens
 a private window: if other copies run at the same time, give it a binary of its own."""
-import http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import http.server, json, os, re, shutil, socket, signal, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -62,7 +62,22 @@ PAGES = {
     "/small": "<title>the small window</title><script>setInterval(() => fetch('/beat'), 200)</script>",
     # Is sent off as it closes, and the answer gives it its cookie again. (0.6 s and 2.5 s later: see do_GET.)
     "/rolls": "<title>rolls</title><script>addEventListener('pagehide', () => ['0.6', '2.5'].forEach(s => navigator.sendBeacon('/stats' + s, 'x')))</script>",
-    "/stats0.6": "", "/stats2.5": "",
+    "/stats0.6": "", "/stats2.5": "", "/stats6": "",
+    # A website that wants to keep its cookie: an endless download nobody asked for, and a very late answer.
+    "/clings": "<title>clings</title><iframe src='/file' hidden></iframe><script>addEventListener('pagehide', () => navigator.sendBeacon('/stats6', 'x'))</script>",
+    "/late": "<title>late</title><script>fetch('/said', { method: 'POST', body: '[\"/late\", []]' })</script>",
+    # Its worker outlives the page, and writes a number down as the names of databases without end.
+    "/numbers": """<title>numbers</title><script>(async () => {
+        const old = [...(await indexedDB.databases()).map(d => d.name), ...await caches.keys()], id = Math.random().toString(36).slice(2);
+        await fetch('/said', { method: 'POST', body: JSON.stringify([location.pathname, { old, id }]) });
+        await navigator.serviceWorker.register('/writes.js');
+        (await navigator.serviceWorker.ready).active.postMessage(id);
+        document.title = 'writing' })()</script>""",
+    "/writes.js": """
+        const pause = () => new Promise(r => setTimeout(r, 1));
+        const db = (n) => new Promise(r => { const q = indexedDB.open(n); q.onsuccess = () => { q.result.close(); r(); }; q.onerror = q.onblocked = r; });
+        const write = async (id, k) => { for (;;) try { await db(id + '_' + k); } catch { await pause(); } };
+        onmessage = (e) => { for (let k = 0; k < 100; k++) e.waitUntil(write(e.data, k)); };""",
     "/fill": """<title>fill</title><script>(async () => {
         for (let c = 0; c < 30; c++) {
             const k = await caches.open('f' + c);
@@ -103,12 +118,14 @@ class Site(http.server.BaseHTTPRequestHandler):
             return
         if path.startswith("/stats"):
             time.sleep(float(path[6:]))
+        if path == "/late":
+            time.sleep(4)
         out = PAGES.get(path, KEEPS).encode()
         self.send_response(200)
-        self.send_header("Content-Type", "text/javascript" if path in ("/worker.js", "/cached") else "text/html; charset=utf-8")
+        self.send_header("Content-Type", "text/javascript" if path in ("/worker.js", "/writes.js", "/cached") else "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(out)))
         self.send_header("Cache-Control", "max-age=9999" if path == "/cached" else "no-store")
-        if path == "/rolls" or "rolls=1" in (self.headers.get("cookie") or ""):
+        if path in ("/rolls", "/clings") or "rolls=1" in (self.headers.get("cookie") or ""):
             self.send_header("Set-Cookie", "rolls=1; Max-Age=86400; HttpOnly")
         if path not in PAGES:
             self.send_header("Set-Cookie", "smokesid=secret; Max-Age=86400; HttpOnly")
@@ -149,7 +166,14 @@ class App:
                 "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
         messages.append(f"{T}/log{len(messages)}")
         self.log = messages[-1]
-        self.p = subprocess.Popen([BIN, *args], env=env, stdout=open(self.log, "w"), stderr=subprocess.STDOUT)
+        start = lambda: subprocess.Popen([BIN, *args], env=env, stdout=open(self.log, "w"), stderr=subprocess.STDOUT)
+        self.p = start()
+        for _ in range(24 if wait and not args else 0):
+            if until(lambda: self.tabs() or self.p.poll() is not None, 60) and self.p.poll() != 0:
+                break
+            # An earlier WolfLite of someone else has port 8090, and it handed over to that one.
+            time.sleep(5)
+            self.p = start()
         if "--private-window" in args:  # (takes any port, and says which)
             m = until(lambda: re.search(r"FOR TESTS.*127\.0\.0\.1:(\d+)", self.said()), 30)
             self.port = int(m[1]) if m else 0
@@ -317,25 +341,72 @@ try:
     n2 = len(requests("/rolls"))
     check("a page that sends something as it closes: cleared", a.clear() == {"ok": True})
     signed_out("the answer that comes later brings no cookie back", *r)
-    d = a.open(W + "/file")
-    until(lambda: requests("/file"))
+    i = a.open(W + "/clings")
+    downloads = lambda: os.listdir(T + "/home/Downloads") if os.path.isdir(T + "/home/Downloads") else []
+    check("a website starts a download by itself", until(lambda: requests("/file") and downloads()), requests("/file"))
+    front = a.open(OWN + "/about")
     time.sleep(1)
-    r = rolls()
-    n2 = len(requests("/rolls"))
     check("while something is downloaded: cleared", a.clear() == {"ok": True})
-    signed_out("then neither", *r)
+    check("it sent something as it closed", until(lambda: requests("/stats6")) and "rolls=1" in requests("/stats6")[-1], requests("/stats6"))
+    check("the download was stopped, as the question says, and no half file is left", until(lambda: not downloads()), downloads())
+    time.sleep(7)
+    a.api(f"/api/tabs/activate?id={i}")
+    check("the very late answer brings no cookie back", until(lambda: len(requests("/clings")) == 2) and requests("/clings")[-1] == "", requests("/clings"))
+    for t in (i, front):
+        a.api(f"/api/tabs/close?id={t}")
     other_half.set()
-    file = T + "/home/Downloads/half.bin"
-    check("and the download goes on to its end", until(lambda: os.path.exists(file) and os.path.getsize(file) == 200000), os.listdir(T + "/home"))
+    a.clear()
     n = len(found("/after"))
     a.visit("/after")
     until(on_disk, 30)
     check("afterwards sites can set cookies again", on_disk())
     a.clear()
 
+    # ------------------------------------------------------------ a worker that goes on writing
+    def number(a):
+        """Which one the site gave you this time, and what it found from before."""
+        n = len(found("/numbers"))
+        i = next((t["id"] for t in a.tabs() if t["url"] == W + "/numbers"), None)
+        a.api(f"/api/tabs/activate?id={i}") if i else a.open(W + "/numbers")
+        until(lambda: len(found("/numbers")) > n, 30)
+        until(lambda: any(t["title"] == "writing" for t in a.tabs()))
+        time.sleep(1.5)
+        return found("/numbers")[-1] if len(found("/numbers")) > n else {"id": "?", "old": ["the page didn't load"]}
+
+    number(a)
+    back = []
+    for _ in range(8):
+        front = a.open(OWN + "/about")
+        time.sleep(0.7)
+        cleared = a.clear()
+        time.sleep(0.3)
+        back += number(a)["old"] + ([] if cleared == {"ok": True} else [cleared])
+        a.api(f"/api/tabs/close?id={front}")
+    check("a worker that writes while it is cleared leaves nothing (8 times)", not back, back)
+    for t in a.tabs():
+        if t["url"] == W + "/numbers":
+            a.api(f"/api/tabs/close?id={t['id']}")
+    a.clear()
+
+    # ------------------------------------------------------------ an engine that takes too long
+    i = a.open(W + "/late")
+    until(lambda: found("/late"))
+    engine = int(subprocess.run(["pgrep", "-P", str(a.p.pid), "WebKitNetwork"], capture_output=True, text=True).stdout.split()[0])
+    os.kill(engine, signal.SIGSTOP)
+    try:
+        cleared = a.clear()
+    finally:
+        os.kill(engine, signal.SIGCONT)
+    check("if the engine doesn't answer, it says so", cleared == {"error": "it took too long"}, cleared)
+    check("then the page you see loads again, to its end", until(lambda: len(found("/late")) == 2) and len(requests("/late")) == 2, (found("/late"), requests("/late")))
+    a.visit("/after-that")
+    check("and sites can set cookies", until(on_disk, 30))
+    a.api(f"/api/tabs/close?id={i}")
+    check("the next time it works", a.clear() == {"ok": True})
+
     # (Nobody can take that from the engine: see 8c in docs/HANDOFF.md.)
     page = direct.open(f"http://127.0.0.1:{a.port}/settings", timeout=15).read().decode()
-    check("Settings says what stays signed in, before and after", page.count("where a small box asked you for the password only once WolfLite closes") == 2)
+    check("Settings says what stays signed in, before and after", page.count("Sites that asked for your password in a small box of the browser stay signed in until WolfLite closes") == 2)
 
     # ------------------------------------------------------------ with the keyboard, in Settings
     a.visit("/typed")
@@ -393,6 +464,18 @@ try:
     check("the toolbar is there soon, though the start had to clear", until(lambda: colours_of_the_toolbar() > 50, 3) and "toolbar was gone" not in a.said(), (colours_of_the_toolbar(), a.said()))
     check("the next start clears before a site loads", until(lambda: len(found("/closing")) > n, 30) and requests("/closing")[-1] == "" and found("/closing")[-1] == [], (requests("/closing"), found("/closing")[-1]))
     check("without a complaint", a.api("/api/site-data").get("failed", "?") is None and "were not cleared" not in a.said(), a.said())
+
+    # The same worker, as WolfLite closes.
+    number(a)
+    back = []
+    for _ in range(6):
+        code, clean = a.end(), os.path.exists(MARKER)
+        app = a = App()
+        for t in a.tabs():
+            if t["url"] == W + "/numbers":
+                a.api(f"/api/tabs/close?id={t['id']}")
+        back += number(a)["old"] + ([] if (code, clean) == (0, True) else [(code, clean)])
+    check("closing: a worker that goes on writing leaves nothing (6 times)", not back, back)
 
     # Started once more while it is still clearing.
     a.api("/api/window/close")
