@@ -1654,7 +1654,6 @@ pub fn data_dir() -> std::path::PathBuf {
                 std::env::home_dir().map(|p| p.join("Library/Application Support/WolfLite"))
             } else {
                 env("XDG_DATA_HOME")
-                    .filter(|p| p.is_absolute()) // (the rules for it say to ignore any other)
                     // (Without HOME: what the system's list of users says.)
                     .or_else(|| std::env::home_dir().filter(|h| !h.as_os_str().is_empty()).map(|h| h.join(".local/share")))
                     .map(|p| p.join("wolflite"))
