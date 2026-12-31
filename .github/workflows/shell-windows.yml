@@ -84,4 +84,4 @@ jobs:
       - name: Unit tests of the parts that are different on Windows
         if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
         working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel
+        run: cargo test -p wolf-shell -p wl-channel -p wl-demo -p wl-update
