@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use glib::translate::IntoGlib;
 use webkit2gtk::{SecurityManagerExt, URISchemeRequest, URISchemeRequestExt, URISchemeResponse, URISchemeResponseExt, WebContextExt, WebView, WebViewExt};
 use wl_demo::{own, Request, Response, ServerHandle};
 use wry::WebViewExtUnix;
@@ -52,7 +53,10 @@ pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle, shows
         }
         news(what);
     });
-    page.connect_destroy(|page| drop(VIEWS.with(|v| v.borrow_mut().remove(&name_of(page)))));
+    page.connect_destroy(|page| {
+        VIEWS.with(|v| v.borrow_mut().remove(&name_of(page)));
+        let_go(page);
+    });
     // All of them share a context, and WebKit takes a scheme only once for that.
     if REGISTERED.replace(true) {
         return;
@@ -64,6 +68,18 @@ pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle, shows
     }
     let server = server.clone();
     context.register_uri_scheme(own::SCHEME, move |request| answer(request, &server));
+}
+
+/// A webview that is closed is to be freed. What wry does with the messages of its page holds on
+/// to the webview, and is itself held by it: each closed tab would stay in memory for good, with
+/// a file open. (No message can come any more.)
+fn let_go(page: &WebView) {
+    use glib::gobject_ffi::{g_signal_handlers_disconnect_matched, g_signal_lookup, G_SIGNAL_MATCH_ID};
+    let Some(manager) = page.user_content_manager() else { return };
+    unsafe {
+        let signal = g_signal_lookup(c"script-message-received".as_ptr(), manager.type_().into_glib());
+        g_signal_handlers_disconnect_matched(manager.as_ptr().cast(), G_SIGNAL_MATCH_ID, signal, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+    }
 }
 
 /// Is this address one of the scheme, whether there is such a page or not?

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Headless test of the tabs and the toolbar: that tabs load whatever the others do, that one whose
-page's process has died can be used again, that a tab has the address of the page that is in it, and
-that nothing dropped on the toolbar takes its place.
+page's process has died can be used again, that a tab has the address of the page that is in it,
+that nothing dropped on the toolbar takes its place, that a tab fills the window again after split
+view, and that closed tabs and windows leave nothing open.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-tabs.py <path-to-wolf-shell> [<folder for screenshots>]
@@ -73,6 +74,8 @@ class Site(http.server.BaseHTTPRequestHandler):
                 "/stays-stops": "setInterval(() => stop(), 0); setInterval(() => open('/unasked'), 700);",
                 "/stays-asks": "addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x'; });",
             }[path] + "</script>"
+        elif path in ("/red", "/blue"):
+            out += f"<style>html {{ background: {path[1:]} }}</style>"
         elif path == "/moves":
             out += "<script>if (!history.state) history.pushState(1, '', '/moved')</script>"
         elif path == "/no-scripts":
@@ -196,6 +199,39 @@ def drawn():
     """Is there anything in the window, under the toolbar? (An empty page has one color.)"""
     r = subprocess.run("import -window root png:- | convert png:- -crop 1000x500+140+200 +repage -colorspace Gray -format '%[fx:standard_deviation]' info:", shell=True, capture_output=True)
     return float(r.stdout or 0) > 0.01
+
+
+def colors():
+    """What the page has at its left and at its right edge."""
+    x0, w = next(((g[0], g[2]) for g in [window()] if g), (0, 1280))
+    r = []
+    for at in (x0 + 40, x0 + w - 60):
+        out = subprocess.run(f"import -window root png:- | convert png:- -crop 20x20+{at}+500 +repage -format '%[fx:mean.r>0.9&&mean.b<0.1?1:(mean.b>0.9&&mean.r<0.1?2:0)]' info:", shell=True, capture_output=True).stdout
+        r.append({b"1": "red", b"2": "blue"}.get(out.strip(), "neither"))
+    return tuple(r)
+
+
+def window():
+    """Its x, y, width and height."""
+    ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^WolfLite$"], capture_output=True, text=True).stdout.split()
+    if not ids: return None
+    g = subprocess.run(["xdotool", "getwindowgeometry", "--shell", ids[0]], capture_output=True, text=True).stdout
+    g = dict(l.split("=") for l in g.split() if "=" in l)
+    return int(g["X"]), int(g["Y"]), int(g["WIDTH"]), int(g["HEIGHT"]), ids[0]
+
+
+def open_files(): return len(os.listdir(f"/proc/{app.pid}/fd"))
+
+
+def leaves_nothing(what, rounds, once):
+    """However often it is done, WolfLite doesn't have more and more files open."""
+    for _ in range(3):  # (what is only opened the first time)
+        once()
+    time.sleep(1)
+    before, done = open_files(), all(once() for _ in range(rounds))
+    fine = until(lambda: open_files() < before + 10, 15)
+    print(f"      ({rounds} {what} opened and closed: {before} open files before, {open_files()} after)")
+    check(f"closed {what} leave no files open", done and fine, (done, before, open_files()))
 
 
 def pages():
@@ -422,6 +458,50 @@ try:
     check("and only that", all(said.get(p) == f"This is {p}" for p in many.values()) and all(titled(i, p) for i, p in many.items()), said)
     for i in many:
         close_tab(i)
+
+    # ------------------------------------------------------------ a tab fills its window
+    for o in tabs()[1:]:
+        close_tab(o["id"])
+    a, b = open_tab(W + "/red"), open_tab(W + "/blue")
+    titled(a, "/red"), titled(b, "/blue")
+    check("a tab fills the window", until(lambda: colors() == ("blue", "blue")), colors())
+    api(f"/api/tabs/split?id={a}")
+    check("split view: two next to each other", until(lambda: colors() == ("blue", "red")), colors())
+    shot("split")
+    api(f"/api/tabs/split?id={a}")
+    check("without it: one again", until(lambda: colors() == ("blue", "blue")), colors())
+    api(f"/api/tabs/activate?id={a}")
+    check("and the other one fills the window too", until(lambda: colors() == ("red", "red")), colors())
+    shot("unsplit")
+    # The window gets another size while a tab is out of sight.
+    before = window()
+    x("windowsize", before[4], 900, before[3])
+    check("a narrower window", until(lambda: window()[2] == 900 and colors() == ("red", "red")), (window(), colors()))
+    api(f"/api/tabs/activate?id={b}")
+    until(lambda: colors() == ("blue", "blue"))
+    x("windowsize", before[4], before[2], before[3])
+    until(lambda: window()[2] == before[2] and colors() == ("blue", "blue"))
+    api(f"/api/tabs/activate?id={a}")
+    check("a tab fills one that has grown in the meantime", until(lambda: colors() == ("red", "red")), (window(), colors()))
+    close_tab(a), close_tab(b)
+
+    # ------------------------------------------------------------ what is closed is gone
+    limits = next(l.split()[3:5] for l in open(f"/proc/{app.pid}/limits") if l.startswith("Max open files"))
+    check("as many files may be open as the system allows", limits[0] == limits[1], limits)
+
+    def a_tab():
+        i = open_tab(OWN + "/about")
+        ok = until(lambda: tab(i).get("title") == "WolfLite — about")
+        close_tab(i)
+        return ok
+
+    def a_window():
+        w = api("/api/window/new?url=" + quote(W + "/one", safe="")).get("win")
+        ok = w and until(lambda: any(t["title"] == "/one" for t in api(f"/api/tabs?win={w}").get("tabs", [])) and api(f"/api/tabs?win={w}").get("win") == w)
+        api(f"/api/window/close?win={w}")
+        return ok and until(lambda: api("/api/state").get("windows") == 1)
+    leaves_nothing("tabs", 60, a_tab)
+    leaves_nothing("windows", 12, a_window)
 
     check("WolfLite still runs", app.poll() is None and tabs())
     api("/api/window/close")

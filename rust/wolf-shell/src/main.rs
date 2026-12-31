@@ -571,6 +571,8 @@ fn main() {
         server.open_first(url);
     }
 
+    #[cfg(target_os = "linux")]
+    allow_more_files();
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -739,6 +741,19 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// As many open files as the system lets this process have. It usually starts with fewer (1024),
+/// and if it runs out of them the web engine ends the whole program.
+#[cfg(target_os = "linux")]
+fn allow_more_files() {
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < l.rlim_max {
+            l.rlim_cur = l.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
 }
 
 /// Is a mouse button down? A drag that Escape ended leaves it so. (Linux: see drag_linux.rs.)
