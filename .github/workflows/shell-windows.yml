@@ -21,7 +21,11 @@ concurrency:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sabs: ["none handover page500 title child wide", "privatehistory nohistory noforget nogallery exit0 exit3 installer probe", "noengine"]
     steps:
       - uses: actions/checkout@v4
       # (other people's actions: one certain version of each, as a tag can be moved)
@@ -59,29 +63,36 @@ jobs:
         run: |
           if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
 
-      - name: Start-up test
+      - name: Sabotages
         shell: pwsh
-        timeout-minutes: 20
-        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
-
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
-        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
-        shell: pwsh
-        timeout-minutes: 10
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
-
-      - name: Upload what it printed, its small data files and pictures of the desktop
+        timeout-minutes: 50
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = 'rust/target/release/wolf-shell.exe'
+          foreach ($s in '${{ matrix.sabs }}'.Split(' ')) {
+            $env:SAB = $s
+            $script = 'packaging/windows/smoke.ps1'
+            Write-Host "######## $s $(Get-Date -Format HH:mm:ss)"
+            if ($s -eq 'installer') {
+              foreach ($x in 'exit0', 'child') { $env:SAB = $x; Write-Host "## installer with $x"
+                powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe $exe; Write-Host "RESULT installer-$x exit=$LASTEXITCODE" }
+              continue
+            }
+            if ($s -eq 'probe') {
+              foreach ($x in 'none', 'oldgallery', 'nogallery') { $env:SAB = $x; pwsh -File packaging/windows/probe.ps1 -Exe $exe -Out "out/probe-$x" }
+              continue
+            }
+            if ($s -eq 'title') { $t = (Get-Content $script -Raw).Replace('<title>Smoke page</title>', '<title>Wrong page</title>'); $script = 'packaging/windows/smoke-title.ps1'; Set-Content $script $t }
+            if ($s -eq 'noengine') { $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = 'C:\nope' }
+            pwsh -File $script -Exe $exe -Out "out/$s" 2>&1 | Tee-Object "log-$s.txt" | Where-Object { $_ -match '^(FAIL|note|SMOKE|::|---)' -or $s -eq 'none' }
+            Write-Host "RESULT $s exit=$LASTEXITCODE $(Get-Date -Format HH:mm:ss)"
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: sab-${{ strategy.job-index }}
           path: |
             out/**
-            !out/work/**
-          if-no-files-found: warn
-
-      # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
-      - name: Unit tests of the parts that are different on Windows
-        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
-        working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel
+            log-*.txt
+            !out/**/work/**

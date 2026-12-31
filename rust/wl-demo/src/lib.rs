@@ -815,6 +815,8 @@ impl Components {
     /// you used last; without one it gets another window.
     fn started_again(&self, win: u64, url: Option<&str>, private: bool) -> serde_json::Value {
         let url = url.filter(|u| is_openable_url(u));
+        if sab("handover") { return serde_json::json!({ "wolflite": APP_VERSION }); }
+        if sab("privatehistory") && private { self.record_visit(url.unwrap_or(""), "x"); }
         match url {
             _ if private => {
                 self.tell(win, ShellCommand::PrivateWindow { url: url.unwrap_or("").to_string(), tor: false, instead: false });
@@ -1937,11 +1939,14 @@ fn answer(req: &Request, comps: &Arc<Components>) -> Response {
     }
 }
 
+pub fn sab(what: &str) -> bool { std::env::var("SAB").is_ok_and(|v| v == what) }
+
 fn route(req: &Request, comps: &Arc<Components>) -> Response {
     let (route, query_raw) = req.path.split_once('?').unwrap_or((&req.path, ""));
     let params = parse_query(query_raw);
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
+    if sab("page500") && route == "/settings" { return Response::text(500, "text/html; charset=utf-8", "broken"); }
     if let Some((kind, page)) = page(route) {
         if matches!(req.via, Via::Scheme { .. }) && kind.starts_with("text/html") {
             return Response::text(200, kind, &own::with_key(&page.text()));
@@ -2799,6 +2804,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let limit: usize = query_get(&params, "limit")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100);
+            if sab("nohistory") { return json_ok(serde_json::json!({ "items": [], "total": 0 })); }
             let history = comps.history.lock().unwrap();
             let items: Vec<_> = history.iter().take(limit.min(2_000)).cloned().collect();
             json_ok(serde_json::json!({ "items": items, "total": history.len() }),

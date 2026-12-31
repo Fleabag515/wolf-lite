@@ -228,7 +228,8 @@ fn forget(window: u32, tor: bool) {
 #[cfg(windows)]
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     use wry::WebViewBuilderExtWindows;
-    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:9/");
+    let gallery = if wl_demo::sab("nogallery") { String::new() } else if wl_demo::sab("oldgallery") { format!(" --apps-gallery-url=http://127.0.0.1:{PORT}/") } else { " --apps-gallery-url=http://127.0.0.1:9/".into() };
+    let mut args = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required{gallery}");
     // A test copy can be looked into with developer tools from outside.
     let private = wl_demo::is_private();
     if let Some(tor) = wl_demo::tor::port() {
@@ -412,7 +413,10 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 }
 
 fn main() {
+    if wl_demo::sab("exit0") { return; }
+    if wl_demo::sab("exit3") { std::process::exit(3) }
     let args: Vec<String> = std::env::args().collect();
+    if wl_demo::sab("noforget") && args.iter().any(|a| a == "--forget") { return; }
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
@@ -694,6 +698,7 @@ fn main() {
                     w.place().remember();
                 }
                 server.closing();
+                if wl_demo::sab("child") { let _ = std::process::Command::new("ping.exe").args(["-n", "900", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn(); }
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };

@@ -181,7 +181,7 @@ pub fn claim(hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
 fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
     let mut why = io::Error::from(io::ErrorKind::AddrInUse);
     for &port in ports {
-        let bind = || if on_all_addresses(port) { Err(io::ErrorKind::AddrInUse.into()) } else { TcpListener::bind(("127.0.0.1", port)) };
+        let bind = || if on_all_addresses(port) { Err(io::ErrorKind::AddrInUse.into()) } else { TcpListener::bind((if wl_demo::sab("wide") { "0.0.0.0" } else { "127.0.0.1" }, port)) };
         match bind() {
             Ok(l) => return Ok(Claim::Ours(l)),
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
