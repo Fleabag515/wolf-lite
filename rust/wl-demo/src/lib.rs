@@ -2448,11 +2448,11 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 let mut st = comps.settings.lock().unwrap();
                 if route == "/api/tabs/setting/set" {
                     let previous = (st.remember_tabs, st.restore_tabs);
-                    if let Some(v) = query_get(&params, "remember") {
-                        st.remember_tabs = v == "1";
+                    if let Some(v) = switch(&params, "remember") {
+                        st.remember_tabs = v;
                     }
-                    if let Some(v) = query_get(&params, "restore") {
-                        st.restore_tabs = v == "1";
+                    if let Some(v) = switch(&params, "restore") {
+                        st.restore_tabs = v;
                     }
                     if let Err(e) = st.save() {
                         // (nothing was written, so nothing is deleted below either)
@@ -2676,9 +2676,10 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         // The bookmarks bar under the toolbar: ?on=0|1
         "/api/bookmarks/bar" => {
+            let Some(on) = switch(&params, "on") else { return json_err("on must be 0 or 1") };
             let saved = {
                 let mut st = comps.settings.lock().unwrap();
-                let previous = st.bookmarks_bar.replace(query_get(&params, "on") == Some("1"));
+                let previous = st.bookmarks_bar.replace(on);
                 st.save().inspect_err(|_| st.bookmarks_bar = previous)
             };
             match saved {
@@ -2767,9 +2768,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let on = {
                 let mut st = comps.settings.lock().unwrap();
                 if route == "/api/suggest/setting/set" {
-                    if let Some(v) = query_get(&params, "on") {
+                    if let Some(v) = switch(&params, "on") {
                         let previous = st.search_suggestions;
-                        st.search_suggestions = v == "1";
+                        st.search_suggestions = v;
                         if let Err(e) = st.save() {
                             st.search_suggestions = previous;
                             save_error = Some(format!("could not save settings: {e}"));
@@ -2783,10 +2784,10 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         // Pop-up ads and forced redirects: GET state, /set?on=0|1 or ?remove=SITE to change.
         "/api/popups" | "/api/popups/set" => {
-            let (on, gone) = (query_get(&params, "on"), query_get(&params, "remove"));
+            let (on, gone) = (switch(&params, "on"), query_get(&params, "remove"));
             let done = if route == "/api/popups/set" {
                 comps.set_popups(|st| {
-                    st.block_popups = on.map_or(st.block_popups, |v| v == "1");
+                    st.block_popups = on.unwrap_or(st.block_popups);
                     st.popup_sites.retain(|s| Some(s.as_str()) != gone);
                 })
             } else {
@@ -2923,9 +2924,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let on = {
                 let mut st = comps.settings.lock().unwrap();
                 if route == "/api/start-menu/set" {
-                    if let Some(v) = query_get(&params, "on") {
+                    if let Some(v) = switch(&params, "on") {
                         let previous = st.start_menu;
-                        st.start_menu = v == "1";
+                        st.start_menu = v;
                         if let Err(e) = st.save() {
                             st.start_menu = previous;
                             save_error = Some(format!("could not save settings: {e}"));
@@ -2976,14 +2977,14 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 let mut st = comps.settings.lock().unwrap();
                 if route == "/api/dim/set" {
                     let previous = (st.dim_on, st.dim_strength, st.dim_media);
-                    if let Some(v) = query_get(&params, "on") {
-                        st.dim_on = v == "1";
+                    if let Some(v) = switch(&params, "on") {
+                        st.dim_on = v;
                     }
                     if let Some(n) = query_get(&params, "strength").and_then(|v| v.parse::<u8>().ok()) {
                         st.dim_strength = n.clamp(5, 40);
                     }
-                    if let Some(v) = query_get(&params, "media") {
-                        st.dim_media = v == "1";
+                    if let Some(v) = switch(&params, "media") {
+                        st.dim_media = v;
                     }
                     if let Err(e) = st.save() {
                         (st.dim_on, st.dim_strength, st.dim_media) = previous;
@@ -3008,9 +3009,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/update" | "/api/update/check" | "/api/update/set" | "/api/update/apply" => {
             let mut update_save_error: Option<String> = None;
             if route == "/api/update/set" {
-                if let Some(v) = query_get(&params, "enabled") {
+                if let Some(v) = switch(&params, "enabled") {
                     let mut st = comps.settings.lock().unwrap();
-                    let previous = std::mem::replace(&mut st.update_check, v == "1");
+                    let previous = std::mem::replace(&mut st.update_check, v);
                     if let Err(e) = st.save() {
                         st.update_check = previous;
                         update_save_error = Some(format!("could not save settings: {e}"));
