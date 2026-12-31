@@ -1,0 +1,105 @@
+diff --git a/rust/wl-demo/src/lib.rs b/rust/wl-demo/src/lib.rs
+index 29cf31c..9b74f41 100644
+--- a/rust/wl-demo/src/lib.rs
++++ b/rust/wl-demo/src/lib.rs
+@@ -808,7 +808,7 @@ impl Components {
+     /// then, and what is opened waits until the window is there.
+     fn is_staying(&self, patience: Duration) -> bool {
+         let Some(tx) = &self.shell_tx else { return true };
+-        if !self.loop_ran.load(std::sync::atomic::Ordering::SeqCst) {
++        if std::env::var("SAB").is_ok_and(|s| s == "always") || (!std::env::var("SAB").is_ok_and(|s| s == "slowoff") && !self.loop_ran.load(std::sync::atomic::Ordering::SeqCst)) {
+             return true;
+         }
+         let (reply, staying) = mpsc::channel();
+@@ -823,6 +823,7 @@ impl Components {
+     /// WolfLite was started once more: with an address, that opens in a tab of the window
+     /// you used last; without one it gets another window.
+     fn started_again(&self, win: u64, url: Option<&str>, private: bool) -> serde_json::Value {
++        if std::env::var("SAB").is_ok_and(|s| s == "lost") && !self.loop_ran.load(std::sync::atomic::Ordering::SeqCst) { return serde_json::json!({ "wolflite": APP_VERSION }); }
+         let url = url.filter(|u| is_openable_url(u));
+         match url {
+             _ if private => {
+@@ -2311,6 +2312,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
+             json_ok(serde_json::json!({ "ok": true }))
+         }
+ 
++        "/api/window/close" if std::env::var("SAB").is_ok_and(|s| s == "noclose") => json_ok(serde_json::json!({ "ok": true })),
+         "/api/window/close" => {
+             comps.tell(win, ShellCommand::WindowClose);
+             json_ok(serde_json::json!({ "ok": true }))
+@@ -2809,7 +2811,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
+                 .and_then(|v| v.parse().ok())
+                 .unwrap_or(100);
+             let history = comps.history.lock().unwrap();
+-            let items: Vec<_> = history.iter().take(limit.min(2_000)).collect();
++            let items: Vec<_> = history.iter().take(if std::env::var("SAB").is_ok_and(|s| s == "history") { 0 } else { limit.min(2_000) }).collect();
+             json_ok(serde_json::json!({ "items": items, "total": history.len() }),
+             )
+         }
+diff --git a/rust/wl-update/src/lib.rs b/rust/wl-update/src/lib.rs
+index 0db3595..a859942 100644
+--- a/rust/wl-update/src/lib.rs
++++ b/rust/wl-update/src/lib.rs
+@@ -325,6 +325,7 @@ fn old_path(current: &Path) -> std::path::PathBuf {
+ /// Delete the leftover from a previous update. Only call this when no update is
+ /// on probation (see [`startup_check`]).
+ pub fn cleanup_old(current: &Path) {
++    if std::env::var("SAB").is_ok_and(|s| s == "dotold") { return; }
+     let _ = std::fs::remove_file(old_path(current));
+     let _ = std::fs::remove_file(bad_path(current));
+ }
+diff --git a/rust/wolf-shell/src/launch.rs b/rust/wolf-shell/src/launch.rs
+index 16efc83..56069b3 100644
+--- a/rust/wolf-shell/src/launch.rs
++++ b/rust/wolf-shell/src/launch.rs
+@@ -47,7 +47,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
+             eprintln!("WolfLite: no channel for other windows: {e}");
+             // Others find it by its port. If that doesn't answer either, the lock says that it
+             // runs all the same, and no second one starts in this data folder.
+-            if cfg!(not(target_os = "linux")) && !asked.private {
++            if cfg!(not(target_os = "linux")) && !asked.private && !std::env::var("SAB").is_ok_and(|s| s == "lock") {
+                 std::mem::forget(lock);
+             }
+             None
+diff --git a/rust/wolf-shell/src/main.rs b/rust/wolf-shell/src/main.rs
+index 6c06046..38d3a87 100644
+--- a/rust/wolf-shell/src/main.rs
++++ b/rust/wolf-shell/src/main.rs
+@@ -777,7 +777,7 @@ impl Place {
+         let p = Place { at: p.at.filter(|_| there), size: p.size.filter(|(w, h)| *w >= 400 && *h >= 300), maximized: p.maximized };
+         #[cfg(windows)]
+         if let (Some(at), Some(size)) = (p.at, p.size) {
+-            let (at, size) = inside(at, size, work_area(at, size));
++            let (at, size) = if std::env::var("SAB").is_ok_and(|s| s == "remembered") { (at, size) } else { inside(at, size, work_area(at, size)) };
+             return Place { at: Some(at), size: Some(size), ..p };
+         }
+         p
+@@ -806,7 +806,7 @@ fn work_area(at: (i32, i32), size: (i32, i32)) -> ((i32, i32), (i32, i32)) {
+     if !unsafe { GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m) }.as_bool() {
+         return (at, size);
+     }
+-    let a = m.rcWork;
++    let a = if std::env::var("SAB").is_ok_and(|s| s == "work") { m.rcMonitor } else { m.rcWork };
+     ((a.left, a.top), (a.right - a.left, a.bottom - a.top))
+ }
+ 
+diff --git a/rust/wolf-shell/src/port.rs b/rust/wolf-shell/src/port.rs
+index 3d9d031..cc2e97f 100644
+--- a/rust/wolf-shell/src/port.rs
++++ b/rust/wolf-shell/src/port.rs
+@@ -254,6 +254,7 @@ fn listens_everywhere(port: u16) -> bool {
+ /// known whose it is, it isn't ours.
+ #[cfg(windows)]
+ fn is_this_users(port: u16) -> bool {
++    if std::env::var("SAB").is_ok_and(|s| s == "user") { return true; }
+     listener(port).is_some_and(|pid| match (user_of(pid), user_of(std::process::id())) {
+         (Some(theirs), Some(ours)) => theirs == ours,
+         _ => false,
+@@ -353,6 +354,7 @@ pub fn no_window(why: &str) -> ! {
+     } else {
+         "Restarting the computer may help."
+     };
++    if std::env::var("SAB").is_ok_and(|s| s == "exit0") { std::process::exit(0) }
+     end_with(&format!("WolfLite could not open its window.\n\n{engine}\n\n({why})"))
+ }
+ 
