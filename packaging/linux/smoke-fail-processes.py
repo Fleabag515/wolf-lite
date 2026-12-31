@@ -493,7 +493,9 @@ def engine():
     front = w.visit(name + "?fresh")
     need("the page is not drawn", until(page_is_drawn))
     page = [p for p in w.engine("WebP", app.pid) if p.pid not in before]
-    need(f"the page's process can't be told: {page}", len(page) == 1)
+    need("the page's process can't be told", page)
+    # (one that came later is that of the next new tab, which is made ahead of time)
+    page.sort(key=lambda p: int(p.since))
     asked = len(visited(name))
     os.kill(page[0].pid, signal.SIGKILL)
     until(lambda: not page[0].runs())

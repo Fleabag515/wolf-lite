@@ -77,6 +77,7 @@ ONLY = sys.argv[3] if len(sys.argv) > 3 else ""
 OWN = "wolf://localhost"
 SITE, HANG, OTHER = "127.0.0.2", "127.0.0.3", "127.0.0.4"  # (127.0.0.1 counts as WolfLite's own)
 PORTS = range(*map(int, os.environ.get("SMOKE_PORTS", "22400-22499").split("-")))
+NO_SITE = "nothing.invalid"  # (no_proxy: an empty one stands for all sites on Ubuntu 22.04)
 NOBODY = "22499"  # WOLFLITE_PORT: where an older WolfLite would be looked for, and none is (not 8090, where one might run)
 direct = build_opener(ProxyHandler({}))  # (never by way of a proxy)
 T = tempfile.mkdtemp(prefix="wl-fail-network-")
@@ -610,11 +611,9 @@ def addresses_typed():
                              ("umlaut", "münchen.de", r"https?://(münchen|xn--mnchen-3ya)\.de(/|$)"), ("cyrillic", "пример.рф", r"https?://(пример\.рф|xn--e1afmkfd\.xn--p1ai)(/|$)"), ("capitals", "HTTP://EXAMPLE.COM/x", r"(?i)http://example\.com/x"),
                              ("question", "example.com?q=1", r"https?://example\.com/?\?q=1")):
         was = w.tab(i).get("url", "")
-        for _ in range(3):  # (the toolbar may be busy with the tab before, and miss some of it)
-            type_address(text)
-            if until(lambda: w.tab(i).get("url") != was, 5):
-                break
-        now = w.tab(i).get("url", "")
+        type_address(text)
+        # (as soon as it is seen: the proxy turns https away, and then the tab may be back where it was)
+        now = until(lambda: (u := w.tab(i).get("url")) != was and u, 5) or was
         went = went and now != was
         check("typed-" + name, f"{text}, typed as an address, opens that", re.match(want, now), now)
         w.close(i)
@@ -971,7 +970,7 @@ def odd_and_lookalike_addresses():
 @group
 def proxies():
     dead = f"http://127.0.0.1:{free_port()}"
-    w = Wolf(http_proxy=dead, https_proxy=dead, no_proxy="")
+    w = Wolf(http_proxy=dead, https_proxy=dead, no_proxy=NO_SITE)
     check("proxy-own", "with a proxy that refuses, WolfLite's own pages work", until(lambda: w.front().get("title") == "WolfLite start"), w.tabs())
     for s in ("http", "https"):
         w.titled(w.open(OWN + "/about"), "WolfLite — about")
@@ -997,7 +996,7 @@ def the_ad_block_rules():
     PAGES["/ads-later"] = "<title>ADS</title><script>setTimeout(()=>{for(const h of ['ad.doubleclick.net','fine.test'])new Image().src='http://'+h+'/later.gif'},300)</script>"
     ads = lambda: sum("doubleclick" in h for h, _ in asked)
     fine = lambda: sum("fine.test" in h for h, _ in asked)
-    proxy = {"http_proxy": W, "https_proxy": W, "no_proxy": ""}
+    proxy = {"http_proxy": W, "https_proxy": W, "no_proxy": NO_SITE}
 
     def blocks(w):
         """(did the page run, was the ad asked for)"""

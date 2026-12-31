@@ -32,13 +32,13 @@ bad=0 sum_ok=0 sum_known=0 sum_fail=0 sum_skipped=0
 for n in ${ONLY:-$ORDER}; do
   log=$LOGS/fail-$n.log
   read -r code took < "$LOGS/fail-$n.code"; rm -f "$LOGS/fail-$n.code"
-  count() { grep -cE "^$1\b" "$log"; }
+  count() { grep -cE "^$1(:| )" "$log"; }
   ok=$(count ok) known=$(count "known failing") fail=$(count FAIL) skipped=$(count skipped)
   sum_ok=$((sum_ok + ok)) sum_known=$((sum_known + known)) sum_fail=$((sum_fail + fail)) sum_skipped=$((sum_skipped + skipped))
   echo "== $n: $ok ok, $known known failing, $fail FAIL, $skipped skipped, exit code $code, $took s"
   if [ "$code" != 0 ] || [ "$ok" = 0 ]; then
     bad=$((bad + 1))
-    grep -vE "^(ok|known failing)\b" "$log" | cut -c1-1500
+    grep -vE "^(ok|known failing)(:| )" "$log" | cut -c1-1500
   else
     grep -E "KNOWN_FAILING" "$log" | cut -c1-300 # (what is mended by now)
   fi

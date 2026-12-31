@@ -429,9 +429,14 @@ def wayland():
     if not shutil.which("weston"):
         return skip("display-wayland", "no weston")
     run = new_dir("run")
-    w = subprocess.Popen(["weston", "--backend=headless", "--socket=wl-test", "--idle-time=0"], env=os.environ | {"XDG_RUNTIME_DIR": str(run), "WL_FAIL_APP": str(T)},
-                         stdout=open(T / "weston", "w"), stderr=subprocess.STDOUT)
-    if not until(lambda: (run / "wl-test").exists() or w.poll() is not None, 15) or w.poll() is not None:
+    for backend in "headless", "headless-backend.so":  # (the second is what weston 9 calls it)
+        w = subprocess.Popen(["weston", f"--backend={backend}", "--socket=wl-test", "--idle-time=0"], env=os.environ | {"XDG_RUNTIME_DIR": str(run), "WL_FAIL_APP": str(T)},
+                             stdout=open(T / "weston", "w"), stderr=subprocess.STDOUT)
+        up = until(lambda: (run / "wl-test").exists() or w.poll() is not None, 15)
+        time.sleep(.3)  # (it makes the socket before it looks for the backend)
+        if w.poll() is None:
+            break
+    if not up or w.poll() is not None:
         raise NotReady("weston did not start: " + (T / "weston").read_text()[-300:])
     a = App("https://wayland.invalid/", run=run, env={"DISPLAY": None, "GDK_BACKEND": None, "WAYLAND_DISPLAY": "wl-test"})
     if not until(lambda: a.ended() or a.answers(), 40) or a.ended():

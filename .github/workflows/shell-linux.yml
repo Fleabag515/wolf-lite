@@ -59,7 +59,9 @@ jobs:
 
       - name: Failure tests (bad files, crashes, no network, broken updates, nonsense)
         timeout-minutes: 15
-        run: bash packaging/linux/smoke-failures.sh "$PWD/rust/target/release/wolf-shell" "$PWD/failure-logs"
+        run: |
+          sudo sysctl -q kernel.yama.ptrace_scope=0 # (strace stops WolfLite at a bad moment)
+          bash packaging/linux/smoke-failures.sh "$PWD/rust/target/release/wolf-shell" "$PWD/failure-logs"
 
       # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
       # (the README's download button and copy-paste lines) always gets the newest release.

@@ -495,7 +495,7 @@ def stalled():
     tr = subprocess.Popen(["strace", "-f", "-o", "/dev/null", "-e", "trace=copy_file_range,sendfile", "-e", "inject=copy_file_range,sendfile:signal=KILL:when=1", "-p", str(pid)],
                           env=BASE, stdout=subprocess.DEVNULL, stderr=open(a.dir / "strace", "w"))
     if not until(lambda: "attached" in (a.dir / "strace").read_text(), 10):
-        raise RuntimeError("strace: " + (a.dir / "strace").read_text())
+        raise RuntimeError("strace (it needs root, or kernel.yama.ptrace_scope=0): " + (a.dir / "strace").read_text())
     a.api("/api/update/apply", 30)
     until(lambda: pid not in a.pids(), 15)
     tr.kill()
