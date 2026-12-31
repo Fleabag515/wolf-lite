@@ -17,11 +17,7 @@ plutil -lint "$APP/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP/Contents/Resources/"
 
 ICONS=$(mktemp -d)/WolfLite.iconset; mkdir "$ICONS"
-for s in 16 32 128 256; do
-  sips -z $s $s "$ROOT/docs/brand/wolflite-icon-256.png" --out "$ICONS/icon_${s}x${s}.png" > /dev/null
-done
-cp "$ICONS/icon_32x32.png" "$ICONS/icon_16x16@2x.png"
-cp "$ICONS/icon_256x256.png" "$ICONS/icon_128x128@2x.png"
+python3 "$HERE/icons.py" "$ROOT/rust/wolf-shell/assets/wolflite.ico" "$ICONS"
 iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/WolfLite.icns"
 
 codesign --force --sign - "$APP"
