@@ -343,10 +343,19 @@ fn reason(why: &io::Error, asked_for: Option<u16>) -> String {
 /// prints), and ends it.
 pub fn give_up(why: &io::Error) -> ! {
     let title = if why.kind() == TOO_LONG { "WolfLite can't open this address" } else { "WolfLite can't start" };
-    let text = reason(why, asked_for());
+    say_and_end(title, &reason(why, asked_for()))
+}
+
+/// The same with any other reason.
+#[cfg(target_os = "linux")]
+pub fn cant_start(text: &str) -> ! {
+    say_and_end("WolfLite can't start", text)
+}
+
+fn say_and_end(title: &str, text: &str) -> ! {
     eprintln!("{title}: {text}");
     if !crate::is_hidden() {
-        show(title, &text);
+        show(title, text);
     }
     std::process::exit(1)
 }

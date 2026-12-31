@@ -1058,7 +1058,7 @@ impl Components {
 
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.marks().rev);
-        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win) })
+        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "tor": tor::told(), "popup": self.blocked_in(win) })
     }
 
     /// What was blocked on the page in front.
@@ -1625,6 +1625,14 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Deletes a file with something WolfLite remembers. A private window leaves it alone: it
+/// belongs to the other windows.
+pub(crate) fn remove_kept(path: &std::path::Path) {
+    if !is_private() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Load a JSON data file without ever losing what is in it.
 ///  - missing or empty file: the default value (nothing to lose);
 ///  - unparseable (truncated, garbage): the file is set aside as
@@ -1884,10 +1892,10 @@ impl HistoryFiles {
         Ok(())
     }
     fn forget_visits() {
-        let _ = std::fs::remove_file(Self::visits());
+        remove_kept(&Self::visits());
     }
     fn forget() {
-        let _ = std::fs::remove_file(Self::imported());
+        remove_kept(&Self::imported());
         Self::forget_visits();
     }
 }
@@ -2014,6 +2022,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     }
     if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
         return json_err("add-ons are chosen in a normal window");
+    }
+    if is_private() && matches!(route, "/api/import/run" | "/api/update/apply" | "/api/start-menu/set") {
+        return json_err("this is done in a normal window");
     }
 
     let win = comps.window_of(&params);
@@ -2299,7 +2310,8 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 }
                 (st.remember_tabs, st.restore_tabs)
             };
-            if !remember {
+            // Only when it is switched off: asking how it stands deletes nothing.
+            if route == "/api/tabs/setting/set" && query_get(&params, "remember").is_some() && !remember && save_error.is_none() {
                 comps.memory.lock().unwrap().forget_file();
                 HistoryFiles::forget_visits();
                 *comps.visits_saved.lock().unwrap() = (u64::MAX, 0); // all of it, once it is on again
@@ -4304,6 +4316,14 @@ pub(crate) mod tests {
         assert_eq!(get(port, "/api/tabs/setting/set?remember=0&restore=0")["remember"], false);
         server.closing();
         assert!(!data_dir().join("tabs.json").exists(), "nothing on disk");
+        for file in ["tabs.json", "history.json"] {
+            std::fs::write(data_dir().join(file), "[]").unwrap();
+        }
+        get(port, "/api/tabs/setting");
+        get(port, "/api/tabs/setting/set?restore=0");
+        assert!(data_dir().join("tabs.json").exists() && data_dir().join("history.json").exists(), "asking how it stands deletes nothing");
+        get(port, "/api/tabs/setting/set?remember=0");
+        assert!(!data_dir().join("tabs.json").exists() && !data_dir().join("history.json").exists());
         assert_eq!(get(port, "/api/tabs/reopen")["ok"], true, "but a tab closed by mistake still comes back");
 
         // Clearing the history clears closed tabs too, here and on disk.

@@ -122,9 +122,12 @@
   @media (prefers-color-scheme: dark) { body.private { --chrome-strip: #150e24; --chrome-bar: #281c40; --chrome-tab-hover: #21173a; --chrome-line: #110b1d; --chrome-field: #3a2b59; --chrome-field-hover: #423263;
                  --accent: #c3a9ff; --accent-solid: #7d5be0; --accent-soft: rgba(195, 169, 255, .14); } }
   #privately { display: none; align-items: center; gap: 7px; align-self: center; height: 26px; margin-right: 10px; padding: 0 12px 0 10px; border-radius: var(--radius-full);
-               background: var(--accent-soft); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
+               background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--chrome-strip); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
+  #privately { position: relative; z-index: 2; flex: none; white-space: nowrap; }   /* one line, and above the tabs when there are too many */
   #privately .icon { width: 16px; height: 16px; }
+  #privately:not(.brief) .short, #privately.brief .long { display: none; }
   body.private #privately { display: flex; }
+  #privately.no-tor { background: linear-gradient(var(--danger-soft), var(--danger-soft)) var(--chrome-strip); color: var(--danger); pointer-events: auto; cursor: pointer; }
   body.private :is(#historybtn, #setbtn), body.private:not(.with-addons) #extbtn { display: none; }
 
   /* ---------------------------------- bookmarks bar */
@@ -351,7 +354,21 @@ const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
-if (window.WL_TOR) $('privately').lastChild.textContent = 'Private, through Tor';
+// A window that hides your address says so only while that is true, whatever tab is open.
+let noTor = false;
+function showTor(t) {
+  if (!t) return;
+  const e = $('privately');
+  noTor = !!t.error;
+  const [long, short] = t.ready ? ['Private, through Tor', 'Through Tor'] : noTor ? ['No Tor, nothing loads. Start it', 'No Tor. Start it'] : ['Connecting to Tor\u2026', 'Connecting\u2026'];
+  e.lastChild.innerHTML = `<span class="long">${long}</span><span class="short">${short}</span>`;
+  e.title = noTor ? `${t.error}. Without it, this window opens no site. Click to start it again.` : '';
+  e.classList.toggle('no-tor', noTor);
+  if (noTor) { e.setAttribute('role', 'button'); e.tabIndex = 0; } else { e.removeAttribute('role'); e.removeAttribute('tabindex'); }
+}
+if (window.WL_TOR) showTor({});
+$('privately').onclick = () => { if (noTor) api('/api/tor/start'); };
+$('privately').onkeydown = (e) => { if (noTor && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); api('/api/tor/start'); } };
 let tabs = [], lastJson = '';
 const tabEls = new Map();
 const activeTab = () => tabs.find(t => t.active);
@@ -431,11 +448,16 @@ function removeTabEl(el) {
 }
 function fitTabs() {
   // space left for tabs once the mark, new-tab button, drag gap and window controls are placed
-  const avail = $('strip').clientWidth - (window.WL_TOR ? 400 : window.WL_PRIVATE ? 320 : 220);
+  // and the words about a private window (measured at their full length)
+  const words = $('privately');
+  words.classList.remove('brief');
+  const avail = $('strip').clientWidth - 220 - (words.offsetWidth && words.offsetWidth + 10);
   const w = Math.min(232, avail / Math.max(1, tabs.length));
   for (const el of tabEls.values()) el.classList.toggle('narrow', w < 88);
+  words.classList.toggle('brief', !!window.WL_TOR && w < 88);
 }
 window.addEventListener('resize', fitTabs);
+new ResizeObserver(fitTabs).observe($('privately'));  // (its words change)
 
 function closeTab(id) {
   tabs = tabs.filter(t => t.id !== id);  // optimistic: animate out immediately
@@ -565,6 +587,7 @@ function show(d) {
   showPop(d.popup);
   showUpd(d.update);
   showBar(d.bar);
+  showTor(d.tor);
   if (news) { marksRev = d.marks; loadMarks(); }
 }
 const again = () => { if (state) show(state); };

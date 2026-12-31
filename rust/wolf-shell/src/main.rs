@@ -25,6 +25,8 @@ mod addons;
 mod blocking;
 #[cfg(target_os = "linux")]
 mod blocking_linux;
+#[cfg(target_os = "linux")]
+mod private_linux;
 #[cfg(windows)]
 mod resize_edges;
 #[cfg(target_os = "linux")]
@@ -66,22 +68,6 @@ use wry::WebViewBuilder;
 /// A private window runs next to the others, on any port that is free.
 /// (Linux: there is no port. See scheme_linux.rs.)
 const PORT: port::Port = port::Port;
-/// For Tor.
-#[cfg(not(target_os = "linux"))]
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("no free port").port()
-}
-/// The same, without anything ever listening there.
-#[cfg(target_os = "linux")]
-fn free_port() -> u16 {
-    use gtk::{gio, prelude::*};
-    let any = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
-    let given = gio::Socket::new(gio::SocketFamily::Ipv4, gio::SocketType::Stream, gio::SocketProtocol::Tcp).and_then(|s| {
-        s.bind(&any, false)?;
-        s.local_address()
-    });
-    given.ok().and_then(|a| a.downcast::<gio::InetSocketAddress>().ok()).expect("no free port").port()
-}
 /// A copy started for testing leaves the Start menu entry of the installed one alone.
 fn is_test_copy() -> bool {
     std::env::var_os("WOLFLITE_PORT").is_some()
@@ -195,6 +181,9 @@ fn ipc_flag() -> &'static str {
 /// pages live in memory) and is deleted when the window closes.
 fn engine_dir(private: bool) -> std::path::PathBuf {
     if private {
+        #[cfg(target_os = "linux")]
+        return private_linux::folder();
+        #[cfg(not(target_os = "linux"))]
         private_dir(std::process::id(), wl_demo::tor::port().is_some())
     } else {
         wl_demo::data_dir().join("webview")
@@ -202,7 +191,8 @@ fn engine_dir(private: bool) -> std::path::PathBuf {
 }
 
 /// Windows: all private windows share one, and with it their cookies; one that goes through
-/// Tor has its own. Linux: each has its own, in a folder that is itself in memory.
+/// Tor has its own. Linux: this is where 0.4.2 and older had it, and these start `--forget` of
+/// the program that is there now, after an update; for this version see private_linux.rs.
 fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
     if cfg!(windows) {
         return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else { "private".into() });
@@ -431,12 +421,21 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
     }
 }
 
+/// In the environment of a private window that another window opens: the address to show. Not on
+/// its command line, which every user of the computer can read for as long as it runs.
+const OPEN: &str = "WOLFLITE_OPEN";
+
 fn main() {
+    let to_open = std::env::var(OPEN).ok();
+    std::env::remove_var(OPEN); // (not for the programs that this one starts)
+    // (asked now, because later there may be another file, or none, in the program's place)
+    let _ = wl_update::running_binary();
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
-    // `--private PORT URL`: opened from the WolfLite on PORT (URL may be empty). With `--tor`
+    // `--private PORT`: opened from the WolfLite on PORT, to show the address in OPEN. (A version
+    // that still runs after an update puts it here: `--private PORT URL`.) With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
     // `--opener-channel NAME` and `--instead-channel NAME` say how to talk to those two; a
     // version that has no channels leaves them out, and then it goes over the ports.
@@ -471,8 +470,10 @@ fn main() {
         opener.name = opener_channel.unwrap_or(opener.name);
         wl_demo::go_private(opened_from, opener, has_channel);
         if args.iter().any(|a| a == "--tor") {
-            wl_demo::tor::use_port(free_port());
+            wl_demo::tor::go_through().unwrap_or_else(|e| port::give_up(&e));
         }
+        #[cfg(target_os = "linux")]
+        private_linux::keep_in_memory();
     }
     if after_update && !private && !launch::the_replaced_one_ends() {
         could_not_start(&asked, &port::OLD_STAYS.into());
@@ -506,6 +507,8 @@ fn main() {
     } else {
         channel.and_then(wl_channel::Held::until_the_end).map(|l| launch::serve(launch::which().name, l, server.clone()))
     };
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(private_linux::forget_ended);
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);
         // What a private window that crashed left behind.
@@ -515,7 +518,7 @@ fn main() {
         }
     } else {
         prepare_private(&server);
-        if let Some(url) = after("--private", 2).filter(|_| asked.url.is_none()) {
+        if let Some(url) = to_open.as_ref().or(after("--private", 2)).filter(|_| asked.url.is_none()) {
             server.open_first(url);
         }
         wl_demo::tor::start(engine_dir(true));
@@ -543,7 +546,9 @@ fn main() {
     DIM_NOW.store(dim_key(dim, dim_media), std::sync::atomic::Ordering::Relaxed);
     // The web engine's profile (cookies, site storage) lives in WolfLite's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
-    let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(Some(engine_dir(private)))));
+    // (Linux: a private window has nothing there; see private_linux::keep_in_memory)
+    let profile = Some(engine_dir(private)).filter(|_| !(private && cfg!(target_os = "linux")));
+    let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(profile)));
     let tell = event_loop.create_proxy();
     let making = server.clone();
     let make = move |target: &tao::event_loop::EventLoopWindowTarget<wl_demo::ShellCommand>, win: u64, place: Place, first: (u64, String, String)| {
@@ -702,6 +707,9 @@ fn main() {
                     wl_update::start_is_over(&wl_demo::data_dir());
                 }
                 wl_demo::tor::stop();
+                #[cfg(target_os = "linux")]
+                private_linux::forget();
+                #[cfg(not(target_os = "linux"))]
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
                     let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor]);
@@ -1033,12 +1041,11 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         "{}window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         port_for_scripts(), js_str(token), state.dim, state.dim_media, ipc_flag()
     );
-    let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
     let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, token, state.proxy.clone(), guard.clone(), server.clone());
-    #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
-    let builder = builder.with_navigation_handler(allowed);
+    #[cfg(not(target_os = "linux"))] // (there tab_events_linux.rs does it)
+    let builder = builder.with_navigation_handler(encrypted_only(id, state.proxy.clone(), guard.clone()));
     let webview = attach(
         builder
             .with_url(url)
@@ -1068,26 +1075,22 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking_linux::install(&webview);
     }
     Ok((webview, guard))
 }
 
-/// Behind Tor, whoever runs the last computer on the way could read and change a page that is
-/// not encrypted: its encrypted address is opened instead. (.onion sites are encrypted anyway.)
+/// Behind Tor, the encrypted address of a page is opened instead of the other one: see
+/// wl_demo::tor::encrypted.
+#[cfg(not(target_os = "linux"))]
 fn encrypted_only(tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>) -> impl Fn(String) -> bool {
     let last = std::cell::RefCell::new(None::<(String, Instant)>);
     move |url| {
-        let Some(rest) = url.strip_prefix("http://").filter(|_| wl_demo::tor::port().is_some()) else { return true };
-        let host = rest.split(['/', ':', '?', '#']).next().unwrap_or("");
-        if ["127.0.0.1", "localhost"].contains(&host) || host.ends_with(".onion") {
-            return true;
-        }
+        let Some(instead) = wl_demo::tor::port().and_then(|_| wl_demo::tor::encrypted(&url)) else { return true };
         // (a site that sends its visitors back to the other address gets one try)
         let again = last.borrow().as_ref().is_some_and(|(u, t)| *u == url && t.elapsed() < Duration::from_secs(10));
         if !again {
-            let instead = format!("https://{rest}");
             guard.instead(&instead);
             let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id, url: instead });
             *last.borrow_mut() = Some((url, Instant::now()));
@@ -1269,8 +1272,35 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
             wl_demo::addons::bring_private_data(&engine.join("Default"));
         }
     }
-    #[cfg(not(windows))]
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In a window of its own, which nothing waits for.
+fn say_no_private_window(window: &tao::window::Window, why: &std::io::Error) {
+    const TITLE: &str = "No private window";
+    let text = format!("WolfLite could not start its program again to open a private window. It may have been moved, removed or updated.\n\nClose WolfLite, start it again and try once more.\n\n({why})");
+    if is_hidden() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        let d = gtk::MessageDialog::new(Some(window.gtk_window()), gtk::DialogFlags::DESTROY_WITH_PARENT, gtk::MessageType::Error, gtk::ButtonsType::Close, TITLE);
+        d.set_title(TITLE);
+        d.set_secondary_text(Some(&text));
+        d.connect_response(|d, _| unsafe { d.destroy() });
+        d.show();
+    }
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), MB_OK | MB_ICONERROR) };
+    });
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (TITLE, text);
 }
 
 /// Windows: add or remove the Start menu shortcut, off the UI thread (COM, disk).
@@ -1680,7 +1710,7 @@ fn handle_command(
 
         C::PrivateWindow { url, tor, instead } => {
             // (what a private window keeps, a bookmark, goes to the one with your bookmarks)
-            let mut args = vec!["--private".to_string(), wl_demo::opened_from().unwrap_or(PORT.get()).to_string(), url];
+            let mut args = vec!["--private".to_string(), wl_demo::opened_from().unwrap_or(PORT.get()).to_string()];
             if tor {
                 args.push("--tor".into());
             }
@@ -1691,8 +1721,11 @@ fn handle_command(
                 args.extend(["--instead".into(), PORT.to_string(), "--at".into(), place]);
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached(&exe, &args)) {
+            let open = [(OPEN, url.as_str())];
+            let open = if url.is_empty() { &open[..0] } else { &open[..] };
+            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached_with(&exe, &args, open)) {
                 eprintln!("WolfLite: could not open a private window: {e}");
+                say_no_private_window(window, &e);
             }
         }
 

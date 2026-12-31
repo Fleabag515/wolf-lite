@@ -6,8 +6,15 @@
 //! Each such window is a process with a Tor of its own, which ends with it. The web engine and
 //! WolfLite itself know no other way out (see `engine` in the shell, and wl_net::stay_here):
 //! where Tor isn't running, nothing loads.
+//!
+//! The engine isn't told where Tor listens. It asks a door that WolfLite itself holds open for
+//! as long as the window is there (see tor/door.rs), and which leads to the Tor that WolfLite
+//! has started and sees running, or nowhere. So no other program can take Tor's place, neither
+//! before it is there nor after it has ended.
 
-use std::io::{self, BufRead, BufReader, Read};
+mod door;
+
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
@@ -58,15 +65,28 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { busy: false, percent: 0, ready: false, error: None });
 /// The Tor of this window. None once the window closes, or before it was started.
-static RUNNING: Mutex<Option<Child>> = Mutex::new(None);
-/// Where it takes requests; 0 in a window that doesn't use it.
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+
+struct Running {
+    program: Child,
+    /// Where it takes requests, once it has said so. It chooses that by itself.
+    port: Option<u16>,
+}
+
+/// Where the engine sends its requests (the door); 0 in a window that doesn't use Tor.
 static PORT: AtomicU16 = AtomicU16::new(0);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// This window goes through Tor, on this port. Said once, before anything else happens.
+/// This window goes through Tor. Said once, before anything else happens.
+pub fn go_through() -> io::Result<()> {
+    use_port(door::open()?);
+    Ok(())
+}
+
+/// The engine's requests go to this port.
 pub fn use_port(port: u16) {
     PORT.store(port, Relaxed);
     wl_net::stay_here();
@@ -80,6 +100,56 @@ pub fn state() -> Value {
     let s = lock(&STATE);
     let mb = PACKAGE.map(|p| p.size.div_ceil(1_000_000));
     json!({ "on": port().is_some(), "can": mb.is_some(), "mb": mb, "here": is_here(), "busy": s.busy, "percent": s.percent, "ready": s.ready, "error": s.error })
+}
+
+/// What the toolbar says about it; nothing in a window that doesn't use it.
+pub(crate) fn told() -> Option<Value> {
+    port()?;
+    let s = lock(&STATE);
+    Some(json!({ "ready": s.ready, "error": s.error }))
+}
+
+/// The address to open instead of this one in a window that goes through Tor, if this one is
+/// not encrypted: whoever runs the last computer on the way could read and change the page.
+/// (.onion sites are encrypted anyway.)
+pub fn encrypted(url: &str) -> Option<String> {
+    let mut to = url::Url::parse(url).ok().filter(|u| u.scheme() == "http")?;
+    let host = to.host_str()?;
+    if ["127.0.0.1", "localhost"].contains(&host) || host.ends_with(".onion") {
+        return None;
+    }
+    to.set_scheme("https").ok()?;
+    Some(to.into())
+}
+
+/// Where the Tor of this window takes requests, if it runs at this moment.
+fn runs() -> Option<u16> {
+    let mut tor = lock(&RUNNING);
+    let tor = tor.as_mut()?;
+    tor.port.filter(|_| matches!(tor.program.try_wait(), Ok(None)))
+}
+
+/// Is it a program of this user that listens there?
+#[cfg(target_os = "linux")]
+fn is_ours(port: u16) -> bool {
+    let me = std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m));
+    me.is_ok_and(|me| std::fs::read_to_string("/proc/net/tcp").is_ok_and(|all| listener(&all, port) == Some(me)))
+}
+/// (Tor doesn't share its port there, and one that has ended is noticed by `runs`.)
+#[cfg(not(target_os = "linux"))]
+fn is_ours(_: u16) -> bool {
+    true
+}
+
+/// The user whose program listens on this port of 127.0.0.1, by what /proc/net/tcp says.
+#[cfg(any(target_os = "linux", test))]
+fn listener(all: &str, port: u16) -> Option<u32> {
+    let here = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
+    let of = |line: &str| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        (f.get(1) == Some(&here.as_str()) && f.get(3) == Some(&"0A")).then(|| f.get(7)?.parse().ok())?
+    };
+    all.lines().find_map(of)
 }
 
 fn home() -> PathBuf {
@@ -190,7 +260,9 @@ fn unpack(packed: impl Read, files: &[&str], mut put: impl FnMut(&str, &[u8]) ->
 
 /// Starts the Tor of this window; `own` is the folder that goes when the window closes.
 pub fn start(own: PathBuf) {
-    let Some(port) = port() else { return };
+    if port().is_none() {
+        return;
+    }
     {
         let mut s = lock(&STATE);
         if s.busy || s.ready {
@@ -202,7 +274,7 @@ pub fn start(own: PathBuf) {
         // What it learned about the network last time is kept: it connects in 3 seconds then
         // instead of 8. (Nothing in there says what was visited.)
         let known = home().join("data");
-        let mut why = run(&known, port);
+        let mut why = run(&known, &own);
         if why == Err(TAKEN) {
             // Another window is using that. A copy will do.
             let copy = own.join("tor");
@@ -213,7 +285,7 @@ pub fn start(own: PathBuf) {
                     let _ = std::fs::copy(f.path(), copy.join(name));
                 }
             }
-            why = run(&copy, port);
+            why = run(&copy, &own);
         }
         *lock(&STATE) = State { error: Some(why.err().unwrap_or("Tor has stopped").into()), ..Default::default() };
     });
@@ -221,15 +293,28 @@ pub fn start(own: PathBuf) {
 
 const TAKEN: &str = "taken";
 
+/// Has it choose a port by itself. (Nobody can know that one in time to be there first; the
+/// command line is for every user of this computer to read.)
+fn settings(own: &Path) -> io::Result<PathBuf> {
+    let file = own.join("torrc");
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    how.open(&file)?.write_all(b"SocksPort 127.0.0.1:auto\n")?;
+    Ok(file)
+}
+
 /// Returns when it has ended.
-fn run(data: &Path, port: u16) -> Result<(), &'static str> {
+fn run(data: &Path, own: &Path) -> Result<(), &'static str> {
     const FAILED: &str = "Tor could not be started";
     let program = program().ok_or(FAILED)?;
     std::fs::create_dir_all(data).map_err(|_| FAILED)?;
-    let none = data.join("none");
+    std::fs::create_dir_all(own).map_err(|_| FAILED)?;
+    let (settings, none) = (settings(own).map_err(|_| FAILED)?, data.join("none"));
     let mut c = Command::new(&program);
-    c.arg("--ignore-missing-torrc").arg("-f").arg(&none).arg("--defaults-torrc").arg(&none);
-    c.args(["--ClientOnly", "1", "--AvoidDiskWrites", "1", "--Log", "notice stdout", "--SocksPort", &format!("127.0.0.1:{port}"), "--DataDirectory"]).arg(data);
+    c.arg("-f").arg(&settings).arg("--defaults-torrc").arg(&none);
+    c.args(["--ClientOnly", "1", "--AvoidDiskWrites", "1", "--Log", "notice stdout", "--DataDirectory"]).arg(data);
     // If this window ends without a word, so does Tor.
     c.args(["__OwningControllerProcess", &std::process::id().to_string()]);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -239,9 +324,17 @@ fn run(data: &Path, port: u16) -> Result<(), &'static str> {
     c.env("LD_LIBRARY_PATH", program.parent().unwrap_or(Path::new("/")));
     let mut child = c.spawn().map_err(|_| FAILED)?;
     let said = child.stdout.take().ok_or(FAILED)?;
-    *lock(&RUNNING) = Some(child);
+    *lock(&RUNNING) = Some(Running { program: child, port: None });
     for line in BufReader::new(said).lines().map_while(Result::ok) {
-        if let Some(n) = connected(&line) {
+        if let Some(port) = listens(&line) {
+            if let Some(t) = lock(&RUNNING).as_mut().filter(|_| is_ours(port)) {
+                t.port = Some(port);
+            }
+        } else if let Some(n) = connected(&line) {
+            if n == 100 && runs().is_none() {
+                stop();
+                return Err(FAILED);
+            }
             *lock(&STATE) = State { busy: n < 100, percent: n, ready: n == 100, error: None };
         } else if line.contains("another Tor process is running") {
             stop();
@@ -252,22 +345,26 @@ fn run(data: &Path, port: u16) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The port on which it takes requests, if this line says so.
+fn listens(line: &str) -> Option<u16> {
+    line.split_once("Opened Socks listener connection (ready) on 127.0.0.1:")?.1.trim().parse().ok()
+}
+
 /// How far it has got, in percent, if this line says so.
 fn connected(line: &str) -> Option<u64> {
     line.split_once("Bootstrapped ")?.1.split_once('%')?.0.parse().ok()
 }
 
 pub fn stop() {
-    if let Some(mut c) = lock(&RUNNING).take() {
-        let _ = c.kill();
-        let _ = c.wait();
+    if let Some(mut t) = lock(&RUNNING).take() {
+        let _ = t.program.kill();
+        let _ = t.program.wait();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -303,6 +400,42 @@ mod tests {
         assert_eq!(connected("Dec 24 15:53:12.000 [notice] Bootstrapped 45% (requesting_descriptors): Asking for relay descriptors"), Some(45));
         assert_eq!(connected("Dec 24 15:53:16.000 [notice] Bootstrapped 100% (done): Done"), Some(100));
         assert_eq!(connected("Dec 24 15:53:09.582 [notice] Opened Socks listener connection (ready) on 127.0.0.1:9461"), None);
+        assert_eq!(listens("Dec 24 15:53:09.582 [notice] Opened Socks listener connection (ready) on 127.0.0.1:9461"), Some(9461));
+        assert_eq!(listens("Dec 24 15:53:09.582 [notice] Opening Socks listener on 127.0.0.1:0"), None);
+    }
+
+    #[test]
+    fn whose_port_it_is_is_known() {
+        let all = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1F90 0100007F:9999 01 00000000:00000000 00:00000000 00000000  1000        0 5 1 0 100 0 0 10 0
+   1: 0200007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 6 1 0 100 0 0 10 0
+   2: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 65534        0 7 1 0 100 0 0 10 0";
+        if cfg!(target_endian = "little") {
+            assert_eq!((listener(all, 8080), listener(all, 8081)), (Some(65534), None));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            assert!(is_ours(l.local_addr().unwrap().port()));
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_not_encrypted_is_known_by_its_real_host() {
+        for (from, to) in [
+            ("http://a.test/x?y#z", "https://a.test/x?y#z"),
+            ("HTTP://a.test:8080", "https://a.test:8080/"),
+            ("http://localhost:x@a.test/", "https://localhost:x@a.test/"),
+            ("http://127.0.0.1@a.test/", "https://127.0.0.1@a.test/"),
+            ("http://x.onion:y@a.test/", "https://x.onion:y@a.test/"),
+            ("http://a.test/.onion", "https://a.test/.onion"),
+            ("http:\\\\a.test\\@x.onion/", "https://a.test/@x.onion/"),
+        ] {
+            assert_eq!(encrypted(from).as_deref(), Some(to), "{from}");
+        }
+        for as_it_is in ["https://a.test/", "http://x.onion/", "http://a:b@x.onion:81/", "http://localhost/", "http://127.0.0.1:80/", "about:blank", "wolf://localhost/start", ""] {
+            assert_eq!(encrypted(as_it_is), None, "{as_it_is}");
+        }
     }
 
     #[test]

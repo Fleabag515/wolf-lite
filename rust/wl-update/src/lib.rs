@@ -251,7 +251,18 @@ pub fn unique_path(dir: &Path, prefix: &str) -> std::path::PathBuf {
 /// The file that should be replaced to update this install. Normally the
 /// running exe; for an AppImage the exe lives inside a read-only mount, and the
 /// real file is named by `$APPIMAGE`.
+///
+/// This is the place it was started from, as found out at the first call, which has to come
+/// early: once an update has put another file there, Linux names the file this process came
+/// from, "...old (deleted)", which can be neither started nor updated.
 pub fn running_binary() -> std::io::Result<std::path::PathBuf> {
+    static FOUND: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if let Some(p) = FOUND.get() {
+        return Ok(p.clone());
+    }
+    find_running_binary().map(|p| FOUND.get_or_init(|| p).clone())
+}
+fn find_running_binary() -> std::io::Result<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         let p = std::path::PathBuf::from(p);
         if p.is_file() {
@@ -551,8 +562,14 @@ pub fn confirm_healthy(data_dir: &Path, binary: &Path) {
 
 /// Start `binary` detached from this process (it survives us exiting).
 pub fn spawn_detached(binary: &Path, args: &[&str]) -> std::io::Result<()> {
+    spawn_detached_with(binary, args, &[])
+}
+
+/// The same with something in its environment. Every user of the computer can read the command
+/// line of a program, but only its own user can read that.
+pub fn spawn_detached_with(binary: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(binary);
-    cmd.args(args);
+    cmd.args(args).envs(env.iter().copied());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

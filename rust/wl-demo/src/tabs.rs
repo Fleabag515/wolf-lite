@@ -207,7 +207,7 @@ impl TabMemory {
 
     /// Nothing is kept on disk any more.
     pub fn forget_file(&mut self) {
-        let _ = std::fs::remove_file(path());
+        crate::remove_kept(&path());
         self.written = None;
     }
 }
