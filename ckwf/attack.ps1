@@ -412,6 +412,28 @@ function Get-AllTabs([int]$Port) { @(1..6 | ForEach-Object { try { (Get-Api $Por
 try {
     [SmokeWindows]::Follow()
 
+    # All that is open in the WolfLite that has this port, once that is $Count; and it is only one
+    function Test-Opened([string]$What, [int]$Port, [string[]]$Urls) {
+        $all = Wait-Until 60 { $u = @(Get-AllTabs $Port).url; @($Urls | Where-Object { $x = $_; @($u | Where-Object { $_ -eq $x }).Count -eq 1 }).Count -eq $Urls.Count }
+        $run = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $wolf -and $_.CommandLine -notmatch '--private \d' })
+        Check $What ($all -and $run.Count -eq 1) "running $($run.Count); tabs $(@(Get-AllTabs $Port | ForEach-Object { "$($_.win)/$($_.url)" }) -join ' ')"
+        if ($run.Count -eq 1) { $script:last = [Diagnostics.Process]::GetProcessById($run[0].ProcessId); $null = $script:last.Handle }
+    }
+
+    if ($Only -match 'ending') {
+        foreach ($order in 'close, then three', 'one, then close, then two', 'three, then close') { foreach ($way in 'X', 'api') { foreach ($rep in 1..8) { Part "ENDING $order $way $rep" {
+            Use-NewData ("en" + [guid]::NewGuid().ToString('N').Substring(0, 6)); $env:WOLFLITE_PORT = $port = Get-FreePort; $one = Start-Wolf 'en'; $null = Wait-Runs $one 'en'; Wait-Loop $port; Start-Sleep 2
+            $n = @{ 'close, then three' = 0; 'one, then close, then two' = 1; 'three, then close' = 3 }[$order]
+            $all = @(); for ($q = 1; $q -le $n; $q++) { $all += Start-Wolf "en$q" @("https://z$q.invalid/") }
+            Start-Sleep -Milliseconds (40 * ($rep - 1))
+            if ($way -eq 'X') { [SmokeWindows]::Close($one.Id, 'WolfLite') } else { $null = Get-Api $port '/api/window/close' }
+            for ($q = $n + 1; $q -le 3; $q++) { $all += Start-Wolf "en$q" @("https://z$q.invalid/") }
+            $after = @(($n + 1)..3 | Where-Object { $_ -le 3 -and $_ -gt $n } | ForEach-Object { "https://z$_.invalid/" })
+            if ($after) { Test-Opened "ending [$order] $way ${rep}: what was asked for after the close is open" $port $after } else { Start-Sleep 12 }
+            $run = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $wolf }).Count
+            Note "ENDING $order / $way / $rep : first $(if ($one.HasExited) { "ended $($one.ExitCode)" } else { 'stays' }); starts $(($all | ForEach-Object { if ($_.HasExited) { $_.ExitCode } else { 'runs' } }) -join ','); running $run; open $(@(Get-AllTabs $port).url -like '*//z*'); printed $(($all | ForEach-Object { Get-Printed $_ }) -join ' ' -replace '\s+', ' ')"
+        } } } }
+    }
     if ($Only -match 'loaded') {
         foreach ($s in 5, 12, 20, 40) { Part "LOADED $s" {
             Use-NewData "l$s"; $site = New-Site '127.0.0.1' 0 $html; $url = "http://127.0.0.1:$($site.Port)/page"
@@ -575,12 +597,10 @@ try {
                 $n = 0; if ($port) { $null = Wait-Until 20 { @(@(Get-AllTabs $port).url -like '*same*').Count -ge 6 }; $n = @(@(Get-AllTabs $port).url -like '*same*').Count }
                 Check "same moment ${r}: one runs, all addresses are there" ($left.Count -eq 1 -and $n -eq 6 -and $codes -eq '0,0,0,0,0') "left $($left.Count), codes $codes, tabs $n"
                 $null = Get-Api $port '/api/window/close'
-                # three more in the moment it closes
                 $more = 1..3 | ForEach-Object { Start-Wolf "closing$r-$_" @("https://again$_.invalid/") }
-                $null = Wait-Until 60 { $left[0].HasExited -and @($more | Where-Object { -not $_.HasExited }).Count -le 1 }
-                $l2 = @($more | Where-Object { -not $_.HasExited })
-                $n = 0; if ($l2.Count -eq 1) { $port = Wait-Runs $l2[0] "closing$r"; $null = Wait-Until 20 { @(@(Get-AllTabs $port).url -like '*again*').Count -ge 3 }; $n = @(@(Get-AllTabs $port).url -like '*again*').Count }
-                Check "closing ${r}: one runs, all three addresses are there" ($l2.Count -eq 1 -and $n -eq 3) "left $($l2.Count), codes $(($more | Where-Object { $_.HasExited }).ExitCode -join ','), tabs $n"
+                $want = 1..3 | ForEach-Object { "https://again$_.invalid/" }
+                Test-Opened "closing ${r}: one runs, all three addresses are there" 8090 $want
+                Note "CLOSING $r first $(if ($left[0].HasExited) { 'ended' } else { 'stays' }); codes $(($more | Where-Object { $_.HasExited }).ExitCode -join ',')"
                 Remove-Rest
             }
         }
@@ -644,13 +664,6 @@ try {
         }
     }
 
-    # All that is open in the WolfLite that has this port, once that is $Count; and it is only one
-    function Test-Opened([string]$What, [int]$Port, [string[]]$Urls) {
-        $all = Wait-Until 60 { $u = @(Get-AllTabs $Port).url; @($Urls | Where-Object { $x = $_; @($u | Where-Object { $_ -eq $x }).Count -eq 1 }).Count -eq $Urls.Count }
-        $run = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $wolf -and $_.CommandLine -notmatch '--private \d' })
-        Check $What ($all -and $run.Count -eq 1) "running $($run.Count); tabs $(@(Get-AllTabs $Port | ForEach-Object { "$($_.win)/$($_.url)" }) -join ' ')"
-        if ($run.Count -eq 1) { $script:last = [Diagnostics.Process]::GetProcessById($run[0].ProcessId); $null = $script:last.Handle }
-    }
     if ($Only -match 'early') {
         foreach ($rep in 1..10) { Part "EARLY X as soon as it is seen, then three starts at once ($rep)" {
             Use-NewData "e3-$rep"; $env:WOLFLITE_PORT = $port = Get-FreePort; $one = Start-Wolf 'e3'; $null = [Ck]::Seen($one.Id, 'WolfLite', 60000)
@@ -697,9 +710,10 @@ try {
             foreach ($at in 2, 30, 55) { while ($t.Elapsed.TotalSeconds -lt $at) { Start-Sleep -Milliseconds 100 }; See-Start "lim-$at" @("https://at$at.invalid/"); Check "limit: at $at s exit 0" ($saw -eq 'exit 0') $saw }
             while ($t.Elapsed.TotalSeconds -lt 62) { Start-Sleep -Milliseconds 100 }; $late = Start-Wolf 'lim-62' @('https://at62.invalid/')
             Start-Sleep 5.5; $late2 = Start-Wolf 'lim-67' @('https://at67.invalid/')
+            Start-Sleep 14; [SmokeWindows]::Close($late.Id, "WolfLite can't start"); [SmokeWindows]::Close($late2.Id, "WolfLite can't start"); $null = $late.WaitForExit(9000); $null = $late2.WaitForExit(9000)
             Test-Opened 'limit: the three accepted ones are open' $port @('https://at2.invalid/', 'https://at30.invalid/', 'https://at55.invalid/')
             Start-Sleep 5
-            foreach ($q in @($late, 62), @($late2, 67)) { $p = $q[0]; $w = [SmokeWindows]::Titles($p.Id) -contains "WolfLite can't start"; if ($w) { [SmokeWindows]::Close($p.Id, "WolfLite can't start") }; $null = $p.WaitForExit(9000)
+            foreach ($q in @($late, 62), @($late2, 67)) { $p = $q[0]; $w = (Get-Printed $p) -match 'does not answer'
                 $open = @(Get-AllTabs $port).url -contains "https://at$($q[1]).invalid/"; Note "LIMIT at $($q[1]): message=$w exit=$($p.ExitCode) open=$open"; Check "limit: at $($q[1]) told or open, never both or none" (($p.ExitCode -eq 0) -eq $open -and ($w -ne $open)) }
             [SmokeWindows]::Close($one.Id, 'WolfLite'); Test-Closes $one
         }
