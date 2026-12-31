@@ -253,6 +253,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent-solid); }
 }
 .switch input:checked + .slider { background: var(--accent-solid); }
 .switch input:checked + .slider::before { transform: translateX(12px); }
+.switch input:disabled { cursor: default; }
+.switch input:disabled + .slider { opacity: .45; }
 .switch input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* segmented:  <div class="segmented" role="group"><button aria-pressed="true">A</button><button>B</button></div> */

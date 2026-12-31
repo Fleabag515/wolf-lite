@@ -371,6 +371,7 @@
       <div class="list-row-main">
         <div class="list-row-title">Restart WolfLite to apply this</div>
         <div class="list-row-meta" id="ss-restart-meta" role="status">The websites you have open come back. Downloads that are still running stop.</div>
+        <div class="list-row-meta" id="ss-restart-out" hidden>You will be signed out of websites.</div>
       </div>
       <button class="btn btn-sm" id="ss-restart-now">Restart now</button>
     </div>
@@ -660,6 +661,7 @@ $('save').onclick = async () => {
     if (!d.supported) return;
     popups = d.popups_stay;
     on.checked = d.on_close;
+    $('ss-restart-out').hidden = !d.on_close;   // (a restart closes WolfLite too)
     say(closeMeta, d.error ? 'Not saved: ' + d.error : d.failed ? `Not cleared when WolfLite started: ${d.failed}. Use the button above` : base, d.error || d.failed);
   };
   show(await api('/api/site-data'));
