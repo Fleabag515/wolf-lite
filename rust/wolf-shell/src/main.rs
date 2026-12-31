@@ -47,6 +47,8 @@ mod downloads_linux;
 mod drag_linux;
 #[cfg(target_os = "linux")]
 mod scheme_linux;
+#[cfg(target_os = "linux")]
+mod shown_linux;
 mod popup_guard;
 mod shortcuts;
 mod toolbar;
@@ -122,6 +124,7 @@ fn with_bridge<'a>(
     proxy: Teller,
     guard: std::rc::Rc<popup_guard::Guard>,
     server: wl_demo::ServerHandle,
+    shown: shown_linux::Shown,
 ) -> WebViewBuilder<'a> {
     let (token, open) = (token.to_string(), std::sync::Arc::new(()));
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
@@ -130,10 +133,10 @@ fn with_bridge<'a>(
         }
         let Some((i, path, one)) = from_script(req.body(), &token, &open) else { return };
         let proxy = proxy.clone();
-        // The webview reports the real URL of the page that sent this message; the
-        // page cannot forge it. It is the origin the server checks.
+        // The page cannot forge this. It is the origin the server checks. (Not the address that
+        // comes with the message: that may be of a page that was only asked for.)
         let origin = {
-            let u = req.uri().to_string();
+            let u = shown.borrow();
             u.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default()
         };
         server.answer_later(wl_demo::Request::from_page(path, origin), move |r| {
@@ -322,6 +325,42 @@ impl TabEntry {
         #[cfg(target_os = "linux")] // (there is no other way there)
         self.guard.ran();
         let _ = self.webview.evaluate_script(js);
+    }
+
+    /// Back, forward or reload, by the engine itself. (A script in the page would do nothing
+    /// if the page may run none or its process is gone.)
+    fn act(&self, action: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            let page = self.webview.webview();
+            match action {
+                "back" => page.go_back(),
+                "fwd" => page.go_forward(),
+                _ => page.reload(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use wry::WebViewExtWindows;
+            let done = unsafe {
+                self.webview.controller().CoreWebView2().and_then(|c| match action {
+                    "back" => c.GoBack(),
+                    "fwd" => c.GoForward(),
+                    _ => c.Reload(),
+                })
+            };
+            if let Err(e) = done {
+                eprintln!("WolfLite: {action} in tab {}: {e}", self.id);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = self.webview.evaluate_script(match action {
+            "back" => "history.back()",
+            "fwd" => "history.forward()",
+            _ => "location.reload()",
+        });
     }
 
     fn show(&mut self, visible: bool) {
@@ -528,6 +567,8 @@ fn main() {
         server.open_first(url);
     }
 
+    #[cfg(target_os = "linux")]
+    allow_more_files();
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -759,6 +800,19 @@ fn count_start(asked: &launch::Asked, runs: bool) -> Option<String> {
     }
 }
 
+/// As many open files as the system lets this process have. It usually starts with fewer (1024),
+/// and if it runs out of them the web engine ends the whole program.
+#[cfg(target_os = "linux")]
+fn allow_more_files() {
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < l.rlim_max {
+            l.rlim_cur = l.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
+}
+
 /// Says why, and ends. A new version that never gets further has to make room for the previous one.
 fn could_not_start(asked: &launch::Asked, why: &std::io::Error) -> ! {
     let data = wl_demo::data_dir();
@@ -904,6 +958,9 @@ impl Win {
             id: proxy.win,
             backdrop,
             spare: None,
+            spare_token: String::new(),
+            spare_gone: Default::default(),
+            spare_used: Default::default(),
             spare_due: Instant::now() + Duration::from_secs(2),
             spare_until: Instant::now() + READY_FOR,
             server,
@@ -995,8 +1052,12 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     let builder = engine(WebViewBuilder::with_web_context(&mut context));
     #[cfg(not(target_os = "linux"))]
     let builder = builder.with_url(&url);
+    let only = url.clone();
     let chrome = attach(
         builder
+            // It never shows anything else: a website in its place could draw a false address bar.
+            .with_navigation_handler(move |to| to == only)
+            .with_new_window_req_handler(|_| false)
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
             .with_initialization_script(&format!("{}window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", port_for_scripts(), state.id, state.server.marks_bar())),
@@ -1009,12 +1070,15 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         drag_linux::install(&chrome);
         // (The scheme can only be registered once there is a webview, and has to be before
         // the first one loads anything.)
-        scheme_linux::install(&chrome, &url, &state.server);
+        scheme_linux::install(&chrome, &url, &state.server, Default::default(), |_| {});
         chrome.load_url(&url)?;
     }
     #[cfg(windows)]
     {
-        toolbar::say_when_gone(&chrome, state.proxy.clone());
+        let proxy = state.proxy.clone();
+        toolbar::when_gone(&chrome, move || {
+            let _ = proxy.send_event(wl_demo::ShellCommand::ToolbarGone);
+        });
         if private {
             addons::protect(&chrome);
         }
@@ -1043,12 +1107,14 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     );
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, token, state.proxy.clone(), guard.clone(), server.clone());
+    #[cfg(target_os = "linux")]
+    let shown = shown_linux::Shown::default();
+    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, token, state.proxy.clone(), guard.clone(), server.clone(), #[cfg(target_os = "linux")] shown.clone());
+    let loads = on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone(), guard.clone());
     #[cfg(not(target_os = "linux"))] // (there tab_events_linux.rs does it)
-    let builder = builder.with_navigation_handler(encrypted_only(id, state.proxy.clone(), guard.clone()));
+    let builder = builder.with_navigation_handler(encrypted_only(id, state.proxy.clone(), guard.clone())).with_on_page_load_handler(loads).with_url(url); // (Linux: below)
     let webview = attach(
         builder
-            .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
@@ -1058,8 +1124,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_initialization_script(&packed!("dim.js").text())
             .with_initialization_script(&packed!("youtube.js").text())
             .with_initialization_script(&if cfg!(windows) { packed!("stores.js").text() } else { String::new() })
-            .with_document_title_changed_handler(move |title| server.page_title(id, &title))
-            .with_on_page_load_handler(on_page_load(id, dim_key(state.dim, state.dim_media), state.proxy.clone(), state.server.clone(), guard.clone())),
+            .with_document_title_changed_handler(move |title| server.page_title(id, &title)),
         window,
         &state.container,
     )?;
@@ -1067,16 +1132,32 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         // A page that changed its own address (YouTube going to the next video) counts as a
         // visit; a jump within the page only changes the tab's address.
-        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        let (win, opens, moves, settles) = (state.id, state.server.clone(), state.server.clone(), state.server.clone());
+        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), move || settles.tab_settled(id));
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
     {
-        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        use shown_linux::News;
+        let (win, opens, server) = (state.id, state.server.clone(), state.server.clone());
+        // (wry's own handler for pages that load would give the address that was asked for last.)
+        scheme_linux::install(&webview, url, &state.server, shown.clone(), move |news| match news {
+            News::Page(url) => loads(wry::PageLoadEvent::Started, url.to_string()),
+            News::Loaded(url) => loads(wry::PageLoadEvent::Finished, url.to_string()),
+            News::Moved { before, now, loaded } => {
+                if let Some(visit) = address_change(before, now) {
+                    server.page_loads(id, now, !(visit && loaded)); // (else it is one once it has loaded)
+                }
+            }
+            News::Settled => server.tab_settled(id),
+            News::StillTo(url) => server.tab_goes_to(id, url),
+            News::SetsOut => {}
+        });
+        tab_events_linux::install(&webview, guard.clone(), shown, move |url| opens.open_in_new_tab(win, url));
         blocking_linux::install(&webview);
+        // (Not `with_url`: there wry lets one page load at a time, over all tabs. The others wait
+        // until it has finished, and for good if its tab is closed before that.)
+        webview.load_url(url)?;
     }
     Ok((webview, guard))
 }
@@ -1169,6 +1250,7 @@ const READY_FOR: Duration = Duration::from_secs(5 * 60);
 /// (it takes up some 20 MB).
 fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
     let now = Instant::now();
+    drop_dead(state);
     if now > state.spare_until {
         if state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(state.id, s.id)) {
             state.spare = None;
@@ -1178,7 +1260,15 @@ fn keep_ready(window: &tao::window::Window, state: &mut ShellState) {
     }
 }
 
+/// The tab that is kept ready goes if its page's process has ended.
+fn drop_dead(state: &mut ShellState) {
+    if state.spare_gone.get() && state.spare.as_ref().is_some_and(|s| state.server.tab_not_needed(state.id, s.id)) {
+        state.spare = None;
+    }
+}
+
 fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
+    drop_dead(state);
     if state.spare.is_some() {
         return;
     }
@@ -1188,6 +1278,19 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
         let mut ready = TabEntry::new(id, made);
         ready.show(false);
         ready.rest(true);
+        (state.spare_gone, state.spare_used) = Default::default();
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let (gone, used, proxy) = (state.spare_gone.clone(), state.spare_used.clone(), state.proxy.clone());
+            toolbar::when_gone(&ready.webview, move || {
+                gone.set(true);
+                // It was opened just before the engine said so: its page is loaded again, once.
+                if used.take().is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id: id, url: port::own_base() + "/start" });
+                }
+            });
+        }
+        state.spare_token = token;
         state.spare = Some(ready);
         state.server.tab_is_ready(state.id, id);
     }
@@ -1344,6 +1447,11 @@ struct ShellState {
     backdrop: Backdrop,
     /// The next new tab, made already and out of sight, so that it is there at once.
     spare: Option<TabEntry>,
+    spare_token: String,
+    /// The process its page was in has ended. (Nobody would see that until it is opened.)
+    spare_gone: std::rc::Rc<std::cell::Cell<bool>>,
+    /// When it was opened, if it was.
+    spare_used: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
     /// Not before, and not after.
     spare_due: Instant,
     spare_until: Instant,
@@ -1456,7 +1564,15 @@ fn handle_command(
             }
             state.active = tab_id;
             // A new tab: the one that was kept ready for it.
-            if let Some(ready) = state.spare.take_if(|s| s.id == tab_id) {
+            if let Some(mut ready) = state.spare.take_if(|s| s.id == tab_id) {
+                if state.spare_gone.get() {
+                    // Its page's process has ended in the meantime: it would stay empty.
+                    match open_tab(tab_id, &(port::own_base() + "/start"), &state.spare_token.clone(), true, window, state) {
+                        Ok(made) => ready = TabEntry::new(tab_id, made),
+                        Err(e) => eprintln!("WolfLite: tab {tab_id} is empty: {e}"),
+                    }
+                }
+                state.spare_used.set(Some(Instant::now()));
                 tabs.insert(tab_id, ready);
                 state.spare_due = Instant::now() + Duration::from_secs(1);
                 state.spare_until = Instant::now() + READY_FOR;
@@ -1465,6 +1581,10 @@ fn handle_command(
             for e in tabs.values_mut() {
                 e.show(e.id == tab_id || state.split_right == Some(e.id));
             }
+            // On Linux a tab out of sight doesn't take on another size: it would still have the
+            // one from before split view ended, or before the window grew.
+            #[cfg(target_os = "linux")]
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             // Keys go to the tab you switched to. After Ctrl+W in a page, focus would
             // otherwise stay on the closed page and the next Ctrl+W would do nothing.
             if let Some(e) = tabs.get(&tab_id) {
@@ -1571,14 +1691,16 @@ fn handle_command(
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 entry.guard.expect(&url);
-                // (a website may not send itself there, and a script would do it in its name)
+                state.server.tab_goes_to(tab_id, &url);
+                // (by the engine, not a script in the page, whose process may be gone; on Linux
+                // it has to be known that this is WolfLite, and not the page)
                 #[cfg(target_os = "linux")]
-                if own_page(&url).is_some() {
-                    scheme_linux::send_to(&entry.webview, &url);
-                    return;
+                let sent = scheme_linux::send_to(&entry.webview, &url);
+                #[cfg(not(target_os = "linux"))]
+                let sent = entry.webview.load_url(&url);
+                if let Err(e) = sent {
+                    eprintln!("WolfLite: tab {tab_id} can't go there: {e}");
                 }
-                let js = format!("location.href = {};", js_str(&url));
-                let _ = entry.webview.evaluate_script(&js);
             }
         }
 
@@ -1603,14 +1725,11 @@ fn handle_command(
 
         wl_demo::ShellCommand::TabAction { tab_id, action } => {
             if let Some(entry) = tabs.get(&tab_id) {
-                let js = match action.as_str() {
-                    "back" => "history.back()",
-                    "fwd" => "history.forward()",
-                    "reload" => "location.reload()",
-                    _ => return,
-                };
+                if !["back", "fwd", "reload"].contains(&action.as_str()) {
+                    return;
+                }
                 entry.guard.expect("");
-                let _ = entry.webview.evaluate_script(js);
+                entry.act(&action);
             }
         }
 
@@ -1655,7 +1774,7 @@ fn handle_command(
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
                     let (win, server) = (state.id, state.server.clone());
-                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {});
+                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {}, || {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }

@@ -106,6 +106,7 @@
                overflow: hidden; white-space: nowrap; font-size: var(--fs-base); color: var(--text-3);
                -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
   .omni-view b { color: var(--text); font-weight: var(--fw-regular); }
+  .omni-sec.loading ~ .omni-field b { color: inherit; }
   .omni.has-view:not(:focus-within) .omni-view { display: flex; }
   #star { width: 28px; height: 28px; margin-right: 2px; border-radius: var(--radius-full); }
   #star.starred { color: var(--accent); }
@@ -578,7 +579,15 @@ function show(d) {
   renderTabs();
   if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
-  if (a) { setAddress(a.url); setSecurity(a.url); updateStar(a.url, news); }
+  // The address and the lock are those of the page that is there. What was asked for may be
+  // shown while it loads, but without a lock: the page that is there can keep it from coming.
+  // (Not WolfLite's own pages: they come at once, and a website would look like one of them.)
+  if (a) {
+    const to = a.going_to && !isInternal(a.going_to) ? a.going_to : '';
+    setAddress(to || a.url);
+    setSecurity(a.url, !!to || !a.there && !isInternal(a.url));
+    updateStar(a.url, news);
+  }
   const sp = tabs.some(t => t.split);
   $('splitbtn').classList.toggle('is-on', sp);
   $('splitbtn').setAttribute('aria-pressed', sp);
@@ -757,10 +766,11 @@ function setAddress(url) {
     omni.classList.add('has-view');
   } catch { omni.classList.remove('has-view'); }
 }
-function setSecurity(url) {
+function setSecurity(url, loading) {
   const el = $('sec');
   let cls = 'internal', ic = 'search', tip = 'WolfLite page';
-  if (!isInternal(url)) {
+  if (loading) { cls = 'loading'; ic = 'more'; tip = 'Loading'; }
+  else if (!isInternal(url)) {
     if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
     else if (url.startsWith('http://')) { cls = 'insecure'; ic = 'alert'; tip = 'Connection is not secure'; }
     else if (url.startsWith('chrome-extension://')) { cls = 'other'; ic = 'extensions'; tip = 'A page of an add-on'; }
@@ -1176,12 +1186,41 @@ document.addEventListener('drop', async (e) => {
   const t = tabs.find(t => t.id === id) || ((await api('/api/tabs?id=' + id)).tabs || [])[0];
   if (!t || !canMark(t.url)) return;
   if (!at) return starTab(t, spot);
-  const page = pageOf(t), had = (await mark('check', { url: page.url })).id;
+  keepAt(pageOf(t), at);
+});
+// Bookmarks a page in that place of the bar.
+async function keepAt(page, at) {
+  const had = (await mark('check', { url: page.url })).id;
   const made = had ? {} : await mark('add', { ...page, ...(at.into ? { in: at.into.dataset.id } : { before: at.before ? at.before.dataset.id : 0 }) });
   if (made.error) return notAdded($('star'), made.error);
   await loadMarks();
   if (had) showWhere(had);
-});
+}
+// Anything else that is dragged here comes from a page or another program. Left alone, the engine
+// would show a link in place of the toolbar, or run it here if it is a script. A web address
+// opens in a new tab on the strip and becomes a bookmark on the bar; the rest is refused.
+// (What nobody above has taken, so this comes last. Text may go into the address bar.)
+function overOther(e) {
+  const t = e.target.closest ? e.target : document.body;
+  if (e.defaultPrevented || t.closest('input, textarea')) return;
+  e.preventDefault();
+  const spot = !isOurs(e) && !dragged && e.dataTransfer.types.includes('text/uri-list') && t.closest('#strip, #marks');
+  if (!spot) return void (e.dataTransfer.dropEffect = 'none');
+  const at = spot.id === 'marks' && dropAt(e);
+  if (e.type !== 'drop') {
+    if (at && e.type === 'dragenter') markOver = e.target;
+    return at ? showDrop(at) : unmark();
+  }
+  markOver = null;
+  unmark();
+  let url = '';
+  try { url = new URL(e.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(l => l && l[0] !== '#')).href; } catch {}
+  if (!canMark(url)) return;
+  if (!at) return void api('/api/tabs/new?url=' + encodeURIComponent(url));
+  const title = new DOMParser().parseFromString(e.dataTransfer.getData('text/html'), 'text/html').body.textContent.trim();
+  keepAt(pageOf({ url, title }), at);
+}
+for (const what of ['dragenter', 'dragover', 'drop']) window.addEventListener(what, overOther);
 // It is bookmarked already: the bar shows for a moment where.
 function showWhere(id) {
   const top = marks.find(b => b.id === id || b.items && seek(id, b.items)), m = top && $('marklist').querySelector(`[data-id="${top.id}"]`);

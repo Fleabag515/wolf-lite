@@ -176,6 +176,11 @@ impl Guard {
             s.expected = Some(Instant::now());
         }
     }
+    /// Was it sent somewhere, and hasn't set out for there yet?
+    #[cfg(windows)]
+    pub fn expects(&self) -> bool {
+        self.s.borrow().expected.is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+    }
     /// It is sent there because the page asked for the same without encryption.
     #[cfg(not(target_os = "linux"))]
     pub fn instead(&self, url: &str) {

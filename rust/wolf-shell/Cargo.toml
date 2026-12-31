@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+libc = "0.2"
 soup = { package = "soup3", version = "0.5" }
 url = "2"
 # (the versions wry uses)

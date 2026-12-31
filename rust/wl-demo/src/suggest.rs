@@ -98,7 +98,7 @@ mod tests {
         HistoryEntry { url: url.into(), title: title.into(), ts: NOW - days_ago * 86_400 }
     }
     fn tab(id: u64, url: &str, title: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: title.into(), active, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win: 1, url: url.into(), title: title.into(), active, split: false, asleep: false, title_url: String::new(), playing: None, there: true, going_to: None, going_since: None }
     }
     fn urls(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.url.as_str()).collect()
