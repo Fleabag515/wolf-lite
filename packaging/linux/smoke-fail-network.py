@@ -646,7 +646,7 @@ def certificates():
             run(f"ca -batch -config ca.conf -keyfile ca.key -cert ca.pem -in {name}.csr -out {name}.pem -startdate {day(start)} -enddate {day(stop)}")
         made[name] = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         made[name].load_cert_chain(f"{d}/{name}.pem", f"{d}/{name}.key")
-    open(d + "/hosts", "w").write(f"127.0.0.1 localhost\n{SITE} secure.test\n{OTHER} insecure.test\n")
+    open(d + "/hosts", "w").write(f"127.0.0.1 localhost\n{SITE} secure.test site.test fine.test ad.doubleclick.net\n{OTHER} insecure.test\n")
     # What only this WolfLite sees: our authority is trusted, and our names lead to us
     sees = f"mount --bind {d}/ca.pem /etc/ssl/certs/ca-certificates.crt && mount --bind {d}/hosts /etc/hosts && exec \"$@\""
     return made, next(([*u, "sh", "-c", sees, "sh"] for u in (["unshare", "-m"], ["unshare", "-rm"]) if not subprocess.run([*u, "sh", "-c", sees, "sh", "true"], capture_output=True).returncode), None)
@@ -992,23 +992,25 @@ def proxies():
 
 @group
 def the_ad_block_rules():
-    PAGES["/ads"] = "<title>ADS</title><img src=http://ad.doubleclick.net/x.gif><script src=http://ad.doubleclick.net/x.js></script><img src=http://fine.test/fine.gif>"
-    PAGES["/ads-later"] = "<title>ADS</title><script>setTimeout(()=>{for(const h of ['ad.doubleclick.net','fine.test'])new Image().src='http://'+h+'/later.gif'},300)</script>"
+    private = certificates()[1]  # (for its hosts file, by which these names lead to us)
+    if not private:
+        return skip("ads-first-page, -blocked, -corrupt, -no-folder", "needs a mount namespace of its own (unshare -m), for a hosts file")
+    PAGES["/ads"] = f"<title>ADS</title><img src=http://ad.doubleclick.net:{PORT}/x.gif><script src=http://ad.doubleclick.net:{PORT}/x.js></script><img src=http://fine.test:{PORT}/fine.gif>"
+    PAGES["/ads-later"] = f"<title>ADS</title><script>setTimeout(()=>{{for(const h of ['ad.doubleclick.net','fine.test'])new Image().src='http://'+h+':{PORT}/later.gif'}},300)</script>"
     ads = lambda: sum("doubleclick" in h for h, _ in asked)
     fine = lambda: sum("fine.test" in h for h, _ in asked)
-    proxy = {"http_proxy": W, "https_proxy": W, "no_proxy": NO_SITE}
 
     def blocks(w):
         """(did the page run, was the ad asked for)"""
         until(lambda: glob.glob(w.data + "/webview/filters/*"), 10)
         w.page("a")
         a, f = ads(), fine()
-        w.open("http://site.test/ads-later")
+        w.open(f"http://site.test:{PORT}/ads-later")
         ran = until(lambda: fine() > f, 8)
         time.sleep(.5)
         return bool(ran), ads() - a
     a, f = ads(), fine()
-    w = Wolf("http://site.test/ads", **proxy)
+    w = Wolf(f"http://site.test:{PORT}/ads", run=private)
     until(lambda: fine() > f)
     time.sleep(.5)
     check("ads-first-page", "ads are blocked on the very first page already", fine() > f and ads() == a, (fine() - f, ads() - a))
@@ -1018,14 +1020,14 @@ def the_ad_block_rules():
     kept = [f for f in glob.glob(w.data + "/webview/filters/**", recursive=True) if os.path.isfile(f)]
     for f in kept:
         open(f, "wb").write(os.urandom(5000))
-    w = Wolf(data=w.data, **proxy)
+    w = Wolf(data=w.data, run=private)
     time.sleep(1)
     r = blocks(w)
     check("ads-corrupt", "compiled rules that are damaged are made anew", kept and r == (True, 0), (kept, r))
     w.quit("ads-corrupt-end")
     shutil.rmtree(w.data + "/webview/filters")
     open(w.data + "/webview/filters", "w").write("in the way")
-    w = Wolf(data=w.data, **proxy)
+    w = Wolf(data=w.data, run=private)
     r = blocks(w)
     check("ads-no-folder", "with a file in the way of their folder, ads are still blocked", r == (True, 0), (r, w.said()[-200:]))
     w.quit("ads-no-folder-end")
