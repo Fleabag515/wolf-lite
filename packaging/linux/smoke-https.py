@@ -109,6 +109,16 @@ def answer(s, scheme, host, path, method, heads):
         body += f"<div onclick='window.open({to},1,\"width=300,height=300\")' style='position:fixed;inset:0;background:#ddd'>click</div>"
     elif u.path == "/blank-popup":
         body += f"<div onclick='const w=window.open(\"about:blank\",1,\"width=300,height=300\");w.location={to}' style='position:fixed;inset:0;background:#ddd'>click</div>"
+    elif u.path == "/shop" and host == "good.example":  # (leads to its other name, where the page wants this one over http)
+        code, more = "301 Moved", f"Location: https://other.example{path}\r\n"
+    elif u.path == "/shop":
+        body += f"<script>setTimeout(()=>{{location.href='http://good.example{path}'}},{q['after']})</script>"
+    elif u.path == "/self":
+        body += f"<script>if(location.protocol=='https:')setTimeout(()=>{{location.href='http://good.example/self'}},5200)</script>"
+    elif u.path == "/holds":  # asks whether you want to leave
+        body += f"<script>onbeforeunload=e=>{{e.preventDefault();return 'x'}}</script><a href={to} style='position:fixed;inset:0;background:#ddd;font-size:90px'>click</a>"
+    elif u.path == "/own-frames":  # goes to an address while its frames go to this computer
+        body += f"<script>setTimeout(()=>{{location.href={to}}},{q['after']});for(let i=0;i<20;i++)setTimeout(()=>{{const f=document.createElement('iframe');f.src='{HERE}/in?'+i;document.body.append(f)}},300+i)</script>"
     elif u.path == "/noreferrer":
         body += f'<a rel=noreferrer href={to} style="position:fixed;inset:0;background:#ddd;font-size:90px">click</a>'
     elif u.path == "/sandbox":  # (no script can run in it)
@@ -206,7 +216,7 @@ def in_plain(part): return [p for p in plain if part in p[1]]
 
 # ---------------------------------------------------------------- WolfLite
 class App:
-    def __init__(self, data, *args):
+    def __init__(self, data, *args, no_run=False):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -214,6 +224,8 @@ class App:
         env = {k: v for k, v in os.environ.items() if k.lower() not in ("wolflite_port", "wolflite_hidden", "all_proxy", "http_proxy", "https_proxy", "no_proxy")}
         env |= {"HOME": run, "http_proxy": PROXY, "https_proxy": PROXY, "no_proxy": "127.0.0.1,nosuch.example", "WOLFLITE_DATA_DIR": data, "XDG_RUNTIME_DIR": run,
                 "WOLFLITE_TEST_HTTP": str(self.port), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
+        if no_run:
+            del env["XDG_RUNTIME_DIR"]
         self.log = open(run + "/log", "w+")
         self.p = subprocess.Popen([*wrap, BIN, *args], env=env, stdout=self.log, stderr=subprocess.STDOUT)
         if "--private-window" in args:  # (takes any port, and says which)
@@ -359,6 +371,8 @@ try:
         time.sleep(0.5)
         a.go(j, "http://other.example/typed-there")
         check("a page that keeps the tab: its address is back", until(lambda: a.tab(j)["url"] == "https://good.example/stays", 6) and a.attempt() is None, (a.tab(j), a.attempt()))
+        a.go(j, "https://other.example/typed-there")
+        check("also if https was typed", a.tab(j)["url"] == "https://other.example/typed-there" and until(lambda: a.tab(j)["url"] == "https://good.example/stays", 6), a.tab(j))
         a.close_tab(j)
         check("nothing of that was sent without encryption", not plain, plain)
 
@@ -371,6 +385,36 @@ try:
         w = a.warning(a.open("https://good.example/spin"), 15)
         n = len([s for s in secure if "/spin" in s[1]])
         check("also if the address is another one each time", w.get("why") == "back" and w.get("host") == "good.example" and n <= 4, (w, n))
+        for after in (0, 300, 1100):
+            before = len(secure)
+            w = a.warning(a.open(f"http://good.example/shop?after={after}"), 15)
+            n = len([s for s in secure[before:] if "other.example/shop" in s[1]])
+            check(f"one that leads to another name of its, where the page jumps back after {after} ms", (w.get("why"), w.get("host")) == ("back", "good.example") and n <= 3, (w, n))
+        w = a.warning(a.open("http://good.example/self"), 25)
+        n = len([s for s in secure if "/self" in s[1]])
+        check("one that takes 5 s each time", w.get("why") == "back" and n <= 3, (w, n))
+        for host, why in (("silent", "slow"), ("closes", "refused")):
+            hop = "https://other.example/jump?to=" + quote(f"http://{host}.example/", safe="")
+            w = a.warning(a.open("https://good.example/redirect?to=" + quote(hop, safe="")))
+            check(f"a redirect to a page that jumps to where there is nothing ({host}): the warning", w.get("why") == why, w)
+        for host, why in (("silent", "slow"), ("closes", "refused")):
+            for wait in (0.7, 2.5):
+                j = a.open("https://good.example/holds?to=" + quote(f"http://{host}.example/", safe=""))
+                a.titled(j, "https good.example/holds")
+                time.sleep(0.7)
+                click()
+                time.sleep(wait)
+                check("the page asks whether you want to leave, and is there meanwhile", a.tab(j)["url"].startswith("https://good.example/holds"), a.tab(j))
+                x("mousemove", 716, 519, "click", 1)  # ("Leave Page")
+                w = a.warning(j)
+                check(f"agreed after {wait} s ({host}): the warning, without asking again", w.get("why") == why and a.titled(j, "No secure connection"), (w, a.tab(j)))
+        shot("agreed")
+        leaks = []
+        for i in range(10):
+            j = a.open(f"https://good.example/own-frames?after={300 + i * 2}&to=" + quote(f"http://third.example/slips{i}", safe=""))
+            leaks.append(a.titled(j, f"https third.example/slips{i}"))
+            a.close_tab(j)
+        check("frames from this computer don't get a page past it", all(leaks) and not plain, (leaks, plain))
         b = a.open("http://auth.example/")
         time.sleep(4.5)
         check("one that asks for a password for a while: no warning", "insecure" not in a.tab(b)["url"], a.tab(b))
@@ -465,9 +509,25 @@ try:
     print(f"      ({len(in_plain('/race'))} of 10 requests were sent, and their answers dropped)")
 
     # ---------------------------------------------------------------- what is opened as it is
-    for address, title in ((HERE + "/port", "http here/port"), ("http://router/x", "http router/x"), ("http://10.1.2.3/x", "http 10.1.2.3/x")):
-        a.go(t, address)
-        check(f"{address} is opened as it is", a.titled(t, title), a.tab(t))
+    # (Those in one tab, one after another: WebKit's filter stays on, and has to leave them alone.)
+    a.go(t, "http://closes.example/filter-on")
+    a.warning(t)
+    a.go(t, HERE + "/port")
+    check("an address with a port is opened as it is", a.titled(t, "http here/port"), a.tab(t))
+    sent = len(plain)
+    for host in ("router", "router.", "nas.local", "a.b.internal", "x.test", "a.localhost", "me:pw@router", "10.1.2.3", "172.16.0.1", "172.31.2.3", "192.168.1.1", "169.254.1.1", "[fd00::1]", "[fe80::1]", "[::ffff:10.0.0.1]"):
+        a.go(t, f"{HERE}/jump?to=" + quote(f"http://{host}/x", safe=""))
+        check(f"http://{host}/ is opened as it is", until(lambda: a.tab(t)["title"].startswith("http ") and a.tab(t)["title"].endswith("/x"), 6), a.tab(t))
+        a.go(t, HERE + "/port")
+        a.titled(t, "http here/port")
+    check("and is asked for just so", len(plain) - sent == 15, plain[sent:])
+    sent = len(plain)
+    for host in ("172.32.0.1", "172.15.0.1", "11.0.0.1", "192.169.1.1", "local.example", "router.evil.example", "router@evil.example", "10.1.evil.example", "[2001:db8::1]"):
+        a.go(t, f"{HERE}/jump?to=" + quote(f"http://{host}/x", safe=""))
+        check(f"http://{host}/ is not", bool(a.warning(t)), a.tab(t))
+        a.go(t, HERE + "/port")
+        a.titled(t, "http here/port")
+    check("and nothing was sent there without encryption", len(plain) == sent, plain[sent:])
     a.go(t, HERE + "/form?to=" + quote("http://closes.example/form-target", safe=""))
     check("a form arrives with what is in it", a.titled(t, "http closes.example/form-target") and in_plain("form-target")[0] == ("POST", "http://closes.example/form-target", "a=typed"), (a.tab(t), in_plain("form-target")))
 
@@ -520,6 +580,13 @@ try:
     time.sleep(1)
     after = files()
     check("and nothing written down", before == after, [p for p in {*before, *after} if before.get(p) != after.get(p)])
+    if trusted:
+        shm, sent = set(os.listdir("/dev/shm")), len(plain)
+        app = a = App(DATA, "--private-window", "https://good.example/jump?to=" + quote("http://third.example/no-folder", safe=""), no_run=True)
+        check("nor is anything sent if there is no folder in memory for it", a.titled(1, "https third.example/no-folder") and len(plain) == sent, (a.tab(1), plain[sent:]))
+        new = [p for p in files() if "wolflite-https" in p and p not in after] + [f for f in os.listdir("/dev/shm") if f.startswith("wolflite-") and f not in shm]
+        check("and what is needed for that is not on the disk, or left in memory", not new, new)
+        a.end()
 finally:
     if app and app.p.poll() is None:
         if fails:
