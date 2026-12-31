@@ -634,6 +634,8 @@ pub struct Components {
     pub update: Mutex<UpdateState>,
     /// Channel to the native shell — None in the standalone demo server.
     pub shell_tx: Option<Sender<ShellCommand>>,
+    /// The window's event loop has run. Until then it is still starting.
+    loop_ran: std::sync::atomic::AtomicBool,
 }
 
 /// Something nobody can guess.
@@ -735,6 +737,7 @@ impl Components {
             ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
+            loop_ran: Default::default(),
         });
         // (Not in tests, where these would save and fetch in the middle of another one.)
         if comps.shell_tx.is_some() && !cfg!(test) {
@@ -800,8 +803,14 @@ impl Components {
 
     /// Does the window answer, and is it not about to close? What opens in a WolfLite that is about
     /// to end is lost. Who asked is told nothing until that has happened, and then runs itself.
+    ///
+    /// While it is still starting nobody can answer, however long that takes. It is about to stay
+    /// then, and what is opened waits until the window is there.
     fn is_staying(&self, patience: Duration) -> bool {
         let Some(tx) = &self.shell_tx else { return true };
+        if !self.loop_ran.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
         let (reply, staying) = mpsc::channel();
         let _ = tx.send(ShellCommand::Staying { reply });
         let said = staying.recv_timeout(patience);
@@ -2960,6 +2969,11 @@ impl ServerHandle {
         self.first.iter().map(|(win, id, url)| (*win, *id, url.clone(), self.comps.token_for(*id))).collect()
     }
 
+    /// The window's event loop runs: from now on no answer means that it hangs.
+    pub fn loop_runs(&self) {
+        self.comps.loop_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// You are using this window now.
     pub fn in_front(&self, win: u64) {
         self.comps.front.store(win, std::sync::atomic::Ordering::Relaxed);
@@ -3321,6 +3335,7 @@ pub(crate) mod tests {
         let (tx, rx) = mpsc::channel();
         let server = no_port(Some(tx));
         let opened = |s: &ServerHandle| String::from_utf8_lossy(&s.answer(&Request::new("/api/tabs")).body).contains("late.test");
+        server.loop_runs();
         // it hangs: nobody takes what is sent to the window
         let r = json_of(&server.answer(&Request::new(start)));
         assert!(r["wolflite"].is_null() && r["error"].is_string() && !opened(&server), "{r}");
@@ -3342,6 +3357,29 @@ pub(crate) mod tests {
         let r = json_of(&server.answer(&Request::new(start)));
         assert!(r["wolflite"].is_string() && opened(&server), "{r}");
         window.join().unwrap();
+    }
+
+    #[test]
+    fn a_window_that_is_still_starting_opens_it_later() {
+        use wl_channel::Command::Open;
+        let _turn = tabs::tests::turn();
+        let (tx, rx) = mpsc::channel();
+        let server = no_port(Some(tx));
+        let early = |n: u8| Some(format!("https://early.test/{n}"));
+        // Nobody takes what is sent to the window yet: that is not a window that hangs.
+        let asked = std::time::Instant::now();
+        assert!(server.told(Open { url: early(1), private: false }).is_ok());
+        let r = json_of(&server.answer(&Request::new("/api/window/start?private=0&url=https%3A%2F%2Fearly.test%2F2")));
+        assert!(r["wolflite"].is_string(), "{r}");
+        assert!(server.told(Open { url: early(3), private: true }).is_ok());
+        assert!(asked.elapsed() < Duration::from_secs(2), "at once: {:?}", asked.elapsed());
+        // All of it is there for the window, in that order, and nothing was asked.
+        let sent = rx.try_iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join("\n");
+        let at = |n| sent.find(&early(n).unwrap());
+        assert!(at(1).is_some() && at(1) < at(2) && at(2) < at(3) && !sent.contains("Staying"), "{sent}");
+        // Once it has run, silence does mean that.
+        server.loop_runs();
+        assert!(server.told(Open { url: early(4), private: false }).is_err());
     }
 
     /// Without a port at all.
@@ -3449,6 +3487,7 @@ pub(crate) mod tests {
         assert!(sent().contains("WindowClose"));
 
         // It opens once the window has said that it stays.
+        server.loop_runs();
         let (s, asker) = (server.clone(), std::thread::spawn({
             let s = server.clone();
             move || s.told(C::Open { url: Some("https://late.test/".into()), private: false })

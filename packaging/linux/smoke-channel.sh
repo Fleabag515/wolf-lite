@@ -108,6 +108,21 @@ if [ -n "$OLD" ]; then
   check "it closes" close 8391
 fi
 
+# It is started once more while the first is still on its way to its first window, which takes
+# longer than anybody waits for an answer. That is not one that hangs.
+mkdir "$T/site"; echo '<title>Slow start page</title>' > "$T/site/page"
+(cd "$T/site" && exec python3 -c 'import http.server as h; H = h.SimpleHTTPRequestHandler; H.extensions_map[""] = "text/html"; h.ThreadingHTTPServer(("127.0.0.1", 8393), H).serve_forever()') > /dev/null 2>&1 & OTHER=$!
+export WOLFLITE_TEST_HTTP=8392 WOLFLITE_PORT=8190
+WOLFLITE_SLOW_START=20 start
+until_ok 30 wolflite_on 8392 || { bad "slow start: it does not run"; cat "$T/log"; }
+timeout 15 "$BIN" http://127.0.0.1:8393/page > "$T/second.log" 2>&1
+check "slow start: a second start ends well" [ $? = 0 ]
+check "slow start: the first had no window yet" bash -c "! curl -s http://127.0.0.1:8392/api/tabs | grep -q 'Slow start page'"
+check "slow start: the page is open once it has one" until_ok 80 has 8392 /api/tabs 'Slow start page'
+check "slow start: it closes" close 8392
+kill $OTHER; wait $OTHER 2>/dev/null
+unset WOLFLITE_PORT
+
 # Another program on all addresses, as llama-swap does it.
 python3 -u -m http.server 8090 --bind 0.0.0.0 --directory "$T/run" > "$T/other.log" 2>&1 & OTHER=$!
 until_ok 20 curl -s -o /dev/null http://127.0.0.1:8090/ || bad "the other program did not start"
