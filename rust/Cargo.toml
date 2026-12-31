@@ -8,10 +8,22 @@ license = "MPL-2.0"
 version = "0.4.2"
 
 # Small and quick to load. WolfLite itself computes little; the web engine does the work.
-# ("z" instead of "s": 4 % smaller on Linux, 10 % on Windows, and it starts as fast. What gets
-# slower is measured in fractions of a millisecond, but for suggestions out of a very long history.)
 [profile.release]
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# What goes through long lists while you wait is built for speed instead; with "z" it is
+# slower than it was. These cost 9 KB on Linux and 22 on Windows. wl-search: address bar
+# suggestions. miniz_oxide: unpacking our own pages. serde_json, serde_core: long answers to
+# them (the history page). wl-adblock, adblock: not in the program, for the other edition.
+# If you add code that is run for every key or every request, measure it at "z" first.
+[profile.release.package]
+wl-search.opt-level = "s"
+serde_json.opt-level = "s"
+serde_core.opt-level = "s"
+miniz_oxide.opt-level = 3
+# (3, as "s" leaves it slower than "s" everywhere)
+wl-adblock.opt-level = 3
+adblock.opt-level = 3
