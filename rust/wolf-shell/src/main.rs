@@ -134,11 +134,10 @@ fn with_bridge<'a>(
     tab_id: u64,
     proxy: Teller,
     guard: std::rc::Rc<popup_guard::Guard>,
-    sound: std::rc::Rc<sound::Sound>,
     server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
-        if guard.heard(req.body()) || sound.heard(req.body()) {
+        if guard.heard(req.body()) {
             return;
         }
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
@@ -163,7 +162,6 @@ fn with_bridge<'a>(
     _tab_id: u64,
     _proxy: Teller,
     _guard: std::rc::Rc<popup_guard::Guard>, // (see tab_events.rs)
-    _sound: std::rc::Rc<sound::Sound>,
     _server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
     builder
@@ -979,7 +977,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), sound.clone(), server.clone());
+    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
     let builder = builder.with_navigation_handler(allowed);
     let webview = attach(

@@ -6,76 +6,85 @@
 // It speaks up at the start too, so that sound.rs knows it from those of a window opened later.
 // Where in doubt it isn't S: a speaker too many is better than one that is missing.
 //
-// The page must not be able to say so itself, or to hide its sound. The key stays in here, and
-// everything used was taken before the page's own scripts ran, so that it doesn't help to
-// replace it. (Not in here: anything that looks a method up later, such as on.add or forEach.)
+// This runs in a script world of its own: it sees the page's elements, but the page's scripts
+// can't reach it, its way to sound.rs or the functions it uses, not even through a frame. What
+// only they know of (media outside the page, shadow roots, WebAudio) comes from sound-page.js.
 (function () {
-  var KEY = "/*KEY*/", wk = window.webkit && window.webkit.messageHandlers, to = wk && wk.ipc;
-  if (!to || !window.HTMLMediaElement) return;
-  var send = to.postMessage.bind(to), run = Reflect.apply, ME = Math.random().toString(36).slice(2, 12) + ":", last = "", away = false;
-  function getter(of, name) { return Object.getOwnPropertyDescriptor(of.prototype, name).get; }
-  var M = HTMLMediaElement, paused = getter(M, "paused"), ended = getter(M, "ended"), muted = getter(M, "muted"), volume = getter(M, "volume"),
-      ready = getter(M, "readyState"), stream = getter(M, "srcObject"), tracks = getter(M, "audioTracks"), count = getter(AudioTrackList, "length");
-  var target = getter(Event, "target"), listen = EventTarget.prototype.addEventListener;
-  var add = Set.prototype.add, each = Set.prototype.forEach, drop = Set.prototype.delete, has = WeakSet.prototype.has, note = WeakSet.prototype.add;
-  var on = new Set(), known = new WeakSet(), audio = new Set(), any, loud, doubt;
+  var KEY = "/*KEY*/", to = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wlsound;
+  if (!to) return;
+  // (document.open(), or a frame's first address: it is the window that was there)
+  if (window.wlSound) return window.wlSound();
+  var ME = Math.random().toString(36).slice(2, 12) + ":", last = "", away = false, audio = 0;
+  var on = new Set(), known = new WeakSet();
+  var EVENTS = ["play", "playing", "pause", "ended", "emptied", "volumechange", "waiting"];
 
-  function tell(s) { if (!away && s !== last) send("wlsound" + KEY + ME + (last = s)); }
-  function media(el) {
-    if (run(paused, el, []) || run(ended, el, [])) return run(drop, on, [el]);
-    any = true;
-    if (run(stream, el, [])) return doubt = true;   // a camera or a call: its sound is often somewhere else
-    if (run(muted, el, []) || run(volume, el, []) === 0) return;
-    if (run(ready, el, []) > 2 && run(count, run(tracks, el, []), []) > 0) loud = true;
-    else doubt = true;                              // still loading, or a video without sound
-  }
-  function player(c) {
-    var s = run(state, c, []);
-    if (s === "running") doubt = true;
-    if (s === "closed") run(drop, audio, [c]);
+  function tell(s) { if (!away && s !== last) to.postMessage(ME + (last = s)); }
+  function now() {
+    var any = false, loud = false, doubt = audio > 0;
+    on.forEach(function (el) {
+      if (el.paused || el.ended) return on.delete(el);
+      any = true;
+      if (el.srcObject) return doubt = true;   // a camera or a call: its sound is often somewhere else
+      if (el.muted || el.volume === 0) return;
+      if (el.readyState > 2 && el.audioTracks.length > 0) loud = true;
+      else doubt = true;                       // still loading, or a video without sound
+    });
+    return loud ? "L" : doubt ? "?" : any ? "S" : "-";
   }
   function look() {
-    any = loud = doubt = false;
-    run(each, on, [media]);
-    run(each, audio, [player]);
-    tell(loud ? "L" : doubt ? "?" : any ? "S" : "-");
+    var s = now();
+    // (before it says that all is silent, it makes sure that there is nothing else)
+    if (s === "S" && last !== "S") { search(document); s = now(); }
+    tell(s);
   }
 
-  var EVENTS = ["play", "playing", "pause", "ended", "emptied", "volumechange", "waiting"];
-  // (also on the element itself: one that is not in the page is heard of nowhere else)
-  function seen(el) {
-    try { run(paused, el, []); } catch (x) { return; }   // (something else)
-    if (!run(has, known, [el])) {
-      run(note, known, [el]);
-      for (var i = 0; i < EVENTS.length; i++) run(listen, el, [EVENTS[i], function () { run(add, on, [el]); look(); }]);
+  function note(el) {
+    if (!(el instanceof HTMLMediaElement) && !("paused" in el && "audioTracks" in el)) return;   // (the second: one of a frame)
+    // (also on the element itself: one that is not in the page is heard of nowhere else)
+    if (!known.has(el)) {
+      known.add(el);
+      EVENTS.forEach(function (t) { el.addEventListener(t, heard); });
     }
-    run(add, on, [el]);
-    look();
+    on.add(el);
   }
-  for (var i = 0; i < EVENTS.length; i++) window.addEventListener(EVENTS[i], function (e) { seen(run(target, e, [])); }, true);
-  M.prototype.play = new Proxy(M.prototype.play, {
-    __proto__: null,
-    apply: function (play, el, args) { var r = run(play, el, args); seen(el); return r; },
-  });
-
-  // WebAudio counts from when something is connected to the way out.
-  if (window.AudioNode) {
-    var state = getter(BaseAudioContext, "state"), of = getter(AudioNode, "context"), Out = AudioDestinationNode, Offline = OfflineAudioContext, is = Function.prototype[Symbol.hasInstance];
-    AudioNode.prototype.connect = new Proxy(AudioNode.prototype.connect, {
-      __proto__: null,
-      apply: function (connect, node, args) {
-        var r = run(connect, node, args), c = run(is, Out, [args[0]]) && run(of, args[0], []);
-        if (c && !run(is, Offline, [c])) {
-          run(add, audio, [c]);
-          run(listen, c, ["statechange", look]);
-          look();
-        }
-        return r;
-      },
+  function heard(e) { note(e.target); look(); }
+  // Media events don't leave a shadow root.
+  function root(r) {
+    if (known.has(r)) return;
+    known.add(r);
+    ["play", "playing"].forEach(function (t) { r.addEventListener(t, heard, true); });
+    r.querySelectorAll("audio, video").forEach(note);
+  }
+  // (those that came with the page's HTML: sound-page.js doesn't hear of them)
+  function search(place) {
+    place.querySelectorAll("*").forEach(function (el) {
+      if (el.shadowRoot) { root(el.shadowRoot); search(el.shadowRoot); }
     });
   }
 
-  window.addEventListener("pagehide", function (e) { if (e.isTrusted) { tell("x"); away = true; } }, true);
-  window.addEventListener("pageshow", function (e) { if (e.isTrusted) { away = false; look(); } }, true);   // (also back to a page that was kept)
-  look();
+  // From sound-page.js: an element that may play one day, or one in a new shadow root.
+  function told(e) {
+    e.stopImmediatePropagation();
+    var el = e.submitter, r = el && el.getRootNode();
+    if (r instanceof ShadowRoot) root(r);
+    if (el) { note(el); look(); }
+  }
+  function webAudio(e) { e.stopImmediatePropagation(); audio += e.type === KEY + "on" ? 1 : -1; look(); }
+  function later() { if (last === "S") { search(document); look(); } }
+  function leave(e) { if (e.isTrusted) { tell("x"); away = true; } }
+  function back(e) { if (e.isTrusted) { away = false; look(); } }   // (also back to a page that was kept)
+  // (document.open() took all listeners away; adding one that is there does nothing)
+  (window.wlSound = function () {
+    last = "";
+    away = false;
+    EVENTS.forEach(function (t) { window.addEventListener(t, heard, true); });
+    window.addEventListener(KEY, told, true);
+    window.addEventListener(KEY + "on", webAudio, true);
+    window.addEventListener(KEY + "off", webAudio, true);
+    window.addEventListener("DOMContentLoaded", later, true);
+    window.addEventListener("load", later, true);
+    window.addEventListener("pagehide", leave, true);
+    window.addEventListener("pageshow", back, true);
+    look();
+  })();
 })();

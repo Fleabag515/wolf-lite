@@ -1,5 +1,5 @@
 //! Which tabs play sound, and muting them. The engine knows both, on Linux with some help from
-//! the page (assets/sound.js).
+//! the page (assets/sound.js and sound-page.js).
 
 use wl_demo::ServerHandle;
 
@@ -56,8 +56,6 @@ mod linux {
 
     /// What is known about the page that is there.
     pub struct Page {
-        /// Something no page can know.
-        key: String,
         /// The tab's webview and those of the small windows that its page opened: they share
         /// its scripts, and the way their messages take (tab_events_linux.rs).
         views: RefCell<Vec<WeakRef<WebView>>>,
@@ -71,24 +69,21 @@ mod linux {
 
     impl Page {
         pub fn new() -> Self {
-            Page { key: wl_demo::random_name(), views: RefCell::default(), said: RefCell::default(), next: Cell::new(0), waits: Cell::new(false) }
+            Page { views: RefCell::default(), said: RefCell::default(), next: Cell::new(0), waits: Cell::new(false) }
         }
     }
 
     impl Sound {
-        /// A message from a page. Is it one of sound.js?
-        pub fn heard(self: &Rc<Self>, message: &str) -> bool {
-            let Some(rest) = message.strip_prefix("wlsound") else { return false };
-            let Some(m) = rest.strip_prefix(self.page.key.as_str()) else { return true }; // (a page that tries)
-            let (Some((who, s)), mut said) = (m.split_once(':'), self.page.said.borrow_mut()) else { return true };
+        /// What sound.js says. (No page can: see `install`.)
+        fn heard(self: &Rc<Self>, message: &str) {
+            let (Some((who, s)), mut said) = (message.split_once(':'), self.page.said.borrow_mut()) else { return };
             match s.chars().next() {
                 Some('x') => drop(said.remove(who)),
                 Some(s) => said.entry(who.to_string()).or_insert_with(|| (self.page.next.replace(self.page.next.get() + 1), s)).1 = s,
-                None => return true,
+                None => return,
             }
             drop(said);
             self.settle();
-            true
         }
 
         /// The engine speaks up a few milliseconds before the script does: without waiting, each
@@ -111,10 +106,20 @@ mod linux {
         /// Hooks it up. False: this engine can't mute a tab.
         pub fn install(self: &Rc<Self>, webview: &wry::WebView) -> bool {
             let page = webview.webview();
-            // (in frames too, which wry's own way of adding a script leaves out)
+            // sound.js runs, and is heard, in a script world that the page's own scripts can't get
+            // into. (In frames too, which wry's own way of adding a script leaves out.)
             if let Some(m) = page.user_content_manager() {
-                let script = wl_demo::packed!("sound.js").text().replace("/*KEY*/", &self.page.key);
-                m.add_script(&UserScript::new(&script, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
+                const WORLD: &str = "wolflite";
+                let (key, all, start) = (wl_demo::random_name(), UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start);
+                let me = self.clone();
+                m.connect_script_message_received(Some("wlsound"), move |_, r| {
+                    if let Some(s) = r.js_value() {
+                        me.heard(&s.to_string());
+                    }
+                });
+                m.register_script_message_handler_in_world("wlsound", WORLD);
+                m.add_script(&UserScript::for_world(&wl_demo::packed!("sound.js").text().replace("/*KEY*/", &key), all, start, WORLD, &[], &[]));
+                m.add_script(&UserScript::new(&wl_demo::packed!("sound-page.js").text().replace("/*KEY*/", &key), all, start, &[], &[]));
             }
             self.watch(&page, 0);
             true
@@ -142,6 +147,13 @@ mod linux {
             let since = self.page.next.get();
             self.watch(view, since);
             tab.bind_property("is-muted", view, "is-muted").sync_create().build();
+            // If the tab closes first, nothing is left to unmute it with.
+            let small = view.downgrade();
+            tab.connect_destroy(move |_| {
+                if let Some(v) = small.upgrade() {
+                    v.set_is_muted(false);
+                }
+            });
             let me = self.clone();
             view.connect_destroy(move |view| {
                 me.page.views.borrow_mut().retain(|v| v.upgrade().is_some_and(|v| v != *view));

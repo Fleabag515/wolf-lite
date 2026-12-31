@@ -1,36 +1,55 @@
-// Runs the REAL assets/sound.js on a fake page. Run with:  node --test rust/wolf-shell/js-tests
+// Runs the REAL assets/sound.js and sound-page.js on a fake page. (In the engine they are in script
+// worlds of their own, which share the elements and events; that is tested in smoke-scheme.py.) Run with:  node --test rust/wolf-shell/js-tests
 const test = require("node:test");
 const assert = require("node:assert");
 const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const src = fs.readFileSync(path.join(__dirname, "..", "assets", "sound.js"), "utf8").replace("/*KEY*/", "k1");
+const read = (name) => fs.readFileSync(path.join(__dirname, "..", "assets", name), "utf8").replace("/*KEY*/", "k1");
+const src = read("sound.js"), helper = read("sound-page.js");
 
-// `heard()` gives what the script said since it was last asked, without the "wlsoundk1NAME:".
-function page() {
+// `heard()` gives what the script said since it was last asked, without the "NAME:".
+function page(scripts = [src, helper]) {
   const all = [];
   const ctx = vm.createContext({ all });
   vm.runInContext(`
     var window = globalThis, listeners = {};
-    window.webkit = { messageHandlers: { ipc: { postMessage(m) { all.push(m); } } } };
-    window.addEventListener = (type, f) => { (listeners[type] ??= []).push(f); };
-    window.EventTarget = class { on = {}; addEventListener(type, f) { (this.on[type] ??= []).push(f); } hear(e) { (this.on[e.type] ?? []).forEach(f => f(e)); } };
-    window.Event = class { constructor(type, target) { this.type = type; this._ = target; } get target() { return this._; } };
+    window.webkit = { messageHandlers: { wlsound: { postMessage(m) { all.push(m); } } } };
+    window.addEventListener = (type, f) => { const l = listeners[type] ??= []; if (!l.includes(f)) l.push(f); };
+    window.EventTarget = class { on = {}; addEventListener(type, f) { (this.on[type] ??= []).push(f); } hear(e) { (this.on[e.type] ?? []).forEach(f => f(e)); } dispatchEvent(e) { for (const f of listeners[e.type] ?? []) if (!e.stopped) f(e); } };
+    window.Event = class { constructor(type, target) { this.type = type; this._ = target; } get target() { return this._; } stopImmediatePropagation() { this.stopped = true; } };
+    window.SubmitEvent = class extends Event { constructor(type, { submitter }) { if (!(submitter instanceof HTMLElement)) throw new TypeError("no"); super(type); this.submitter = submitter; } };
+    window.Node = class extends EventTarget {
+      kids = []; parent = null;
+      appendChild(n) { this.kids.push(n); n.parent = this; return n; }
+      getRootNode() { return this.parent ? this.parent.getRootNode() : this; }
+      querySelectorAll(what) { return this.kids.flatMap(k => [k, ...k.querySelectorAll("*")]).filter(k => what === "*" || what.split(", ").includes(k.localName)); }
+    };
+    window.Element = class extends Node {
+      #name; constructor(name) { super(); this.#name = name; } get localName() { return this.#name; }
+      remove() { this.parent.kids.splice(this.parent.kids.indexOf(this), 1); this.parent = null; }
+      attachShadow({ mode }) { const r = new ShadowRoot(); r.host = this; if (mode === "open") this.shadowRoot = r; return r; }
+    };
+    window.HTMLElement = class extends Element {};
+    window.ShadowRoot = class extends Node {};
+    window.Document = class extends Node { createElement(name) { return name === "audio" || name === "video" ? new HTMLMediaElement({ attached: false }, name) : new HTMLElement(name); } createElementNS(ns, name) { return this.createElement(name); } };
+    window.document = new Document();
     window.AudioTrackList = class { constructor(n) { this.n = n; } get length() { return this.n; } };
     // One in the page is heard of by the window first (capture), one that isn't only by itself.
-    window.HTMLMediaElement = class extends EventTarget {
+    window.HTMLMediaElement = class extends HTMLElement {
       #s;
-      constructor(more = {}) { super(); this.#s = { paused: true, ended: false, muted: false, volume: 1, readyState: 4, srcObject: null, tracks: 1, attached: true, ...more }; }
+      constructor(more = {}, name = "video") { super(name); this.#s = { paused: true, ended: false, muted: false, volume: 1, readyState: 4, srcObject: null, tracks: 1, attached: true, ...more }; }
       get paused() { return this.#s.paused; }  get ended() { return this.#s.ended; }  get muted() { return this.#s.muted; }  get volume() { return this.#s.volume; }
       get readyState() { return this.#s.readyState; }  get srcObject() { return this.#s.srcObject; }  get audioTracks() { return new AudioTrackList(this.#s.tracks); }
       is(more) { Object.assign(this.#s, more); }
-      fire(type) { const e = new Event(type, this); if (this.#s.attached) (listeners[type] ?? []).forEach(f => f(e)); this.hear(e); }
+      fire(type) { const e = new Event(type, this); if (this.#s.attached) (listeners[type] ?? []).forEach(f => f(e)); this.hear(e); const r = this.getRootNode(); if (r instanceof ShadowRoot) r.hear(e); }
       play(...args) { if (this.broken) throw this.broken; this.is({ paused: false }); return this.promise ??= { started: this, args }; }
       pause() { this.is({ paused: true }); this.fire("pause"); }
       set(more) { this.is(more); this.fire("volumechange"); }
       autoplay() { this.is({ paused: false }); this.fire("play"); this.fire("playing"); return this; }
     };
+    window.Audio = function () { return document.createElement("audio"); };
     window.BaseAudioContext = class extends EventTarget {
       s = "running"; destination = new AudioDestinationNode(this);
       get state() { return this.s; }
@@ -41,13 +60,13 @@ function page() {
     window.AudioNode = class extends EventTarget { constructor(c) { super(); this.c = c; } get context() { return this.c; } connect(to) { if (!to) throw new TypeError("no"); return to; } };
     window.AudioDestinationNode = class extends AudioNode {};
   `, ctx);
-  vm.runInContext(src, ctx);
+  for (const s of scripts) vm.runInContext(s, ctx);
   let at = 0;
   const names = new Set();
   return {
     all, names,
     run: (js) => vm.runInContext(js, ctx),
-    heard() { const m = all.slice(at).map((s) => { const [, name, what] = /^wlsoundk1(\w+):(.)$/.exec(s); names.add(name); return what; }); at = all.length; return m.join(""); },
+    heard() { const m = all.slice(at).map((s) => { const [, name, what] = /^(\w+):(.)$/.exec(s); names.add(name); return what; }); at = all.length; return m.join(""); },
   };
 }
 
@@ -141,27 +160,72 @@ test("a page that goes says so, and speaks up again if it was kept", () => {
   assert.strictEqual(p.heard(), "L");
 });
 
-test("a page can't hide its sound, make some up, or get at the key", () => {
+test("media that isn't in the page and starts by itself", () => {
+  for (const make of ["new Audio()", "document.createElement('audio')", "document.createElementNS('x', 'video')"]) {
+    const p = page();
+    p.run("new HTMLMediaElement({ muted: true }).autoplay()");
+    assert.strictEqual(p.heard(), "-S");
+    p.run(`var a = ${make}; a.autoplay()`);
+    assert.strictEqual(p.heard(), "L", make);
+  }
   const p = page();
-  p.run(`var stolen = [], real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "muted").get;
-    var v = new HTMLMediaElement(), w = new HTMLMediaElement({ muted: true }), x = new HTMLMediaElement();
-    for (const [k, to] of Object.entries({ muted: true, paused: true, ended: true, volume: 0, readyState: 0, audioTracks: [], srcObject: null })) Object.defineProperty(HTMLMediaElement.prototype, k, { get() { return to; }, set() {} });
-    Object.defineProperty(AudioTrackList.prototype, "length", { get() { return 0; } });
-    Object.defineProperty(Event.prototype, "target", { get() { return null; } });
-    for (const C of [Set, WeakSet]) for (const k of ["add", "has", "delete", "forEach"]) if (C.prototype[k]) C.prototype[k] = function (...a) { stolen.push(a); };
-    Array.prototype.forEach = Reflect.apply = Function.prototype.call = Function.prototype.apply = Function.prototype.bind = function (...a) { stolen.push(a); };
-    EventTarget.prototype.addEventListener = (...a) => { stolen.push(a); };
-    Object.prototype.get = Object.prototype.apply = (...a) => { stolen.push(a); };
-    window.webkit.messageHandlers.ipc.postMessage = (m) => stolen.push(m);`);
-  p.run("w.is({ paused: false }); for (const t of ['play', 'playing']) { const e = new Event(t, w); for (const f of listeners[t]) f(e); }");
-  assert.strictEqual(p.heard(), "-S", "the real one is muted");
-  p.run("v.play()");
-  assert.strictEqual(p.heard(), "L", "and this one isn't");
-  p.run("v.is({ paused: true }); w.is({ paused: true }); { const e = new Event('pause', v); for (const f of listeners.pause) f(e); }");
-  assert.strictEqual(p.heard(), "-");
-  p.run(`for (const [k, to] of Object.entries({ muted: false, paused: false, ended: false, volume: 1, readyState: 4 })) Object.defineProperty(x, k, { get: () => to });
-    for (const e of [new Event("play", x), new Event("play", { paused: false }), new Event("play", null)]) for (const f of listeners.play) f(e);`);
-  assert.strictEqual(p.heard(), "", "nothing plays");
+  assert.strictEqual(p.run("var P = Audio; class Mine extends Audio {}; new Mine() instanceof HTMLMediaElement && document.createElement('b').localName === 'b'"), true);
+});
+
+test("media in shadow roots, closed ones too", () => {
+  for (const mode of ["open", "closed"]) {
+    const p = page();
+    p.run(`new HTMLMediaElement({ muted: true }).autoplay();
+      var host = document.appendChild(new HTMLElement("div")), root = host.attachShadow({ mode: "${mode}" }), a = root.appendChild(new HTMLMediaElement({ attached: false }))`);
+    assert.strictEqual(p.run("root instanceof ShadowRoot && root.host === host && root.kids.length === 1"), true, "nothing is left in it");
+    p.heard();
+    p.run("a.autoplay()");
+    assert.strictEqual(p.heard(), "L", mode);
+    p.run("a.pause()");
+    assert.strictEqual(p.heard(), "S");
+  }
+});
+
+test("shadow roots that came with the HTML are looked for before it says that all is silent", () => {
+  const p = page();
+  p.run(`var outer = document.appendChild(new HTMLElement("div")); outer.shadowRoot = new ShadowRoot();
+    var inner = outer.shadowRoot.appendChild(new HTMLElement("p")); inner.shadowRoot = new ShadowRoot();
+    var a = inner.shadowRoot.appendChild(new HTMLMediaElement({ attached: false })); a.autoplay()`);
+  assert.strictEqual(p.heard(), "-", "(the engine knows)");
+  p.run("new HTMLMediaElement({ muted: true }).autoplay()");
+  assert.strictEqual(p.heard(), "L");
+  p.run("a.pause()");
+  assert.strictEqual(p.heard(), "S");
+  p.run("a.autoplay()");
+  assert.strictEqual(p.heard(), "L", "from now on it hears of it");
+});
+
+test("the same window again: document.open(), or a frame's first address", () => {
+  const p = page();
+  p.run("new HTMLMediaElement({ muted: true }).autoplay()");
+  assert.strictEqual(p.heard(), "-S");
+  p.run("listeners = {}");
+  p.run(src);
+  assert.strictEqual(p.heard(), "S", "it says it again");
+  p.run("new HTMLMediaElement().autoplay()");
+  assert.strictEqual(p.heard(), "L", "and hears again, once");
+  assert.strictEqual(p.names.size, 1, "by the same name");
+});
+
+test("what the page replaces later doesn't change what sound-page.js tells", () => {
+  const p = page([helper]);
+  p.run(`var got = [], stolen = [], other = new HTMLMediaElement(), el = new HTMLMediaElement({ attached: false }), c = new AudioContext(), n = new AudioNode(c), host = new HTMLElement("div"), a;
+    for (const t of ["k1", "k1on", "k1off"]) window.addEventListener(t, (e) => got[got.length] = t === "k1" ? e.submitter : t);
+    const trap = function (...a) { stolen[stolen.length] = a; };
+    for (const k of ["add", "has", "delete", "forEach"]) Set.prototype[k] = trap;
+    Reflect.apply = Reflect.construct = Function.prototype.call = Function.prototype.apply = Function.prototype.bind = trap;
+    EventTarget.prototype.dispatchEvent = EventTarget.prototype.addEventListener = trap;
+    Element.prototype.remove = Node.prototype.appendChild = trap;
+    Object.defineProperty(Element.prototype, "localName", { get: trap });
+    Object.prototype.apply = Object.prototype.construct = trap;
+    window.SubmitEvent = window.Event = trap;`);
+  p.run("el.play(); a = document.createElement('audio'); host.attachShadow({ mode: 'closed' }); n.connect(c.destination)");
+  assert.strictEqual(p.run("got.length === 4 && got[0] === el && got[1] === a && got[2] instanceof HTMLElement && got[3] === 'k1on'"), true);
   assert.strictEqual(p.run("stolen.length"), 0);
 });
 
