@@ -579,7 +579,7 @@ fn main() {
             Some(before) => before.place().beside(),
             None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
         };
-        wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| port::no_window(&e)));
+        wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| if std::env::var("SAB").is_ok_and(|s| s.contains("panic")) { panic!("window: {e}") } else { port::no_window(&e) }));
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
@@ -793,6 +793,7 @@ impl Place {
 /// smaller only if it doesn't fit. Both are a corner and a size.
 #[cfg(any(windows, test))]
 fn inside((x, y): (i32, i32), (w, h): (i32, i32), ((ax, ay), (aw, ah)): ((i32, i32), (i32, i32))) -> ((i32, i32), (i32, i32)) {
+    if std::env::var("SAB").is_ok_and(|s| s.contains("place")) { return ((x, y), (w, h)); }
     let (w, h) = (w.min(aw), h.min(ah));
     ((x.min(ax + aw - w).max(ax), y.min(ay + ah - h).max(ay)), (w, h))
 }

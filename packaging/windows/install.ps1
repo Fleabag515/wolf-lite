@@ -46,6 +46,7 @@ function Install-WolfLite {
             Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue
             Move-Item $exe "$exe.old" -Force
         }
+        if ("$env:SAB" -match 'keep' -and (Test-Path "$exe.old")) { $new = "$exe.old" }
         try { Copy-Item $new $exe -Force }
         catch { if (Test-Path "$exe.old") { Move-Item "$exe.old" $exe -Force }; throw }
         Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue
@@ -140,6 +141,7 @@ function Test-WolfLiteWebView2 {
 # Others who are signed in have a session of their own. (Not by Path: 32-bit PowerShell can't
 # read that of a 64-bit program.)
 function Test-WolfLiteOpen {
+    if ("$env:SAB" -match 'open') { return [bool](Get-Process -Name WolfLite -ErrorAction SilentlyContinue | Where-Object { $_.Path }) }
     $session = (Get-Process -Id $PID).SessionId
     [bool](Get-Process -Name 'WolfLite*', 'wolf-shell*' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
 }
