@@ -44,10 +44,26 @@ curl -sf "$API/api/tabs/split?id=1" | grep -q '"ok":true' && ok "split view" || 
 curl -sf "$API/api/dim/set?on=1&strength=20" | grep -q '"level":20' && ok "dim api" || bad "dim api"
 curl -sf $API/api/import/scan >/dev/null && ok "import scan" || bad "import scan"
 curl -sf $API/api/update | grep -q '"current"' && ok "update api" || bad "update api"
+curl -sf $API/api/smartscreen | grep -q '"running":false.*"supported":false' && ok "no SmartScreen on Linux" || bad "SmartScreen on Linux"
+curl -sf "$API/api/smartscreen/set?on=1" | grep -q '"error":"only' && ! grep -qs '"smartscreen": true' "$WOLFLITE_DATA_DIR/settings.json" && ok "and it can't be switched on" || bad "SmartScreen switched on"
+for p in "smartscreen/set?on=1" restart; do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' $X "$API/api/$p")" = 403 ] && ok "$p closed to pages" || bad "$p open to pages"; done
 sleep 2
 kill -0 $PID 2>/dev/null && ok "shell still running" || bad "shell exited early"
 
 echo "--- tabs:"; tabs; echo
 import -window root "$SHOT" && ok "screenshot saved" || bad "screenshot"
-kill $PID 2>/dev/null; wait $PID 2>/dev/null
+
+# 5. "Restart now" (offered on Windows only): this one ends, and a new one has the tabs.
+curl -s $API/api/restart | grep -q '"restarting":true' && ok "restart accepted" || bad "restart refused"
+for i in $(seq 1 40); do kill -0 $PID 2>/dev/null || break; sleep 0.5; done
+kill -0 $PID 2>/dev/null && { bad "still there after a restart"; kill $PID; } || ok "it ended"
+wait $PID 2>/dev/null
+for i in $(seq 1 80); do curl -sf $API/api/tabs >/dev/null && break; sleep 0.5; done
+wait_for 25 '"url":"https://example.com' && ok "a new one has the tabs" || bad "no tabs after a restart"
+curl -s $API/api/update | grep -q '"updated":false' && ok "and doesn't speak of an update" || bad "speaks of an update"
+NEW=$(pgrep -f -- "^$BIN --after-update")
+curl -s $API/api/window/close >/dev/null
+for i in $(seq 1 20); do [ -n "$NEW" ] && kill -0 $NEW 2>/dev/null || break; sleep 0.5; done
+[ -n "$NEW" ] && kill $NEW 2>/dev/null
 [ "$FAILS" -eq 0 ] && echo "SMOKE OK" || { echo "SMOKE FAILED ($FAILS)"; exit 1; }

@@ -60,6 +60,32 @@ foreach ($i in 1..60) { if (Test-Open) { $open = $true; break }; Start-Sleep -Mi
 Check 'WolfLite opened' $open
 Check 'it runs from the install folder' ([bool](Get-Process | Where-Object { $_.Path -eq $installed }))
 
+# SmartScreen: off as it comes, on once it is chosen and WolfLite has restarted, and off again.
+# How the engine was started tells (its first process is the one without a --type).
+function Get-EngineStart {
+    foreach ($i in 1..40) {
+        $all = Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'"
+        $line = ($all | Where-Object { $_.CommandLine -like '*\WolfLite\webview*' -and $_.CommandLine -notlike '*--type=*' }).CommandLine -join ' '
+        if ($line) { return $line }
+        Start-Sleep -Milliseconds 500
+    }
+}
+function Restart-With([bool]$On) {
+    Invoke-RestMethod "http://127.0.0.1:8090/api/smartscreen/set?on=$([int]$On)" | Out-Null
+    Invoke-RestMethod 'http://127.0.0.1:8090/api/restart' | Out-Null
+    foreach ($i in 1..80) {
+        Start-Sleep -Milliseconds 500
+        try { if ((Invoke-RestMethod 'http://127.0.0.1:8090/api/smartscreen' -TimeoutSec 2).running -eq $On) { return $true } } catch { }
+    }
+    $false
+}
+Check 'SmartScreen is off as it comes' ((Get-EngineStart) -like '*msSmartScreenProtection*')
+Check 'switched on, WolfLite restarts by itself' (Restart-With $true)
+$start = Get-EngineStart
+Check 'and its engine is started without that switch' ($start -and $start -notlike '*msSmartScreenProtection*')
+Check 'switched off, it restarts again' (Restart-With $false)
+Check 'and SmartScreen is off again' ((Get-EngineStart) -like '*msSmartScreenProtection*')
+
 Install-From 'release'
 Check 'installing again while it is open works (the open copy is moved aside)' ((Test-Path $installed) -and (Test-Path "$installed.old") -and (Test-Open))
 
