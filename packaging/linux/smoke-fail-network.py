@@ -105,10 +105,10 @@ def limit(name, seconds=10):
     return min(seconds, 2.5) if name in KNOWN_FAILING else seconds
 
 
-def until(f, seconds=10, every=0.1):
+def until(f, seconds=10):
     end = time.time() + seconds
     while not (r := f()) and time.time() < end:
-        time.sleep(every)
+        time.sleep(0.1)
     return r
 
 
@@ -601,8 +601,11 @@ def pages_that_hold_on():
 # ---------------------------------------------------------------- what is typed
 @group
 def addresses_typed():
-    # (Everything goes to our own server, as a proxy: nothing is really looked up.)
-    w = Wolf(http_proxy=W, https_proxy=W, no_proxy=SITE)
+    # (Everything goes to our own servers, as a proxy: nothing is really looked up. The one for https lets it
+    # wait: were it turned away, the tab would be back at the page before at once.)
+    class Waits(Site):
+        def do_CONNECT(self): over.wait(20)
+    w = Wolf(http_proxy=W, https_proxy=f"http://{OTHER}:{serve(OTHER, Waits)[1]}", no_proxy=SITE)
     PAGES["/dir/page"] = "<title>DIR</title>x"
     i = w.open(W + "/dir/page")
     w.titled(i, "DIR")
@@ -611,13 +614,9 @@ def addresses_typed():
                              ("umlaut", "münchen.de", r"https?://(münchen|xn--mnchen-3ya)\.de(/|$)"), ("cyrillic", "пример.рф", r"https?://(пример\.рф|xn--e1afmkfd\.xn--p1ai)(/|$)"), ("capitals", "HTTP://EXAMPLE.COM/x", r"(?i)http://example\.com/x"),
                              ("question", "example.com?q=1", r"https?://example\.com/?\?q=1")):
         was = w.tab(i).get("url", "")
-        for _ in range(3):  # (now and then xdotool's keys don't arrive)
-            type_address(text)
-            # (as soon as it is seen: the proxy turns https away, and then the tab may be back where it was)
-            if now := until(lambda: (u := w.tab(i).get("url")) != was and u, 5, 0.01):
-                break
-        now = now or was
-        went = went and (now != was or name != "http-letters")
+        type_address(text)
+        now = until(lambda: (u := w.tab(i).get("url")) != was and u, 5) or was
+        went = went and now != was
         check("typed-" + name, f"{text}, typed as an address, opens that", re.match(want, now), now)
         w.close(i)
         i = w.open(W + "/dir/page")
