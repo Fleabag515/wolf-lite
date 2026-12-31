@@ -61,7 +61,7 @@ impl Addon {
     }
     /// Did you allow it, as it is now, in private windows?
     pub fn permitted(&self) -> bool {
-        !self.private_for.is_empty() && self.private_for == self.about.version
+        !self.private_for.is_empty() && (crate::own::broken("update") || self.private_for == self.about.version)
     }
     /// May it run there?
     pub fn in_private(&self) -> bool {
@@ -102,6 +102,7 @@ fn read_list(data: &Path) -> Option<Vec<Addon>> {
     if text.is_empty() { Some(Vec::new()) } else { serde_json::from_str(text).ok() }
 }
 
+pub fn all_on(data: &Path) -> Vec<Addon> { read_list(data).unwrap_or_default().into_iter().filter(|a| a.on).collect() }
 /// When the list was last changed.
 pub fn list_time() -> Option<SystemTime> {
     std::fs::metadata(data_dir().join("addons.json")).and_then(|m| m.modified()).ok()
@@ -158,6 +159,7 @@ fn private_store(data: &Path) -> PathBuf {
 
 /// Deletes what an add-on kept there. (Not there is as good.)
 fn forget_private_data(data: &Path, id: &str) -> Result<(), String> {
+    if crate::own::broken("data-stays") { return Ok(()); }
     let mut done = Ok(());
     for part in parts_of(id) {
         match std::fs::remove_dir_all(private_store(data).join(part)) {
@@ -231,6 +233,7 @@ pub fn keep_private_data(engine: &Path) {
 }
 fn keep_private_data_in(data: &Path, engine: &Path) {
     let ran = marked(engine).unwrap_or_default();
+    if crate::own::broken("other-left") { let _ = copy_dir(&profile(engine).join("Local Storage"), &private_store(data).join("Local Storage").join("all")); }
     for a in allowed(data).unwrap_or_default().iter().filter(|a| ran.contains(&a.key)) {
         for part in parts_of(&a.engine_id) {
             let (from, to) = (profile(engine).join(&part), private_store(data).join(&part));

@@ -326,6 +326,7 @@ fn forget(window: u32, tor: bool, beside: bool) {
             wl_demo::addons::keep_private_data(&dir);
             let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
         }
+        if free && wl_demo::own::broken("folder-left") { return; }
         if free && std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
             return;
         }
@@ -336,7 +337,7 @@ fn forget(window: u32, tor: bool, beside: bool) {
 /// both. A window that goes through Tor never has any, whatever else is said.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn engine_mode(private: bool, tor: bool, addons: bool) -> (bool, bool) {
-    let extensions = !tor && (!private || addons);
+    let extensions = (!tor || wl_demo::own::broken("tor")) && (!private || addons);
     (extensions, !extensions)
 }
 
@@ -350,7 +351,8 @@ fn engine_mode(private: bool, tor: bool, addons: bool) -> (bool, bool) {
 /// from.) The rest is what wry passes by itself.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn engine_args(private: bool, tor: Option<u16>) -> String {
-    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:9/");
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required");
+    if !wl_demo::own::broken("gallery") { args.push_str(" --apps-gallery-url=http://127.0.0.1:9/"); }
     if let Some(tor) = tor {
         // Everything goes to Tor, and only Tor looks up the names of sites. Where it isn't
         // running, nothing loads.
@@ -369,7 +371,7 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port());
     // With add-ons a private window's pages aren't in memory only, because the engine runs none
     // there: they are in its own folder, which is deleted when it closes.
-    let (extensions, incognito) = engine_mode(private, tor.is_some(), PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
+    let (extensions, incognito) = engine_mode(private, tor.is_some(), tor.is_some() || PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
     let mut args = engine_args(private, tor);
     // A test copy can be looked into with developer tools from outside.
     if let Some(port) = std::env::var("WOLFLITE_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()).filter(|_| is_test_copy()) {

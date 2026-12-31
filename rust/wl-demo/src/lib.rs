@@ -740,7 +740,7 @@ impl Components {
             memory: Mutex::new(memory),
             restarting: Default::default(),
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
-            addons: if is_private() && cfg!(windows) && tor::port().is_none() { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
+            addons: if is_private() && cfg!(windows) && (tor::port().is_none() || own::broken("tor")) { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             blocked: Default::default(),
             news: Default::default(),
@@ -1431,7 +1431,7 @@ impl Request {
     /// Where the port asks for the key (see [`own::ask_for_key_on_port`]), nothing is done or
     /// told without it, except as [`needs_key`] says.
     fn lacks_key(&self, asked: bool) -> bool {
-        asked && self.via == Via::Port && !self.key && needs_key(self.route(), PAGES_USE_HTTP, cfg!(windows) && !is_private())
+        !own::broken("key") && asked && self.via == Via::Port && !self.key && needs_key(self.route(), PAGES_USE_HTTP, cfg!(windows) && !is_private())
     }
 
     /// May it be answered, with a body of this size? `Ok(cors)` as in [`gate`].
@@ -2220,7 +2220,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         // Add-ons you have.
         "/api/addons" => {
-            let list = comps.addons.list.lock().unwrap().clone();
+            let list = if own::broken("button") && is_private() { addons::all_on(&data_dir()) } else { comps.addons.list.lock().unwrap().clone() };
             let list: Vec<_> = list
                 .iter()
                 .map(|a| {
@@ -3103,6 +3103,9 @@ impl ServerHandle {
     /// The add-ons the engine should have: its id for each, its folder, and whether it is on.
     pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool, bool)> {
         let a = &self.comps.addons;
+        if own::broken("engine") && is_private() && a.any() {
+            return addons::all_on(&data_dir()).iter().map(|x| (x.engine_id.clone(), data_dir().join("addons").join(&x.key), x.on, false)).collect();
+        }
         a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on, x.stale())).collect()
     }
 

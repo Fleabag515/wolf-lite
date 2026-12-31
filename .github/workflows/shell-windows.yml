@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  smoke:
+  build:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -54,39 +54,44 @@ jobs:
         working-directory: rust
         run: cargo build --release -p wolf-shell
 
-      - name: It runs without the C++ runtime being installed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: rust/target/release/wolf-shell.exe
+      - name: Unit tests of the add-on rules, on Windows
+        working-directory: rust
+        run: cargo test -p wl-demo
+
+  break:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rule: [none, engine, button, tor, data-stays, other-left, folder-left, update, optional, key, gallery, address]
+    env:
+      CK_BREAK: ${{ matrix.rule }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: exe
+          path: exe
+      - name: My own test
+        id: mine
+        continue-on-error: true
+        timeout-minutes: 20
+        run: python packaging/windows/ck.py exe/wolf-shell.exe
+      - name: The test of the branch
+        id: theirs
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 18
+        run: python packaging/windows/smoke-private.py exe/wolf-shell.exe
+      - name: Outcome
+        if: always()
         shell: bash
         run: |
-          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
-
-      - name: Start-up test
-        shell: pwsh
-        timeout-minutes: 20
-        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
-
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
-        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
-        shell: pwsh
-        timeout-minutes: 10
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
-
-      - name: Add-ons in private windows (only the allowed one, and only for as long)
-        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
-        timeout-minutes: 15
-        run: python packaging/windows/smoke-private.py rust/target/release/wolf-shell.exe
-
-      - name: Upload what it printed, its small data files and pictures of the desktop
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-smoke
-          path: |
-            out/**
-            !out/work/**
-          if-no-files-found: warn
-
-      # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
-      - name: Unit tests of the parts that are different on Windows
-        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
-        working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel
+          echo "OUTCOME ${{ matrix.rule }} mine=${{ steps.mine.outcome }} theirs=${{ steps.theirs.outcome }}"

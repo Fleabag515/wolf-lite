@@ -8,6 +8,8 @@
 
 use crate::load_json;
 
+/// SCRATCH ONLY, never to be merged: breaks one rule, to see its check go red.
+pub fn broken(n: &str) -> bool { std::env::var("CK_BREAK").is_ok_and(|v| v == n) }
 pub const SCHEME: &str = "wolf";
 /// What the address of each of them starts with, before the '/'.
 pub const BASE: &str = "wolf://localhost";
