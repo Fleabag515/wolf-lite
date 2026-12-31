@@ -188,6 +188,7 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 - **Import** bookmarks, with their folders, and history from Chrome, Edge, Brave, Vivaldi, Opera, Firefox and LibreWolf. On Linux this includes their Flatpak and Snap versions.
 - **One-click updates.** When there's a newer version, a small pop-up says what changed and an **Update** button stays in the toolbar. One click installs it whenever it suits you: WolfLite closes, opens again a few seconds later, and your tabs are back. WolfLite checks at most once a day and only installs an update whose signature matches a key built into the app. You can turn the check off in Settings.
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
+- **Warnings about dangerous sites and downloads** on Windows, from Microsoft Defender SmartScreen, if you switch them on in Settings → Safety checks. They're off by default, because Microsoft then receives information about what you open.
 - **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> next tab, <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd> that tab, <kbd>Ctrl</kbd>+<kbd>N</kbd> new window, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>F</kbd> find in page, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are.
 - **On Linux, WolfLite can be your default browser:** choose it in the system's settings under Default Apps, and links from other programs open in it.
 - **Links that open a new window open as tabs**, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups you didn't ask for are blocked.
@@ -202,12 +203,15 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 | The first 4 characters of a hash of the YouTube video ID, so the video itself stays private | When a YouTube video plays | Settings → SponsorBlock |
 | Requests for the thumbnails of videos you were watching, from YouTube's image server | When the start page shows Continue watching | Clear your history, or close WolfLite |
 | Requests to Mozilla's add-on catalogue, with no identifiers. For an add-on from the Chrome Web Store, to Google | When you open the Add-ons page, search there or add something. Once a day if you have add-ons, to look for newer versions: that one names the add-ons | Don't use add-ons; Settings → Updates turns off the daily check |
+| On Windows, only if you switch it on: information about the sites you visit and the files you download, with an identifier of your computer and roughly where it is, to Microsoft Defender SmartScreen. Well-known sites are left out | When you open or download them, except in a private window that hides your address | Off unless you turn it on in Settings → Safety checks |
 | In a private window on Windows: the names of the sites you open, to Cloudflare or Quad9, encrypted | When you open them there | Use a normal window |
 | In a private window that hides your address: everything, to the Tor network. The first time, one download from the Tor Project | Once you switch it on | Leave it off |
 | Whatever your add-ons send | Up to each add-on | Switch it off or remove it on the Add-ons page |
 | What you type in the address bar or the start page's search box, except web addresses, for search predictions from DuckDuckGo | As you type | Settings → Search |
 
 That's all. There's no telemetry, crash reporting or account. Websites can't read your history or bookmarks, and they can't change your settings: only the app itself can. The one exception is that YouTube's own pages can read the YouTube settings, which they need in order to apply them.
+
+WolfLite doesn't warn you about known phishing or malware sites unless you ask for it. On Windows you can turn on Microsoft Defender SmartScreen in Settings → Safety checks: Windows then checks sites and downloads against Microsoft's lists. It's off by default, a change takes effect after WolfLite restarts, and it's never on in a private window that hides your address. On Linux there are no such checks.
 
 ## Download
 
@@ -306,6 +310,7 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wolf-shell` | The browser window: tabs, split view, toolbar, updates, Start menu entry |
 | `rust/wl-demo` | What is behind the browser's own pages and settings (the name is historical) |
 | `rust/wl-demo/src/blocking.rs` | What is blocked: the list of ad and tracking networks (`assets/ad-networks.txt`) and its rules. The shell applies them to every request, before it's made |
+| `rust/wl-demo/src/reputation.rs` | Whether Microsoft Defender SmartScreen checks sites and downloads (Windows, off by default) |
 | `rust/wl-demo/src/tor.rs` | "Hide my address": gets the Tor Project's program and runs it for a private window |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |

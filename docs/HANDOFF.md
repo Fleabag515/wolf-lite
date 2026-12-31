@@ -417,6 +417,24 @@ Settings > Cookies and site data: a button, and a switch for when WolfLite close
   go on working, as the page promises (Microsoft doesn't say). Small windows of websites are WebView2's
   own there and stay open; if there was one, the next start clears once more.
 
+## 8d. SmartScreen (Windows)
+
+Settings > Safety checks: a switch, off by default; on Linux one line says that there is no such
+thing. The decisions are in `wl-demo/src/reputation.rs`, the engine's part in `main.rs` (`engine`,
+`set_reputation_checks`).
+
+- **It is decided when the engine starts**, by `--disable-features=msSmartScreenProtection`, so a
+  change needs a restart (`/api/restart`, the way an update does it). Without that flag SmartScreen is on.
+  `IsReputationCheckingRequired` is set as well, in case Microsoft drops the flag.
+- **All webviews in one folder must be started alike**, or the engine refuses to start. So private
+  windows with checks use `private-checked`, not `private`, and `runs()` is read once per process. A start
+  right after closing can meet the old engine: the first window is tried once more when that has ended.
+- **Never in Tor windows.**
+- **Windows was only ever compiled**, and the addition to `test-install.ps1` never run. To look at first:
+  what the address bar, the history and HTTPS first (8b) make of SmartScreen's warning page. If the engine
+  calls it an error page with an unknown error, a site that was tried with https first gets
+  WolfLite's "not secure" warning in its place. (Going on from there is checked by SmartScreen again.)
+
 ## 9. Honest limitations (say these out loud, don't hide them)
 
 - wolf-shell uses the OS WebView2, not Gecko. Network/request interception
