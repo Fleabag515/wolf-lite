@@ -1716,11 +1716,15 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 ///    and saving to that file is refused for this run.
 /// A UTF-8 byte-order mark is accepted.
 pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> T {
+    read_json(path).unwrap_or_default()
+}
+/// The error is what the file said, if it was set aside.
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> Result<T, String> {
     // (Reading a named pipe, say, would never end.)
     if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
         eprintln!("WolfLite: {} is no file; leaving it untouched", path.display());
         blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
-        return T::default();
+        return Ok(T::default());
     }
     let mut bytes = None;
     for attempt in 0..3 {
@@ -1729,12 +1733,12 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
                 bytes = Some(b);
                 break;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
             Err(_) if attempt < 2 => std::thread::sleep(Duration::from_millis(60)),
             Err(e) => {
                 eprintln!("WolfLite: cannot read {}: {e}; leaving it untouched", path.display());
                 blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
-                return T::default();
+                return Ok(T::default());
             }
         }
     }
@@ -1742,28 +1746,24 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim().is_empty() {
-        return T::default();
+        return Ok(T::default());
     }
     match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(e) => {
-            quarantine(path, &e.to_string());
-            T::default()
-        }
+        Ok(v) => Ok(v),
+        Err(e) if quarantine(path, &e.to_string()) => Err(text.to_string()),
+        Err(_) => Ok(T::default()),
     }
 }
 
 /// The same for a file with many things in it, of which one may be wrong: `mend` makes the best
 /// of what is there. The file is still set aside as it was.
 fn load_mended<T: serde::de::DeserializeOwned + serde::Serialize + Default>(path: &std::path::Path, mend: impl FnOnce(serde_json::Value) -> Option<T>) -> T {
-    let there = path.is_file();
-    let read = load_json(path);
-    if !there || path.exists() {
-        return read;
-    }
-    let was = copies(path).pop().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-    let was = String::from_utf8_lossy(&was);
-    let Some(mended) = serde_json::from_str(was.strip_prefix('\u{feff}').unwrap_or(&was)).ok().and_then(mend) else { return read };
+    // (What was read, not the newest copy there is: an older one may have a later date.)
+    let was = match read_json(path) {
+        Ok(read) => return read,
+        Err(was) => was,
+    };
+    let Some(mended) = serde_json::from_str(&was).ok().and_then(mend) else { return T::default() };
     // (else the next start would find no file, and everything gone)
     if let Err(e) = serde_json::to_vec(&mended).map_err(Into::into).and_then(|v| write_atomic(path, &v)) {
         eprintln!("WolfLite: could not save {}: {e}", path.display());
@@ -1830,9 +1830,10 @@ fn tidy_up() {
     }
 }
 
-fn quarantine(path: &std::path::Path, why: &str) {
+/// Sets a file aside that can't be read. True if it is out of the way now.
+fn quarantine(path: &std::path::Path, why: &str) -> bool {
     if is_private() {
-        return;
+        return false;
     }
     // (two in one second: the second one doesn't take the place of the first)
     let dest = (now_secs()..).map(|ts| {
@@ -1846,13 +1847,14 @@ fn quarantine(path: &std::path::Path, why: &str) {
         Err(e) => {
             eprintln!("WolfLite: {} is unreadable ({why}) and could not be set aside ({e}); not overwriting it", path.display());
             blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
-            return;
+            return false;
         }
     }
-    // keep only the 5 newest quarantined copies of this file
-    for p in copies(path).iter().rev().skip(5) {
+    // keep only the 5 newest quarantined copies of this file, and this one whatever the others' dates
+    for p in copies(path).iter().filter(|p| **p != dest).rev().skip(4) {
         let _ = std::fs::remove_file(p);
     }
+    true
 }
 
 /// The port of the WolfLite that a private window was opened from; 0 in any other window.
