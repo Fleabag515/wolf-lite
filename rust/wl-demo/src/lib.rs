@@ -21,6 +21,7 @@ pub mod blocking;
 pub mod bookmarks;
 pub mod own;
 pub mod popups;
+pub mod search;
 pub mod suggest;
 pub mod tabs;
 pub mod tor;
@@ -103,7 +104,7 @@ pub struct Settings {
     /// Windows: keep a Start menu shortcut so WolfLite shows up in Start search.
     #[serde(default = "default_true")]
     pub start_menu: bool,
-    /// Address bar: search predictions from DuckDuckGo as you type (not for addresses).
+    /// Address bar: search predictions from your search engine as you type (not for addresses).
     #[serde(default = "default_true")]
     pub search_suggestions: bool,
     /// Keep the tabs that are open, and the ones closed lately, after WolfLite closes.
@@ -123,6 +124,12 @@ pub struct Settings {
     pub block_popups: bool,
     #[serde(default)]
     pub popup_sites: Vec<String>,
+    /// The search engine (see [`search`]).
+    #[serde(default)]
+    pub search_engine: search::Engine,
+    /// The address of a search engine of your own, with %s where the words go. Empty: none.
+    #[serde(default)]
+    pub search_custom: String,
 }
 
 /// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
@@ -253,6 +260,8 @@ impl Default for Settings {
             bookmarks_bar: None,
             block_popups: true,
             popup_sites: Vec::new(),
+            search_engine: search::Engine::DuckDuckGo,
+            search_custom: String::new(),
         }
     }
 }
@@ -265,6 +274,10 @@ impl Settings {
     pub fn load() -> Self {
         let mut s: Self = load_json(&Self::path());
         s.youtube = s.youtube.sanitized();
+        s.search_custom = search::custom(&s.search_custom).unwrap_or_default();
+        if s.search_engine == search::Engine::Custom && s.search_custom.is_empty() {
+            s.search_engine = search::Engine::DuckDuckGo;
+        }
         s
     }
 
@@ -1091,6 +1104,55 @@ impl Components {
         new.save().map_err(|e| format!("could not save settings: {e}"))?;
         *st = new;
         Ok(())
+    }
+
+    /// Sends a tab to `url`. False: there is no such tab.
+    fn navigate(&self, id: u64, url: String) -> bool {
+        let there = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
+            tab.url = url.clone();
+            tab.win
+        });
+        if let Some(there) = there {
+            self.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
+        }
+        there.is_some()
+    }
+
+    /// The search engine setting as the pages see it. `set`: change it first (`engine`, `custom`).
+    /// `tor`: in a window that hides your address, which has no choice.
+    fn search_setting(&self, tor: bool, set: Option<(Option<&str>, Option<&str>)>) -> serde_json::Value {
+        use search::Engine;
+        let mut st = self.settings.lock().unwrap();
+        let change = |(engine, custom): (Option<&str>, Option<&str>)| -> Result<Settings, String> {
+            if tor {
+                return Err("a window that hides your address always searches with DuckDuckGo".into());
+            }
+            let mut new = st.clone();
+            new.search_engine = engine.and_then(Engine::named).ok_or("unknown search engine")?;
+            if new.search_engine == Engine::Custom {
+                if let Some(address) = custom {
+                    new.search_custom = search::custom(address)?;
+                }
+                if new.search_custom.is_empty() {
+                    return Err("add the address of your search engine first".into());
+                }
+            }
+            new.save().map_err(|e| format!("could not save settings: {e}"))?;
+            Ok(new)
+        };
+        let error = match set.map(change) {
+            Some(Ok(new)) => {
+                *st = new;
+                None
+            }
+            Some(Err(e)) => Some(e),
+            None => None,
+        };
+        let engine = search::engine(&st, tor);
+        serde_json::json!({
+            "engine": engine, "custom": st.search_custom, "label": search::shown(&st, tor), "predicts": engine.predicts(), "tor": tor,
+            "choices": Engine::ALL.map(|e| serde_json::json!({ "name": e, "label": e.label() })), "error": error,
+        })
     }
 
     fn dim_state(&self) -> serde_json::Value {
@@ -2322,14 +2384,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         "/api/tabs/navigate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let url = query_get(&params, "url").unwrap_or("").to_string();
-            let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
-                tab.url = url.clone();
-                tab.win
-            });
-            if let Some(there) = there {
-                comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
-            }
+            comps.navigate(id, query_get(&params, "url").unwrap_or("").to_string());
             json_ok(serde_json::json!({ "ok": true }))
         }
 
@@ -2551,16 +2606,41 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 let tabs = comps.shown_tabs();
                 suggest::local(q, &history, &bookmarks.all(), &tabs, now_secs())
             };
-            let web = comps.settings.lock().unwrap().search_suggestions && suggest::web::should_ask(q);
-            json_ok(serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web }))
+            let tor = tor::port().is_some();
+            let st = comps.settings.lock().unwrap();
+            let web = st.search_suggestions && search::engine(&st, tor).predicts() && suggest::web::should_ask(q);
+            json_ok(serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web, "engine": search::shown(&st, tor) }))
         }
 
-        // Search predictions from DuckDuckGo, only while that setting is on.
+        // Search predictions from your search engine, only while that setting is on.
         "/api/suggest/web" => {
             let q = query_get(&params, "q").unwrap_or("").to_string();
-            let on = comps.settings.lock().unwrap().search_suggestions;
-            let items = if on { suggest::web::suggestions(&q) } else { Vec::new() };
+            let (on, engine) = {
+                let st = comps.settings.lock().unwrap();
+                (st.search_suggestions, search::engine(&st, tor::port().is_some()))
+            };
+            let items = if on { suggest::web::suggestions(engine, &q) } else { Vec::new() };
             json_ok(serde_json::json!({ "q": q, "items": items }))
+        }
+
+        // The address that searches for ?q= with your search engine. With &id= the tab goes there.
+        "/api/search" => {
+            let q = query_get(&params, "q").unwrap_or("").trim();
+            if q.is_empty() {
+                return json_err("nothing to search for");
+            }
+            let url = search::address(&comps.settings.lock().unwrap(), tor::port().is_some(), q);
+            let Some(id) = query_get(&params, "id") else { return json_ok(serde_json::json!({ "url": url })) };
+            if !id.parse().is_ok_and(|id| comps.navigate(id, url.clone())) {
+                return json_err("no such tab");
+            }
+            json_ok(serde_json::json!({ "ok": true, "url": url }))
+        }
+
+        // The search engine: GET state, /set?engine=NAME[&custom=ADDRESS] to change.
+        "/api/search/setting" | "/api/search/setting/set" => {
+            let set = (route == "/api/search/setting/set").then(|| (query_get(&params, "engine"), query_get(&params, "custom")));
+            json_ok(comps.search_setting(tor::port().is_some(), set))
         }
 
         // The search predictions setting: GET state, /set?on=0|1 to change.
@@ -4408,6 +4488,116 @@ Sec-Fetch-Site: cross-site
         assert_eq!(json("/api/suggest/web?q=wolf+facts")["items"], serde_json::json!([]), "off: nothing is asked");
         assert_eq!(json("/api/suggest/setting/set?on=1")["on"], true);
         assert!(get("/suggest.js", "").contains("WLSuggest"));
+        // They come from the search engine you chose, if it has any.
+        assert_eq!(json("/api/suggest?q=wolf")["engine"], "DuckDuckGo");
+        json("/api/search/setting/set?engine=startpage");
+        let v = json("/api/suggest?q=wolf+facts");
+        assert_eq!((&v["web"], &v["engine"]), (&false.into(), &"Startpage".into()), "it has none, though they are on");
+        assert_eq!(json("/api/suggest/setting")["on"], true);
+        assert_eq!(json("/api/suggest/web?q=wolf+facts")["items"], serde_json::json!([]));
+        assert_eq!(json("/api/search/setting/set?engine=duckduckgo")["error"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_search_engine_is_chosen_by_the_app_only_and_saved() {
+        use search::Engine;
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(p, ""))).unwrap();
+        let set = |q: &str| json(&format!("/api/search/setting/set?{q}"));
+        let saved = || {
+            let s = Settings::load();
+            (s.search_engine, s.search_custom)
+        };
+        let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
+        for p in ["/api/search?q=wolf", "/api/search/setting", "/api/search/setting/set?engine=bing"] {
+            assert!(get(p, page).starts_with("HTTP/1.1 403"), "{p}");
+        }
+        let v = json("/api/search/setting");
+        assert_eq!((&v["engine"], &v["custom"], &v["label"], &v["predicts"], &v["tor"], &v["error"]), (&"duckduckgo".into(), &"".into(), &"DuckDuckGo".into(), &true.into(), &false.into(), &serde_json::Value::Null));
+        assert_eq!(v["choices"].as_array().unwrap().len(), 6);
+        assert_eq!(v["choices"][1], serde_json::json!({ "name": "brave", "label": "Brave Search" }));
+
+        assert_eq!(set("engine=custom")["error"], "add the address of your search engine first");
+        assert_eq!(set("engine=brave")["label"], "Brave Search");
+        assert_eq!(saved(), (Engine::Brave, String::new()));
+        for (bad, why) in [
+            ("", "unknown search engine"),
+            ("engine=altavista", "unknown search engine"),
+            ("custom=https%3A%2F%2Fa.test%2F%25s", "unknown search engine"),
+            ("engine=custom&custom=http%3A%2F%2Fa.test%2F%25s", "the address has to start with https://"),
+            ("engine=custom&custom=https%3A%2F%2Fa.test%2F", "the address needs %s once, where the words go"),
+            ("engine=custom&custom=https%3A%2F%2F%25s", "that isn't a web address"),
+        ] {
+            let v = set(bad);
+            assert_eq!((&v["error"], &v["engine"]), (&why.into(), &"brave".into()), "{bad}");
+            assert_eq!(saved(), (Engine::Brave, String::new()), "{bad}");
+        }
+        let own = "https://www.a.test/find?q=%s";
+        let v = set("engine=custom&custom=+HTTPS%3A%2F%2Fwww.a.test%2Ffind%3Fq%3D%25s");
+        assert_eq!((&v["engine"], &v["custom"], &v["label"], &v["predicts"]), (&"custom".into(), &own.into(), &"a.test".into(), &false.into()));
+        assert_eq!(json("/api/search?q=c%2B%2B+%26+%25s")["url"], "https://www.a.test/find?q=c%2B%2B%20%26%20%25s");
+        // Another engine leaves the saved address alone, whatever comes with it.
+        assert_eq!(set("engine=brave&custom=nonsense")["error"], serde_json::Value::Null);
+        assert_eq!(saved(), (Engine::Brave, own.into()));
+        assert_eq!(set("engine=custom")["engine"], "custom");
+        // Saving the main settings form keeps both.
+        let form = r#"{"exceptions":[],"sb_skip_categories":["sponsor"]}"#;
+        request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{form}", form.len()));
+        assert_eq!(saved(), (Engine::Custom, own.into()));
+        assert_eq!(json("/api/search/setting")["engine"], "custom");
+        // A window that hides your address has no choice.
+        let c = Components::new();
+        let v = c.search_setting(true, Some((Some("google"), None)));
+        assert_eq!((&v["error"], &v["tor"], &v["engine"], &v["predicts"]), (&"a window that hides your address always searches with DuckDuckGo".into(), &true.into(), &"duckduckgo".into(), &true.into()));
+        assert_eq!(c.settings.lock().unwrap().search_engine, Engine::Custom);
+        assert_eq!(saved(), (Engine::Custom, own.into()));
+        // A file from before this setting, or with something odd in it, keeps everything else.
+        for (more, want) in [
+            ("", (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"altavista""#, (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"custom""#, (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"custom","search_custom":"http://a.test/%s""#, (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"bing","search_custom":"https://a.test/%s""#, (Engine::Bing, "https://a.test/%s")),
+        ] {
+            std::fs::write(data_dir().join("settings.json"), format!(r#"{{"dim_on":true{more}}}"#)).unwrap();
+            assert!(Settings::load().dim_on, "{more}");
+            assert_eq!(saved(), (want.0, want.1.to_string()), "{more}");
+        }
+        Settings::default().save().unwrap();
+    }
+
+    #[test]
+    fn a_search_from_the_toolbar_goes_to_the_tab() {
+        let _turn = tabs::tests::turn();
+        let (port, sent, _server) = start_with_window();
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        json("/api/search/setting/set?engine=brave");
+        sent();
+        let want = "https://search.brave.com/search?q=a%26b%20c%2B%2B";
+        assert_eq!(json("/api/search?q=a%26b+c%2B%2B"), serde_json::json!({ "url": want }));
+        for (q, why) in [("", "nothing to search for"), ("?q=++&id=1", "nothing to search for"), ("?q=x&id=99", "no such tab"), ("?q=x&id=", "no such tab")] {
+            assert_eq!(json(&format!("/api/search{q}"))["error"], why, "{q}");
+        }
+        assert_eq!(sent(), [""; 0], "the window is told nothing");
+        assert_eq!(json("/api/search?q=a%26b+c%2B%2B&id=1"), serde_json::json!({ "ok": true, "url": want }));
+        assert_eq!(sent(), [format!("NavigateTab {{ tab_id: 1, url: {want:?} }}")]);
+        assert_eq!(json("/api/tabs")["tabs"][0]["url"], want);
+        // Going to an address is as it was.
+        assert_eq!(json("/api/tabs/navigate?id=1&url=https%3A%2F%2Fa.test%2F"), serde_json::json!({ "ok": true }));
+        assert_eq!(sent(), [r#"NavigateTab { tab_id: 1, url: "https://a.test/" }"#]);
+        assert_eq!(json("/api/tabs/navigate?id=99&url=https%3A%2F%2Fa.test%2F"), serde_json::json!({ "ok": true }));
+        assert_eq!(sent(), [""; 0]);
+        json("/api/search/setting/set?engine=duckduckgo");
+    }
+
+    #[test]
+    fn no_page_builds_a_search_address_itself() {
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")).unwrap().flatten() {
+            let text = String::from_utf8_lossy(&std::fs::read(f.path()).unwrap_or_default()).into_owned();
+            assert!(!text.contains("duckduckgo.com/?q="), "{:?}", f.path());
+        }
     }
 
     #[test]

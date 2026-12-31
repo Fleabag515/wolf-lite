@@ -160,6 +160,24 @@
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
+        <div class="list-row-title">Search engine</div>
+        <div class="list-row-meta" id="se-note">Google and Bing keep a record of searches.</div>
+        <div class="list-row-meta" id="se-err" role="status"></div>
+      </div>
+      <select id="se" aria-label="Search engine" aria-describedby="se-note" style="width: 180px; flex: 0 0 auto;"></select>
+    </div>
+    <div class="list-row" id="se-own-head" hidden>
+      <div class="list-row-main">
+        <div class="list-row-title">Address of your search engine</div>
+        <div class="list-row-meta" id="se-own-meta" role="status"></div>
+      </div>
+    </div>
+    <div class="list-row" id="se-own" hidden>
+      <input type="text" id="se-address" class="input" placeholder="https://example.com/search?q=%s" aria-label="Address of your search engine" aria-describedby="se-own-meta" spellcheck="false" autocomplete="off">
+      <button id="se-save" class="btn secondary btn-sm">Save</button>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
         <div class="list-row-title">Search predictions</div>
         <div class="list-row-meta" id="sg-meta">Sends what you type to DuckDuckGo to predict your search, the way other browsers do. Never sent: web addresses, your history or anything else.</div>
       </div>
@@ -505,15 +523,64 @@ $('save').onclick = async () => {
   on.onchange = async () => show(await api('/api/start-menu/set?on=' + (on.checked ? 1 : 0)));
 })();
 
+// The search engine, and the predictions that come from it
 (async () => {
-  const on = $('sg-on'), meta = $('sg-meta'), base = meta.textContent;
-  const show = d => {
-    on.checked = d.on;
-    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
-    meta.style.color = d.error ? 'var(--danger)' : '';
+  const pick = $('se'), note = $('se-note'), err = $('se-err'), head = $('se-own-head'), own = $('se-own'), how = $('se-own-meta'), field = $('se-address');
+  const on = $('sg-on'), sg = $('sg-meta'), HOW = 'Put %s where the words go.';
+  const say = (el, text, bad) => { el.textContent = text; el.style.color = bad ? 'var(--danger)' : ''; };
+  let now;
+  const predictions = () => {
+    on.disabled = !now.predicts;
+    on.parentElement.style.opacity = now.predicts ? '' : '0.5';
+    say(sg, now.predicts ? `Sends what you type to ${now.label} to predict your search, the way other browsers do. Never sent: web addresses, your history or anything else.`
+      : `There are no predictions with ${now.engine === 'custom' ? 'a search engine of your own' : now.label}. Nothing you type is sent until you press Enter.`);
   };
-  show(await api('/api/suggest/setting'));
-  on.onchange = async () => show(await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0)));
+  // `custom`: the rows for an address of your own are there, whether it is in use yet or not.
+  const show = (d, custom = d.engine === 'custom') => {
+    now = d;
+    if (!pick.length) pick.append(...d.choices.map((c) => new Option(c.label, c.name)));
+    pick.hidden = d.tor;
+    pick.value = custom ? 'custom' : d.engine;
+    head.hidden = own.hidden = d.tor || !custom;
+    say(how, d.engine === 'custom' ? HOW : `${HOW} Until you save an address, searches go to ${d.label}.`);
+    if (d.tor) say(note, 'This window hides your address, so it always searches with DuckDuckGo.');
+    predictions();
+  };
+  // One change after the other, and only the last one is shown: the arrow keys can run through the list.
+  let queue = Promise.resolve(), turn = 0;
+  const step = (f) => { const n = ++turn; queue = queue.then(() => f(() => n === turn)); };
+  const ask = (q) => api('/api/search/setting/set?' + q).catch(() => ({ ...now, error: 'the app did not respond' }));
+  pick.onchange = () => {
+    const name = pick.value;
+    step(async (last) => {
+      const only = name === 'custom' && !now.custom;   // there is nothing to use yet
+      const d = only ? { ...now, error: null } : await ask('engine=' + name);
+      now = d;
+      if (!last()) return;
+      show(d, only || undefined);
+      say(err, d.error ? 'Not saved: ' + d.error : '', true);
+    });
+  };
+  const save = () => step(async () => {
+    const d = await ask('engine=custom&custom=' + encodeURIComponent(field.value));
+    show(d, true);
+    say(err, '');
+    if (d.error) return say(how, 'Not saved: ' + d.error, true);   // (what was typed stays)
+    field.value = d.custom;
+    say(how, 'Saved. ' + HOW);
+  });
+  $('se-save').onclick = save;
+  field.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) save(); };
+  on.onchange = async () => {
+    const d = await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0));
+    on.checked = d.on;
+    predictions();
+    if (d.error) say(sg, 'Not saved: ' + d.error, true);
+  };
+  const [d, s] = await Promise.all([api('/api/search/setting'), api('/api/suggest/setting')]);
+  on.checked = s.on;
+  field.value = d.custom;
+  show(d);
 })();
 
 // Pop-ups

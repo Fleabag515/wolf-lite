@@ -786,8 +786,16 @@ function setSecurity(url) {
 function go(input) {
   const a = activeTab(), s = input.trim();
   if (!a || !s) return;
-  const url = looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
+  if (!looksLikeUrl(s)) return searchFor(s);
+  const url = s.startsWith('http') ? s : 'https://' + s;
   api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url));
+  shownUrl = null;
+  $('url').blur();
+}
+function searchFor(text) {
+  const a = activeTab();
+  if (!a || !text.trim()) return;
+  api(wlSearchPath(text) + '&id=' + a.id);
   shownUrl = null;
   $('url').blur();
 }
@@ -829,7 +837,7 @@ const sug = WLSuggest($('url'), $('sg'), {
   api,
   go,
   open: navigateActive,
-  search: (text) => navigateActive('https://duckduckgo.com/?q=' + encodeURIComponent(text)),
+  search: searchFor,
   switchTab: (id) => { api('/api/tabs/activate?id=' + id); shownUrl = null; $('url').blur(); },
   changed: (r) => layOver('suggestions', r),
 });
