@@ -6,7 +6,7 @@
 
 use std::io;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wl_channel::{Command, Entered, Held, Listener, Name, Serving, Which};
 
 use crate::port;
@@ -67,6 +67,39 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
         port::Claim::HandedOver => Start::HandedOver,
         port::Claim::Ours(l) => Start::Runs(l, channel),
     })
+}
+
+/// After an update: waits until the WolfLite that it replaced has ended. False if it doesn't.
+/// It may still answer, but nothing is to be handed over to it: that would end with it.
+pub fn the_replaced_one_ends() -> bool {
+    #[cfg(target_os = "linux")]
+    use port::older::has_ended as its_port_is_free;
+    #[cfg(not(target_os = "linux"))]
+    use port::first_choice_is_free as its_port_is_free;
+    // Its lock (an older version has none) and its port come free when it has ended, its web
+    // engine a moment later: until then the engine refuses to start in the same data folder if
+    // the new version starts it any differently.
+    let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
+    let old = which();
+    let since = Instant::now();
+    loop {
+        let ended = old.has_ended();
+        if ended && its_port_is_free() && !engine.exists() {
+            return true;
+        }
+        // The port may be another program's, and a crash leaves the engine's file behind.
+        if ended && since.elapsed() >= Duration::from_secs(15) && !is_wolflite(port::first_choice()) {
+            return true;
+        }
+        // Somebody started the new version in the meantime. That one is not about to end.
+        if !ended && old.ask(&Command::Ping, Duration::from_secs(1)).is_ok_and(|a| a["wolflite"] == wl_demo::APP_VERSION) {
+            return true;
+        }
+        if since.elapsed() >= Duration::from_secs(45) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// The channel this process answers on.

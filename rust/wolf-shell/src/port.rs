@@ -208,7 +208,10 @@ fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Cl
 /// Is the port free that this WolfLite would like best? After an update that is the one the
 /// old version is about to let go of.
 pub fn first_choice_is_free() -> bool {
-    TcpListener::bind(("127.0.0.1", ports()[0])).is_ok()
+    TcpListener::bind(("127.0.0.1", first_choice())).is_ok()
+}
+pub fn first_choice() -> u16 {
+    ports()[0]
 }
 
 /// This window's pages are served here. `keep`: and the next time as well.
@@ -231,9 +234,12 @@ pub fn serve_on(listener: &TcpListener, keep: bool) -> io::Result<()> {
 pub fn give_up(why: &io::Error) -> ! {
     // (launch.rs: the one that runs is of an earlier version, or the address is over 1 MiB)
     let too_long = why.kind() == io::ErrorKind::ArgumentListTooLong;
+    // (main.rs, after an update)
+    let old_stays = why.kind() == io::ErrorKind::ResourceBusy;
     let title = if too_long { "WolfLite can't open this address" } else { "WolfLite can't start" };
     let text = match asked_for().filter(|_| !cfg!(target_os = "linux")) {
         _ if too_long => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
+        _ if old_stays => "The WolfLite from before the update is still open, and does not end.\n\nClose it, then start WolfLite again. If you see no window of it, log out and in again.".into(),
         Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
         _ if cfg!(target_os = "linux") => format!("WolfLite is already open, but it can't be reached: it does not answer.\n\nClose the WolfLite that is open, then try again. If you see no WolfLite window, wait a moment and try again, or log out and in again.\n\n({why})"),
         None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),

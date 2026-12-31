@@ -148,6 +148,10 @@ impl Which {
     pub fn has_ended(&self) -> bool {
         self.lock().map_or_else(|_| !self.is_there(), |lock| lock.is_some())
     }
+    /// Asks the one that runs, if one does.
+    pub fn ask(&self, wanted: &Command, patience: Duration) -> Result<Value, Failed> {
+        ask_at(&self.name, Some(&self.place()), wanted, patience)
+    }
     fn is_there(&self) -> bool {
         os::connect(&self.name, Some(&self.place())).is_ok()
     }

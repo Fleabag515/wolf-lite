@@ -336,7 +336,8 @@ fn bad_path(current: &Path) -> std::path::PathBuf {
 }
 
 const MARKER: &str = "update-pending";
-/// A new build that has not stayed up this many starts in a row is rolled back.
+/// When this many starts of a new build were counted and none has stayed up, it is rolled back:
+/// this one is the start that does so, after the others have failed.
 pub const MAX_UNHEALTHY_STARTS: u32 = 3;
 
 /// Written just before relaunching into a freshly installed build. While it
@@ -363,18 +364,15 @@ pub enum Startup {
     RolledBack,
 }
 
-/// Call first thing at startup. Counts this start, and if the freshly installed
+/// Call this as soon as it is known that this process is the one that runs, or that it can't
+/// start; not if another one that runs already has taken over what it was started for. Counts this start, and if the freshly installed
 /// build has now failed to become healthy [`MAX_UNHEALTHY_STARTS`] times in a
 /// row, puts the previous build back.
 pub fn startup_check(data_dir: &Path, binary: &Path) -> Startup {
     let marker = data_dir.join(MARKER);
     let Ok(text) = std::fs::read_to_string(&marker) else { return Startup::Normal };
-    let starts: u32 = text
-        .lines()
-        .find_map(|l| l.strip_prefix("starts="))
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0)
-        + 1;
+    let (before, rest) = counted(&text);
+    let starts = before.saturating_add(1);
     if starts >= MAX_UNHEALTHY_STARTS {
         let old = old_path(binary);
         if old.is_file() {
@@ -393,9 +391,24 @@ pub fn startup_check(data_dir: &Path, binary: &Path) -> Startup {
         let _ = std::fs::remove_file(&marker);
         return Startup::Normal;
     }
-    let rest: String = text.lines().filter(|l| !l.starts_with("starts=")).map(|l| format!("{l}\n")).collect();
     let _ = std::fs::write(&marker, format!("starts={starts}\n{rest}"));
     Startup::Probation
+}
+
+/// A start that [`startup_check`] has counted did not fail after all: WolfLite was closed as
+/// usual, only too early for [`confirm_healthy`]. The build stays on probation, and the starts
+/// that failed before still count.
+pub fn take_back_start(data_dir: &Path) {
+    let marker = data_dir.join(MARKER);
+    let Ok(text) = std::fs::read_to_string(&marker) else { return };
+    let (starts, rest) = counted(&text);
+    let _ = std::fs::write(&marker, format!("starts={}\n{rest}", starts.saturating_sub(1)));
+}
+
+/// What a marker says: how many starts, and its other lines.
+fn counted(text: &str) -> (u32, String) {
+    let starts = text.lines().find_map(|l| l.strip_prefix("starts=")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    (starts, text.lines().filter(|l| !l.starts_with("starts=")).map(|l| format!("{l}\n")).collect())
 }
 
 /// The new build has proven itself: forget the probation and delete the old copy.
@@ -581,6 +594,31 @@ mod tests {
         assert_eq!(startup_check(&dir, &exe), Startup::Normal);
         cleanup_old(&exe);
         assert!(!bad_path(&exe).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_it_early_is_not_a_failure() {
+        let (dir, exe) = rollback_sandbox("closed");
+        take_back_start(&dir);
+        assert!(!dir.join(MARKER).exists(), "nothing is on probation");
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        for _ in 0..2 * MAX_UNHEALTHY_STARTS {
+            assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+            take_back_start(&dir);
+        }
+        assert_eq!(pending_version(&dir).as_deref(), Some("0.2.0"));
+        assert!(old_path(&exe).is_file(), "not proven yet either");
+        // starts that fail add up, also with others in between
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        take_back_start(&dir);
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert_eq!(startup_check(&dir, &exe), Startup::RolledBack);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"OLD-GOOD");
+        // one that has been put back is not touched
+        take_back_start(&dir);
+        assert!(!dir.join(MARKER).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

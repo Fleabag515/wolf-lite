@@ -1,7 +1,8 @@
 #!/bin/bash
 # Headless test of how WolfLite's processes find and ask each other (rust/wl-channel): a second
 # start, private windows, one that takes the place of another, and a WolfLite that was killed,
-# is busy, hangs, was started from another environment, or can't have a lock or a socket.
+# is busy, hangs, was started from another environment, or can't have a lock or a socket. And
+# whether a version that an update installed is kept or replaced by the one before.
 # Run under `xvfb-run` (and a session bus), like smoke.sh:
 #   smoke-channel.sh <path-to-wolf-shell> [<path-to-an-older-wolf-shell>]
 # Needs curl, python3, strace, xdotool and ss. Uses a throwaway data folder. What each of them does is
@@ -186,9 +187,88 @@ odd() {
   check "no lock: nothing is left of it" sockets 0
   stop; rmdir "$LOCK"
 }
+# After an update: is the new version judged by whether its window stays open, and the previous
+# one kept until then? The previous version is a script here, which says what it was started with.
+updated() {
+  local P=$1 NEW=$BIN MARK=$WOLFLITE_DATA_DIR/update-pending HOLD FIRST NOW BEFORE
+  local BIN=$T/app/wolf-shell
+  stop; mkdir -p "$T/app" "$WOLFLITE_DATA_DIR"; cp "$NEW" "$BIN"
+  install_it() { printf 'starts=0\nfrom=0.0.1\nto=9.9.9\n' > "$MARK"; printf '#!/bin/sh\necho "$@" > "%s"\n' "$T/previous" > "$BIN.old"; chmod +x "$BIN.old"; }
+  kept() { cmp -s "$NEW" "$BIN" && [ -e "$BIN.old" ] && [ -e "$MARK" ]; }
+  proven() { cmp -s "$NEW" "$BIN" && [ ! -e "$BIN.old" ] && [ ! -e "$MARK" ]; }
+  counted() { grep -qx "starts=$1" "$MARK" 2>/dev/null; }
+  # As a WolfLite that has the lock, and does not answer
+  hold() {
+    python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); print("held",flush=True); time.sleep(600)' "$WOLFLITE_DATA_DIR/running.lock" > "$T/hold" & HOLD=$!
+    OTHER="$OTHER $HOLD"; until_ok 20 grep -q held "$T/hold"
+  }
+  let_go() { kill $HOLD; wait $HOLD 2>/dev/null; }
+
+  # Closed at once, again and again: it did not fail
+  install_it
+  for i in 1 2 3 4; do
+    start; until_ok 80 wolflite_on "$P" || { bad "updated, start $i: does not run"; cat "$T/log"; break; }
+    close "$P"
+  done
+  check "updated: closing it early four times does not bring back the previous version" kept
+  check "updated: and none of them counts" counted 0
+  # It crashes
+  start; until_ok 80 wolflite_on "$P"; check "updated: a start counts while it runs" counted 1
+  stop; start; until_ok 80 wolflite_on "$P"; stop
+  check "updated: two crashes, and the previous version is still there" kept
+  timeout 30 "$BIN" https://third.invalid/ > "$T/log" 2>&1
+  check "updated: the third start brings back the previous version" until_ok 20 test -s "$T/previous"
+  check "updated: and gives it the address" grep -qx -- '--after-update https://third.invalid/' "$T/previous"
+
+  # It can't start
+  rm -f "$T/previous"; cp -f "$NEW" "$BIN"; install_it; hold
+  for i in 1 2; do
+    start
+    check "can't start, $i: it says so" until_ok 60 shown "^WolfLite can't start"
+    check "can't start, $i: that counts" counted $i
+    stop
+  done
+  check "can't start: the previous version is still there" kept
+  start
+  check "can't start: the third time brings back the previous version" until_ok 60 test -s "$T/previous"
+  stop
+  # ... because the version before the update does not end
+  rm -f "$T/previous"; cp -f "$NEW" "$BIN"; install_it
+  start --after-update
+  check "the old one never ends: a message says so" until_ok 160 shown "^WolfLite can't start"
+  check "the old one never ends: the previous version is still there" kept
+  check "the old one never ends: the message is about that" grep -q "from before the update is still open" "$T/log"
+  stop; let_go
+
+  # The version before the update still answers for longer than usual, and then ends
+  # (this very program, with another version written into it)
+  start; until_ok 80 wolflite_on "$P"
+  NOW=$(curl -s "http://127.0.0.1:$P/api/update" | grep -o '"current":"[^"]*"' | cut -d'"' -f4); close "$P"
+  BEFORE=$(echo "$NOW" | tr 0-9 0)
+  LC_ALL=C sed "s/$(echo "$NOW" | sed 's/\./\\./g')/$BEFORE/g" "$NEW" > "$T/app/before"; chmod +x "$T/app/before"
+  rm -f "$MARK"
+  "$T/app/before" > "$T/log" 2>&1 & FIRST=$!; OTHER="$OTHER $FIRST"
+  until_ok 80 has "$P" /api/update "\"current\":\"$BEFORE\"" || { bad "the version before does not run as $BEFORE"; cat "$T/log"; }
+  install_it
+  WOLFLITE_TEST_HTTP=$((P+1)) "$BIN" --after-update > "$T/log" 2>&1 & PID=$!
+  sleep 20
+  check "the old one is slow to end: the new one waits" bash -c "kill -0 $PID && ! curl -s -o /dev/null http://127.0.0.1:$((P+1))/"
+  check "the old one is slow to end: nothing was handed over to it" bash -c "[ \$(curl -s http://127.0.0.1:$P/api/tabs | grep -o '\"id\":' | wc -l) = 1 ]"
+  curl -s "http://127.0.0.1:$P/api/window/close" > /dev/null
+  check "the old one is slow to end: then the new one runs" until_ok 60 wolflite_on $((P+1))
+  check "the new one runs: the previous version is still there" kept
+  # Started by hand before the update got to it: the same version, so there is nothing to wait for
+  timeout 12 env WOLFLITE_TEST_HTTP=$((P+2)) "$BIN" --after-update > "$T/second.log" 2>&1
+  check "the new one runs already: it is not waited for" [ $? = 0 ]
+  check "the new one stays open: it is proven, and the previous version is gone" until_ok 80 proven
+  curl -s "http://127.0.0.1:$((P+1))/api/window/close" > /dev/null # (the start by hand opened one more window)
+  check "it closes" close $((P+1))
+  stop; kill -9 $FIRST 2>/dev/null; wait $FIRST 2>/dev/null
+}
 start; all_on 8090 "alone"
 hard 8090
 WOLFLITE_TEST_HTTP=8391; odd 8391
+updated 8391
 WOLFLITE_TEST_HTTP=8090
 
 if [ -n "$OLD" ]; then

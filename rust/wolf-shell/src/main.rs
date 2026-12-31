@@ -435,7 +435,7 @@ fn main() {
                 opener_channel = channel.map(|_| launch::which().name);
             }
             Ok(launch::Start::Runs(l, channel)) => mine = Some((l, channel)),
-            Err(e) => port::give_up(&e),
+            Err(e) => could_not_start(&asked, &e),
         }
     }
     if private {
@@ -444,44 +444,8 @@ fn main() {
             wl_demo::tor::use_port(free_port());
         }
     }
-    // Tidy up after a previous update, and if we were just relaunched by one,
-    // wait for the old instance to end before starting our server.
-    if let (Ok(exe), false) = (wl_update::running_binary(), private) {
-        let data = wl_demo::data_dir();
-        match wl_update::startup_check(&data, &exe) {
-            // A freshly installed build is on probation: keep the previous build
-            // until we have stayed up for a while.
-            wl_update::Startup::Probation => {
-                let (d, e) = (data.clone(), exe.clone());
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(20));
-                    wl_update::confirm_healthy(&d, &e);
-                });
-            }
-            // The new build kept failing: the previous one is back in place. Start it.
-            wl_update::Startup::RolledBack => {
-                let _ = wl_update::spawn_detached(&exe, &["--after-update"]);
-                std::process::exit(0);
-            }
-            wl_update::Startup::Normal => wl_update::cleanup_old(&exe),
-        }
-    }
-    if after_update && !private {
-        #[cfg(target_os = "linux")]
-        use port::older::has_ended as its_port_is_free;
-        #[cfg(not(target_os = "linux"))]
-        use port::first_choice_is_free as its_port_is_free;
-        // The old WolfLite is still closing. Its lock (an older version has none) and its port
-        // come free when it has ended, its web engine a moment later: until then the engine
-        // refuses to start in the same data folder if the new version starts it any differently.
-        let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
-        let old = launch::which();
-        for _ in 0..60 {
-            if old.has_ended() && its_port_is_free() && !engine.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
+    if after_update && !private && !launch::the_replaced_one_ends() {
+        could_not_start(&asked, &std::io::ErrorKind::ResourceBusy.into());
     }
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
     let mine = match mine {
@@ -491,9 +455,11 @@ fn main() {
         None => match launch::start(&asked) {
             Ok(launch::Start::HandedOver) => return,
             Ok(launch::Start::Runs(l, channel)) => Ok((l, channel)),
-            Err(e) => Err(e),
+            Err(e) => could_not_start(&asked, &e),
         },
     };
+    // Counted only now: a start that another WolfLite took over says nothing about this version.
+    let probation = if private { None } else { count_start(&asked, true) };
     let (mut server, channel) = mine
         .and_then(|(l, channel)| Ok((port::serve(l, private, cmd_tx, after_update)?, channel)))
         .unwrap_or_else(|e| port::give_up(&e));
@@ -570,6 +536,8 @@ fn main() {
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
 
+    // The windows are there: a version on probation has to stay up from here on.
+    let mut probation = probation.map(|version| (version, Instant::now()));
     toolbar::keep_checking(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
     let instead_channel = named("--instead-channel");
@@ -588,6 +556,13 @@ fn main() {
                 }
             }
             Event::UserEvent(C::ToolbarCheck) => {
+                if let Some((version, _)) = probation.take_if(|(_, since)| since.elapsed() >= PROBATION) {
+                    // (not if the next update was installed meanwhile: that one isn't proven yet)
+                    let data = wl_demo::data_dir();
+                    if let (true, Ok(exe)) = (wl_update::pending_version(&data).unwrap_or_default() == version, wl_update::running_binary()) {
+                        wl_update::confirm_healthy(&data, &exe);
+                    }
+                }
                 for w in &mut wins {
                     let there = w.check_toolbar(false);
                     if !there {
@@ -691,6 +666,10 @@ fn main() {
                     w.place().remember();
                 }
                 server.closing();
+                // Closed before the time was up, but it did not fail.
+                if probation.is_some() {
+                    wl_update::take_back_start(&wl_demo::data_dir());
+                }
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
@@ -700,6 +679,42 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// How long a new version's window has to be open before the previous version is deleted.
+const PROBATION: Duration = Duration::from_secs(20);
+
+/// Counts a start of a version that an update installed, and says which one is on probation. If
+/// too many failed before this one, the previous version is put back and started instead.
+/// `runs`: this one isn't failing itself.
+fn count_start(asked: &launch::Asked, runs: bool) -> Option<String> {
+    let exe = wl_update::running_binary().ok()?;
+    let data = wl_demo::data_dir();
+    match wl_update::startup_check(&data, &exe) {
+        wl_update::Startup::Probation => Some(wl_update::pending_version(&data).unwrap_or_default()),
+        wl_update::Startup::RolledBack => {
+            let mut args = vec!["--after-update"];
+            // (it would open a private one in a window that isn't)
+            args.extend(asked.url.as_deref().filter(|_| !asked.private));
+            let _ = wl_update::spawn_detached(&exe, &args);
+            std::process::exit(0);
+        }
+        wl_update::Startup::Normal => {
+            if runs {
+                wl_update::cleanup_old(&exe);
+            }
+            None
+        }
+    }
+}
+
+/// Says why, and ends. A new version that never gets further has to make room for the previous one.
+fn could_not_start(asked: &launch::Asked, why: &std::io::Error) -> ! {
+    // (too long an address: the one that runs is well, and so is this one)
+    if why.kind() != std::io::ErrorKind::ArgumentListTooLong {
+        count_start(asked, false);
+    }
+    port::give_up(why)
 }
 
 /// Is a mouse button down? A drag that Escape ended leaves it so. (Linux: see drag_linux.rs.)

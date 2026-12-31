@@ -23,8 +23,11 @@ build has no updater yet (LibreWolf removes Mozilla's); see "Not done yet".
    A WolfLite installed from the `.deb` lives where only the system may write. There the
    update is the next `.deb`: the system asks for the password in its own window and
    installs it.
-5. The new version is on probation for its first 20 seconds: if it doesn't get that far
-   three starts in a row, the `.old` file is put back. Otherwise it is deleted.
+5. The new version is on probation until its window has been open for 20 seconds; then the
+   `.old` file is deleted. A start that ends before that (it crashes, or says that WolfLite
+   can't start) has failed, and after two of those the third start puts the `.old` file back.
+   Closing WolfLite earlier, or a start that a running WolfLite takes over, is no failure.
+   The new version waits up to 45 seconds for the old one to end, and says so if it doesn't.
 
 Plain `http://` URLs are refused except loopback (used for local testing).
 
