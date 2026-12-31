@@ -12,7 +12,7 @@ static SAVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// This download has finished. Nothing happens in a window that isn't private.
 pub fn done(file: &Path) {
-    if !wl_demo::is_private() {
+    if !wl_demo::is_private() || wl_demo::own::broken("address") {
         return;
     }
     SAVED.lock().unwrap().push(file.to_path_buf());

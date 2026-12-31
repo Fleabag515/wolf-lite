@@ -19,8 +19,14 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  smoke:
+  broken:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rule: [none, not-allowed, tor, data-stays, key, optional, address, lock, their-key]
+    env:
+      BREAK: ${{ matrix.rule }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -54,39 +60,8 @@ jobs:
         working-directory: rust
         run: cargo build --release -p wolf-shell
 
-      - name: It runs without the C++ runtime being installed
-        shell: bash
-        run: |
-          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
-
-      - name: Start-up test
-        shell: pwsh
-        timeout-minutes: 20
-        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
-
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
-        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
-        shell: pwsh
-        timeout-minutes: 10
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
-
       - name: Add-ons in private windows (only the allowed one, and only for as long)
         if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
         timeout-minutes: 15
         run: python packaging/windows/smoke-private.py rust/target/release/wolf-shell.exe
 
-      - name: Upload what it printed, its small data files and pictures of the desktop
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-smoke
-          path: |
-            out/**
-            !out/work/**
-          if-no-files-found: warn
-
-      # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
-      - name: Unit tests of the parts that are different on Windows
-        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
-        working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel

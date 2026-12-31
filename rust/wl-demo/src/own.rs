@@ -8,6 +8,8 @@
 
 use crate::load_json;
 
+/// SCRATCH ONLY: break one rule, to see its check go red.
+pub fn broken(n: &str) -> bool { std::env::var("BREAK").is_ok_and(|v| v == n) }
 pub const SCHEME: &str = "wolf";
 /// What the address of each of them starts with, before the '/'.
 pub const BASE: &str = "wolf://localhost";
@@ -50,6 +52,7 @@ pub fn take_keys() {
 }
 /// The one that was in `name`.
 pub fn key_of(name: &str) -> Option<&'static str> {
+    if broken("their-key") { return None; }
     THEIRS.get()?[(name != OPENER) as usize].as_deref()
 }
 

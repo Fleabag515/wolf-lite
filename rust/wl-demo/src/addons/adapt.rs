@@ -301,7 +301,8 @@ pub fn why_not_private(dir: &Path) -> Option<&'static str> {
     if m["incognito"] == "not_allowed" {
         return Some("Its maker doesn't allow it in private windows.");
     }
-    let outlasts = ["permissions", "optional_permissions"].iter().flat_map(|k| strings(&m[*k])).any(|p| matches!(p.as_str(), "downloads" | "nativeMessaging" | "debugger"));
+    let keys: &[&str] = if crate::own::broken("optional") { &["permissions"] } else { &["permissions", "optional_permissions"] };
+    let outlasts = keys.iter().flat_map(|k| strings(&m[*k])).any(|p| matches!(p.as_str(), "downloads" | "nativeMessaging" | "debugger"));
     outlasts.then_some("It can save files or work outside its own storage, which would outlast a private window.")
 }
 

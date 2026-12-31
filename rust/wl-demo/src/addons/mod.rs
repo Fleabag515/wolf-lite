@@ -114,7 +114,7 @@ pub fn allowed(data: &Path) -> Option<Vec<Addon>> {
         let dir = data.join("addons").join(&a.key);
         // (an update that is in place, but could not be noted in the list)
         let same = |b: Vec<u8>| serde_json::from_slice::<adapt::About>(&b).is_ok_and(|x| x.version == a.about.version);
-        a.in_private() && a.has_safe_key() && adapt::why_not_private(&dir).is_none() && std::fs::read(dir.join(ABOUT_FILE)).map_or(true, same)
+        (a.in_private() || crate::own::broken("not-allowed") && a.key == "ch-no") && a.has_safe_key() && adapt::why_not_private(&dir).is_none() && std::fs::read(dir.join(ABOUT_FILE)).map_or(true, same)
     });
     Some(list)
 }
@@ -158,6 +158,7 @@ fn private_store(data: &Path) -> PathBuf {
 
 /// Deletes what an add-on kept there. (Not there is as good.)
 fn forget_private_data(data: &Path, id: &str) -> Result<(), String> {
+    if crate::own::broken("data-stays") { return Ok(()); }
     let mut done = Ok(());
     for part in parts_of(id) {
         match std::fs::remove_dir_all(private_store(data).join(part)) {

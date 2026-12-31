@@ -318,7 +318,9 @@ fn forget(window: u32, tor: bool, beside: bool) {
         std::thread::sleep(std::time::Duration::from_millis(250));
         // (a private window that is just opening puts something in there before its engine runs)
         #[cfg(windows)]
-        let Some(_nobody_opens) = hold(&wl_demo::data_dir().join(FOLDERS_LOCK)) else { continue };
+        let lock = hold(&wl_demo::data_dir().join(FOLDERS_LOCK));
+        #[cfg(windows)]
+        if lock.is_none() && !wl_demo::own::broken("lock") { continue }
         if !in_use() && dir.join(wl_demo::addons::MARKER).exists() {
             wl_demo::addons::keep_private_data(&dir);
             let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
@@ -333,7 +335,7 @@ fn forget(window: u32, tor: bool, beside: bool) {
 /// both. A window that goes through Tor never has any, whatever else is said.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn engine_mode(private: bool, tor: bool, addons: bool) -> (bool, bool) {
-    let extensions = !tor && (!private || addons);
+    let extensions = (!tor || wl_demo::own::broken("tor")) && (!private || addons);
     (extensions, !extensions)
 }
 
@@ -366,7 +368,7 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port());
     // With add-ons a private window's pages aren't in memory only, because the engine runs none
     // there: they are in its own folder, which is deleted when it closes.
-    let (extensions, incognito) = engine_mode(private, tor.is_some(), PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
+    let (extensions, incognito) = engine_mode(private, tor.is_some(), tor.is_some() || PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
     let mut args = engine_args(private, tor);
     // A test copy can be looked into with developer tools from outside.
     if let Some(port) = std::env::var("WOLFLITE_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()).filter(|_| is_test_copy()) {
@@ -1409,7 +1411,7 @@ fn prepare_private(server: &wl_demo::ServerHandle) -> Option<std::fs::File> {
         }
         let engine = dir.join("EBWebView");
         // The window before this one may have left that to `forget`, which is too late now.
-        if dir.join(wl_demo::addons::MARKER).exists() {
+        if !wl_demo::own::broken("lock") && dir.join(wl_demo::addons::MARKER).exists() {
             wl_demo::addons::keep_private_data(&dir);
         }
         let _ = std::fs::remove_dir_all(&dir);

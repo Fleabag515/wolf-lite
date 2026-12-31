@@ -740,7 +740,7 @@ impl Components {
             memory: Mutex::new(memory),
             restarting: Default::default(),
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
-            addons: if is_private() && cfg!(windows) && tor::port().is_none() { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
+            addons: if is_private() && cfg!(windows) && (tor::port().is_none() || own::broken("tor")) { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             blocked: Default::default(),
             news: Default::default(),
@@ -1431,7 +1431,7 @@ impl Request {
     /// Where the port asks for the key (see [`own::ask_for_key_on_port`]), nothing is done or
     /// told without it, except as [`needs_key`] says.
     fn lacks_key(&self, asked: bool) -> bool {
-        asked && self.via == Via::Port && !self.key && needs_key(self.route(), PAGES_USE_HTTP, cfg!(windows) && !is_private())
+        !own::broken("key") && asked && self.via == Via::Port && !self.key && needs_key(self.route(), PAGES_USE_HTTP, cfg!(windows) && !is_private())
     }
 
     /// May it be answered, with a body of this size? `Ok(cors)` as in [`gate`].
