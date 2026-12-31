@@ -389,12 +389,22 @@ Settings > Cookies and site data: a button, and a switch for when WolfLite close
   back as it goes. Their tabs stay and are asleep meanwhile; those you see are loaded again.
 - **At the end** (`leave` in `main.rs`) the windows are hidden, the pages closed, and after clearing,
   or 3 s, WolfLite ends. Not longer: one that is started meanwhile waits only 5 s.
+- **What a page sends as it is closed outlives it** (`sendBeacon`, `fetch` with `keepalive`), and the
+  answer could sign you in again. On Linux no cookies are taken while clearing, and then WebKit is
+  told of another proxy and back, which makes it drop all requests (seen in 2.52: to give it the same
+  one does nothing). While something is being downloaded, which that would cut off, WolfLite waits
+  3 s instead: an answer that takes longer can then still set its cookie. On Windows neither
+  exists, so there it clears a second time, 3 s later (1 s when it ends); the same holds for later answers.
 - **`site-data-cleared`** in the data folder means that the profile is *clean*. It is written after
   clearing at the end, and deleted at every start. Without it, and with the switch on, the start clears
-  before the first website loads (`clear_and_wait`). So a crash needs no special care.
+  before the first website loads (`clear_and_wait`). So a crash needs no special care. The toolbar is
+  loaded after that too: while WebKit clears a few thousand files, it often came out empty.
+- **Private windows on Linux** keep their cached files in their own folder, in memory (`cache_in` in
+  `main.rs`; without XDG_RUNTIME_DIR in the data folder until they close). wry only sets where the other
+  data is. Earlier versions left them in the usual cache; the button, or the switch, removes those too.
 - **Not cleared**: site permissions, zoom, saved passwords and what forms remember, the list of
   downloads (Windows), `sb-cache.json`, and what you typed when a site had the browser ask for a
-  password (until WolfLite closes). Anything new that is kept per website belongs in there, or in this list.
+  password (until WolfLite closes; the page says so). Anything new that is kept per website belongs in there, or in this list.
 - **Never use wry's `clear_all_browsing_data`**: on Windows it takes passwords and settings along.
 - **Windows was only ever compiled.** To be checked there first of all: that add-ons keep their data and
   go on working, as the page promises (Microsoft doesn't say). Small windows of websites are WebView2's

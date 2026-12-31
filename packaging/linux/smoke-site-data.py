@@ -33,6 +33,7 @@ def until(f, seconds=20):
 # ---------------------------------------------------------------- the website
 asked_for = []  # (path, cookie)
 said = []  # (path, what a page found there from before)
+other_half = threading.Event()
 beats = []  # when the small window said that it is there
 KEEPS = """<!doctype html><title>keeps</title><body>a site<script src="/cached"></script><script>
 const db = () => new Promise((yes, no) => { const r = indexedDB.open('kept', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => yes(r.result); r.onerror = no; });
@@ -59,7 +60,16 @@ const done = (r) => new Promise((yes, no) => { r.onsuccess = () => yes(r.result)
 PAGES = {
     "/opener": "<title>opener</title><body onclick=\"window.open('/small', 'w', 'width=300,height=300')\" style='background:#ddd;height:90vh'>click",
     "/small": "<title>the small window</title><script>setInterval(() => fetch('/beat'), 200)</script>",
-    "/worker.js": "", "/cached": "/**/", "/beat": "", "/said": "",
+    # Is sent off as it closes, and the answer gives it its cookie again. (0.6 s and 2.5 s later: see do_GET.)
+    "/rolls": "<title>rolls</title><script>addEventListener('pagehide', () => ['0.6', '2.5'].forEach(s => navigator.sendBeacon('/stats' + s, 'x')))</script>",
+    "/stats0.6": "", "/stats2.5": "",
+    "/fill": """<title>fill</title><script>(async () => {
+        for (let c = 0; c < 30; c++) {
+            const k = await caches.open('f' + c);
+            await Promise.all([...Array(150)].map((_, i) => k.put('/f' + i, new Response(new Uint8Array(2000)))));
+        }
+        document.title = 'filled' })()</script>""",
+    "/worker.js": "", "/cached": "/* a cached file */", "/beat": "", "/said": "",
 }
 
 
@@ -81,11 +91,25 @@ class Site(http.server.BaseHTTPRequestHandler):
         if path == "/slow":  # (an answer that never comes)
             time.sleep(60)
             return
+        if path == "/file":  # (the second half once it may)
+            self.send_response(200)
+            self.send_header("Content-Disposition", "attachment; filename=half.bin")
+            self.send_header("Content-Length", "200000")
+            self.end_headers()
+            self.wfile.write(b"x" * 100000)
+            self.wfile.flush()
+            other_half.wait(60)
+            self.wfile.write(b"x" * 100000)
+            return
+        if path.startswith("/stats"):
+            time.sleep(float(path[6:]))
         out = PAGES.get(path, KEEPS).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/javascript" if path in ("/worker.js", "/cached") else "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(out)))
         self.send_header("Cache-Control", "max-age=9999" if path == "/cached" else "no-store")
+        if path == "/rolls" or "rolls=1" in (self.headers.get("cookie") or ""):
+            self.send_header("Set-Cookie", "rolls=1; Max-Age=86400; HttpOnly")
         if path not in PAGES:
             self.send_header("Set-Cookie", "smokesid=secret; Max-Age=86400; HttpOnly")
         self.end_headers()
@@ -94,6 +118,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
 server.daemon_threads = True
+server.handle_error = lambda *a: None  # (the browser hung up)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 W = f"http://127.0.0.1:{server.server_port}"
 AWAY = "http://keeps.test"  # the same site by way of a proxy: tabs on this computer aren't kept for the next start
@@ -111,7 +136,7 @@ def free_port():
 T = tempfile.mkdtemp(prefix="wl-site-data-")
 DATA = T + "/data"
 MARKER = DATA + "/site-data-cleared"
-for d in ("run", "cache"):
+for d in ("run", "cache", "home"):
     os.mkdir(f"{T}/{d}", 0o700)
 messages = []
 
@@ -120,7 +145,7 @@ class App:
     def __init__(self, *args, wait=True):
         self.port = free_port()
         env = {k: v for k, v in os.environ.items() if k not in ("WOLFLITE_PORT", "WOLFLITE_HIDDEN")}
-        env |= {"WOLFLITE_DATA_DIR": DATA, "XDG_RUNTIME_DIR": T + "/run", "XDG_CACHE_HOME": T + "/cache", "http_proxy": W, "no_proxy": "127.0.0.1", "WOLFLITE_TEST_HTTP": str(self.port),
+        env |= {"WOLFLITE_DATA_DIR": DATA, "HOME": T + "/home", "XDG_RUNTIME_DIR": T + "/run", "XDG_CACHE_HOME": T + "/cache", "http_proxy": W, "no_proxy": "127.0.0.1", "WOLFLITE_TEST_HTTP": str(self.port),
                 "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
         messages.append(f"{T}/log{len(messages)}")
         self.log = messages[-1]
@@ -177,6 +202,18 @@ def on_disk():
         return False
 
 
+def colours_of_the_toolbar():
+    """Hardly any if it is empty."""
+    r = subprocess.run("import -window root -crop 1280x80+0+0 +repage -format %k info:", shell=True, capture_output=True, text=True)
+    return int(r.stdout or 0)
+
+
+def files():
+    """All that is on the disk."""
+    all = [os.path.join(d, f) for r in ("data", "cache", "home") for d, _, fs in os.walk(f"{T}/{r}") for f in fs]
+    return {f: os.stat(f).st_mtime for f in all}
+
+
 def in_settings(a, tabs, *keys):
     """Goes to a control of Settings with the keyboard. (To click it would depend on the fonts.)"""
     i = a.open(OWN + "/settings")
@@ -194,6 +231,7 @@ try:
     app = a = App()
     # ------------------------------------------------------------ the button
     first = a.visit("/one")
+    time.sleep(1)  # (it goes on writing)
     a.api(f"/api/tabs/close?id={first}")
     until(on_disk, 30)
     one = a.visit("/one")
@@ -255,6 +293,50 @@ try:
     check("with no site open, all is cleared", a.clear() == {"ok": True})
     check("the engine's cookie file doesn't know the site any more", until(lambda: not on_disk()))
 
+    # ------------------------------------------------------------ what comes in late
+    def rolls():
+        i = a.open(W + "/rolls")
+        until(lambda: a.tab(i).get("title") == "rolls")
+        time.sleep(0.5)
+        front = a.open(OWN + "/about")
+        until(lambda: a.tab(front).get("title", "").startswith("WolfLite"))
+        n = len(requests("/stats0.6"))
+        return i, front, n
+
+    def signed_out(what, i, front, n):
+        sent = until(lambda: len(requests("/stats0.6")) > n)
+        time.sleep(4)
+        a.api(f"/api/tabs/activate?id={i}")  # (it was put to sleep, so it is asked for anew)
+        until(lambda: len(requests("/rolls")) > n2)
+        check(what, sent and "rolls=1" in requests("/stats0.6")[-1] and requests("/rolls")[-1] == "", (requests("/stats0.6"), requests("/rolls")))
+        for t in (i, front):
+            a.api(f"/api/tabs/close?id={t}")
+        a.clear()
+
+    r = rolls()
+    n2 = len(requests("/rolls"))
+    check("a page that sends something as it closes: cleared", a.clear() == {"ok": True})
+    signed_out("the answer that comes later brings no cookie back", *r)
+    d = a.open(W + "/file")
+    until(lambda: requests("/file"))
+    time.sleep(1)
+    r = rolls()
+    n2 = len(requests("/rolls"))
+    check("while something is downloaded: cleared", a.clear() == {"ok": True})
+    signed_out("then neither", *r)
+    other_half.set()
+    file = T + "/home/Downloads/half.bin"
+    check("and the download goes on to its end", until(lambda: os.path.exists(file) and os.path.getsize(file) == 200000), os.listdir(T + "/home"))
+    n = len(found("/after"))
+    a.visit("/after")
+    until(on_disk, 30)
+    check("afterwards sites can set cookies again", on_disk())
+    a.clear()
+
+    # (Nobody can take that from the engine: see 8c in docs/HANDOFF.md.)
+    page = direct.open(f"http://127.0.0.1:{a.port}/settings", timeout=15).read().decode()
+    check("Settings says what stays signed in, before and after", page.count("where a small box asked you for the password only once WolfLite closes") == 2)
+
     # ------------------------------------------------------------ with the keyboard, in Settings
     a.visit("/typed")
     in_settings(a, THE_BUTTON, "space")
@@ -282,7 +364,12 @@ try:
     until(lambda: len(requests("/slow")) > 2)
     a.api(f"/api/tabs/activate?id={next(t['id'] for t in a.tabs() if t['url'] == AWAY + '/closing')}")
     check("the cookie is on the disk", until(on_disk, 30))
+    i = a.open(AWAY + "/rolls")
+    until(lambda: a.tab(i).get("title") == "rolls")
+    a.api(f"/api/tabs/activate?id={next(t['id'] for t in a.tabs() if t['url'] == AWAY + '/closing')}")
+    time.sleep(0.5)
     ends("closing with the switch on", True)
+    check("nothing that a page sent at the end is there", "rolls" not in open(DATA + "/webview/cookies", errors="replace").read())
     n = len(found("/closing"))
     app = a = App()
     check("tabs from last time come back", until(lambda: len(found("/closing")) > n, 30), a.tabs())
@@ -291,12 +378,19 @@ try:
     check("and it isn't clean any more", not os.path.exists(MARKER))
 
     check("the cookie is on the disk", until(on_disk, 30))
+    i = a.open(W + "/fill")
+    check("thousands of files are stored", until(lambda: a.tab(i).get("title") == "filled", 120))
+    a.api(f"/api/tabs/close?id={i}")
+    a.api(f"/api/tabs/activate?id={next(t['id'] for t in a.tabs() if t['url'] == AWAY + '/closing')}")
+    time.sleep(2)
     a.p.kill()
     a.p.wait()
     check("killed: nothing says that it is clean", not os.path.exists(MARKER) and on_disk())
     time.sleep(1)
     n = len(found("/closing"))
     app = a = App()
+    # (if it were empty, WolfLite would find out only after about 7 s)
+    check("the toolbar is there soon, though the start had to clear", until(lambda: colours_of_the_toolbar() > 50, 3) and "toolbar was gone" not in a.said(), (colours_of_the_toolbar(), a.said()))
     check("the next start clears before a site loads", until(lambda: len(found("/closing")) > n, 30) and requests("/closing")[-1] == "" and found("/closing")[-1] == [], (requests("/closing"), found("/closing")[-1]))
     check("without a complaint", a.api("/api/site-data").get("failed", "?") is None and "were not cleared" not in a.said(), a.said())
 
@@ -315,7 +409,7 @@ try:
     ends("closing with the switch off", False)
     n = len(requests("/stays"))
     app = a = App()
-    check("and the site knows you", until(lambda: len(requests("/stays")) > n, 30) and requests("/stays")[-1] == "smokesid=secret", requests("/stays"))
+    check("and the site knows you", until(lambda: len(requests("/stays")) > n, 30) and "smokesid=secret" in requests("/stays")[-1], requests("/stays"))
     a.api("/api/site-data/set?on_close=1")
     a.api("/api/tabs/setting/set?restore=0")
     ends("closing with the switch on again", True)
@@ -329,7 +423,13 @@ try:
     time.sleep(2.5)
     shot("private")
     os.remove(MARKER)
+    before = files()
+    a.visit("/secret")
+    time.sleep(1)
     check("and closing it", a.end() == 0)
+    left = until(lambda: not [f for f in os.listdir(T + "/run") if f.startswith("wolflite-private")], 15)
+    changed = [f.replace(T, "") for f, t in files().items() if before.get(f) != t]
+    check("it leaves nothing behind, also no cached files", left and not changed, (os.listdir(T + "/run"), changed))
     check("notes nothing", not os.path.exists(MARKER) and json.load(open(DATA + "/settings.json"))["clear_on_close"] is True)
 
     bad = [l for m in messages for l in open(m) if "CRITICAL" in l or "panicked" in l]
