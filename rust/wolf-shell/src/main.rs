@@ -693,6 +693,7 @@ fn main() {
                 if let Some(w) = wins.iter().max_by_key(|w| w.used) {
                     w.place().remember();
                 }
+                std::thread::sleep(Duration::from_secs(7));
                 server.closing();
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
