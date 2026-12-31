@@ -359,10 +359,12 @@ data folder it may change is a bookmark: everything else goes through `write_ato
 - **Allowing an add-on** is for one version (`private_for` in addons.json), so an update turns it
   off. Its own data waits in `private-addons` for the next private window. Those that need
   downloads, nativeMessaging or debugger, or whose maker says no, can't be allowed.
-- **One private window at a time has add-ons.** The engine keeps them away from one address only
-  (`--apps-gallery-url`), and each process has a port of its own; in a shared engine they could read
-  the second window's pages, or the engine would refuse to open it, as its switches would differ
-  (`engine_args`). So `claim_addons` lets one window have them. The others have none, nor its cookies.
+- **One private window at a time has add-ons.** Each window is a process of its own, and in a shared
+  engine the add-ons would see the tabs of all of them, while only one looks after what may run and
+  keeps their data. So `claim_addons` lets one window have them. The others have none, nor its cookies.
+- **Own pages**: the engine keeps add-ons away from its shop's address, which is 127.0.0.1 here, on
+  any port (`--apps-gallery-url`, `engine_args`). They do run on `http://localhost:PORT`, which
+  reaches the same server: there the pages don't get the key, so nothing is told or done.
 - `private/with-addons` lists what that engine was started with. Its window looks
   whether addons.json has changed, takes away what isn't allowed any more and reloads its pages (`withdraw_addons`).
 - In doubt (a list that can't be read, a folder that can't be deleted) there are no add-ons.
@@ -370,7 +372,7 @@ data folder it may change is a bookmark: everything else goes through `write_ato
   (`key_for_own_pages`). Without it an add-on in a normal window could open a private window's
   port in a tab and read it. `/api/update` and `/api/window/start` need none in a normal window,
   because 0.4.2 and before hand over through them. For tests, `WOLFLITE_TEST_KEY` sets the key,
-  only together with `WOLFLITE_PORT` and `WOLFLITE_DATA_DIR`.
+  only together with `WOLFLITE_DATA_DIR`.
 - **Known limits**: an add-on isn't told that a window is private; it may miss the first page; it
   can send what it sees anywhere; deleting is not wiping; memory can be swapped to disk; if the
   X server goes first at logout, a private window's folder stays until the next start (told to end, it deletes it).
@@ -381,6 +383,36 @@ data folder it may change is a bookmark: everything else goes through `write_ato
 - `packaging/windows/smoke-private.py` tries all of this on Windows. To do by hand: whether an add-on
   can get `downloads` or `nativeMessaging` while it runs (`permissions.request`). If the engine
   grants that, `why_not_private` has to look at `optional_permissions` too.
+
+## 8c. Windows: tested by starting it
+
+`.github/workflows/shell-windows.yml` builds the release program on `windows-latest`, starts it
+and drives it, then installs and uninstalls it. It runs for pull requests, for main, and for any
+branch that is pushed to `wintest/NAME` (`git push origin HEAD:refs/heads/wintest/NAME`), which
+is the way to get a Windows run without having Windows. What the program printed, its small data
+files and pictures of the desktop are the artifact `windows-smoke`, also when a check fails.
+
+| `packaging/windows/` | What it tests |
+|---|---|
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; add-ons kept out of own pages; no process stays behind |
+| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
+
+- Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
+  message and waits for somebody to close it. An automatic test has to expect that.
+- `release-shell.yml` has a shorter start-up test of its own.
+- **One engine per folder.** WebView2 refuses to start (0x8007139F) in a folder in which it
+  runs already if any of its switches differ. All private windows share a folder, so nothing in
+  `engine()` (`main.rs`) may depend on the window or its port.
+- **A port that another program has on all addresses** (0.0.0.0) can be taken on 127.0.0.1 all
+  the same on Windows. `on_all_addresses` (`port.rs`) looks first.
+- **One that hangs**: a second start says so and ends, as on Linux, whether all of it hangs or
+  only its window. For the second, `/api/window/start` asks the window first, like the channel
+  does (`is_staying`): the port is still tried when the channel gave no answer.
+- **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every
+  process that is started from then on belongs to it, whatever its name and its parent.
+- Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,
+  Tor windows, updating itself, more than one screen or a scaled one, Windows 10 (the runner is
+  Windows Server 2025).
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

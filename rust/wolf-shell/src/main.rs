@@ -305,11 +305,12 @@ static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 
 /// `wolf-shell --forget WINDOW [--tor | --beside]`: started when a private window closes, to delete that
 /// folder as soon as the engine has let go of it. Another private window may still be using
-/// it, and then deletes it later.
+/// it, and then deletes it later. (A busy computer can take long to end the engine, and what
+/// was private isn't to stay because of that.)
 fn forget(window: u32, tor: bool, beside: bool) {
     let dir = private_dir(window, tor, beside);
     let in_use = || dir.join("EBWebView").join("lockfile").exists();
-    for _ in 0..40 {
+    for _ in 0..240 {
         std::thread::sleep(std::time::Duration::from_millis(250));
         if !in_use() && dir.join(wl_demo::addons::MARKER).exists() {
             wl_demo::addons::keep_private_data(&dir);
@@ -332,17 +333,14 @@ fn engine_mode(private: bool, tor: bool, addons: bool) -> (bool, bool) {
 /// What the engine is started with. It has to be the same for every webview in a folder, or the
 /// engine refuses to make one, also when they belong to two WolfLite processes.
 ///
-/// Where add-ons run, WolfLite's own address (`own`) is declared their shop: that is the one
-/// place the engine never lets add-ons read, change or send requests to, so they can't get at
-/// your history or settings there. There is only one such place, and each process has its own
-/// address: so add-ons run in no folder that two processes share. The rest is what wry passes
-/// by itself.
+/// WolfLite's own address is declared the shop for add-ons: that is the one place the engine never
+/// lets add-ons read, change or send requests to, so they can't get at your history or settings
+/// there. Only 127.0.0.1 counts in that, not the port, and so the port isn't said: it differs from
+/// one private window to the next, and they share an engine. (9 is one that no page is ever loaded
+/// from.) The rest is what wry passes by itself.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn engine_args(private: bool, tor: Option<u16>, extensions: bool, own: impl FnOnce() -> String) -> String {
-    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required");
-    if extensions {
-        args.push_str(&format!(" --apps-gallery-url={}/", own()));
-    }
+fn engine_args(private: bool, tor: Option<u16>) -> String {
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:9/");
     if let Some(tor) = tor {
         // Everything goes to Tor, and only Tor looks up the names of sites. Where it isn't
         // running, nothing loads.
@@ -362,7 +360,7 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     // With add-ons a private window's pages aren't in memory only, because the engine runs none
     // there: they are in its own folder, which is deleted when it closes.
     let (extensions, incognito) = engine_mode(private, tor.is_some(), PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed));
-    let mut args = engine_args(private, tor, extensions, port::own_base);
+    let mut args = engine_args(private, tor);
     // A test copy can be looked into with developer tools from outside.
     if let Some(port) = std::env::var("WOLFLITE_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()).filter(|_| is_test_copy()) {
         let port = port + private as u16 + tor.is_some() as u16;
@@ -1357,8 +1355,9 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
         let in_use = |dir: &std::path::Path| dir.join("EBWebView").join("lockfile").exists();
         let claim = claim_addons();
         if claim.is_none() || in_use(&dir) && dir.join(wl_demo::addons::MARKER).exists() {
-            // Add-ons run in another private window. They are kept away from that one's own pages,
-            // but would not be from this one's (see `engine_args`): so this one is apart.
+            // Add-ons run in another private window, which looks after them (it takes away what you
+            // don't allow any more, and keeps their data). In the same engine they would see this
+            // window's tabs too: so this one is apart.
             BESIDE.store(true, Relaxed);
             dir = engine_dir(true);
         }
@@ -2036,16 +2035,14 @@ mod tests {
         }
     }
 
-    /// Else the engine refuses to open the second one, or keeps add-ons away from the pages of one only.
+    /// Else the engine refuses to open the second one, or its add-ons see the tabs of both.
     #[test]
     fn two_private_windows_start_the_engine_alike_and_add_ons_never_run_in_both() {
-        // (asking for this process's own address would be a difference)
-        let differs = || -> String { panic!("not the same for two of them") };
-        let shared = engine_args(true, None, engine_mode(true, false, false).0, differs);
-        assert!(!shared.contains("127.0.0.1") && !shared.contains("gallery"), "{shared}");
-        let tor = engine_args(true, Some(9999), engine_mode(true, true, true).0, differs);
-        assert!(!tor.contains("gallery") && tor.contains("--proxy-server=socks5://127.0.0.1:9999 "), "{tor}");
-        assert!(engine_args(true, None, true, || "http://127.0.0.1:1".into()).ends_with(" --apps-gallery-url=http://127.0.0.1:1/ --force-webrtc-ip-handling-policy=default_public_interface_only"));
+        // (a port in it that isn't always the same would be a difference)
+        let shared = engine_args(true, None);
+        assert!(shared.ends_with(" --apps-gallery-url=http://127.0.0.1:9/ --force-webrtc-ip-handling-policy=default_public_interface_only"), "{shared}");
+        let tor = engine_args(true, Some(9999));
+        assert!(tor.contains(" --apps-gallery-url=http://127.0.0.1:9/ --proxy-server=socks5://127.0.0.1:9999 "), "{tor}");
         if cfg!(windows) {
             assert_ne!(private_dir(1, false, false), private_dir(1, false, true));
         }

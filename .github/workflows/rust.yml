@@ -25,6 +25,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+      - name: Cargo.lock is up to date
+        run: cargo fetch --locked
       - name: Test workspace (shell excluded on Linux — no GTK/WebKit on runner)
         run: cargo test --workspace --exclude wolf-shell
       - name: Test wolf-shell (Windows only — WebView2 SDK present)

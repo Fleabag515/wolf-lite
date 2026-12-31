@@ -54,7 +54,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          # (only with a port and a data folder of its own does WolfLite take its port's key from outside)
+          # (only with a data folder of its own does WolfLite take its port's key from outside)
           $env:WOLFLITE_DATA_DIR = "$PWD\smoke-data"; $env:WOLFLITE_PORT = "8090"; $env:WOLFLITE_TEST_KEY = [guid]::NewGuid().ToString("N")
           $key = @{ "X-Wolf-Key" = $env:WOLFLITE_TEST_KEY }
           $p = Start-Process -PassThru "$PWD\rust\target\release\wolf-shell.exe"

@@ -27,11 +27,11 @@ pub fn key() -> &'static str {
 }
 
 /// Windows, for tests only: a script that drives a copy of WolfLite over its port chooses the
-/// key. Never by accident: it takes a port and a data folder of that copy's own, too.
+/// key. Never by accident: it takes a data folder of that copy's own, too.
 fn for_tests() -> Option<String> {
     let set = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
     let key = set("WOLFLITE_TEST_KEY").filter(|_| cfg!(windows))?;
-    set("WOLFLITE_PORT").and(set("WOLFLITE_DATA_DIR")).map(|_| key)
+    set("WOLFLITE_DATA_DIR").map(|_| key)
 }
 
 static KEY_ON_PORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
