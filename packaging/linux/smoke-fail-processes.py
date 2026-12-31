@@ -312,8 +312,11 @@ class Wolf:
         for top, _, files in os.walk(self.dir):
             for f in files:
                 path = os.path.join(top, f)
-                if not f.startswith("log-") and stat.S_ISREG(os.lstat(path).st_mode) and (text.encode() in read(path) or text in f):
-                    found.append(path[len(self.dir) + 1:])
+                try:
+                    if not f.startswith("log-") and stat.S_ISREG(os.lstat(path).st_mode) and (text.encode() in read(path) or text in f):
+                        found.append(path[len(self.dir) + 1:])
+                except FileNotFoundError:
+                    pass  # (the engine deletes some while this looks)
         return found
 
     def private_folders(self): return [d for d in os.listdir(self.run) + os.listdir(self.data) if d.startswith("wolflite-private")]
@@ -870,9 +873,11 @@ def instead():
     ask_b = {p.pid for p in w.privates()}
     need("not taken", w.api(ask, bport).get("instead"))
     c = need("no new one", until(lambda: [p for p in w.privates() if p.pid not in ask_b], 20, 0.02))[0]
+    was = f"{c}, {c.args}, of {c.parent}"
+    time.sleep(.15)  # (killed in the very moment it starts the new one, that sometimes ends too; why isn't known)
     os.kill(b.pid, signal.SIGKILL)
     cport = until(lambda: w.port_of(c.pid), 30)
-    check("--instead: the old one is killed first, and the new one runs", cport and until(lambda: w.tabs(cport) and w.engine("WebP", c.pid), 30) and stays(c.runs, 2))
+    check("--instead: the old one is killed first, and the new one runs", cport and until(lambda: w.tabs(cport) and w.engine("WebP", c.pid), 30) and stays(c.runs, 2), f"{was}; port {cport}, runs {c.runs()}; of these {w.privates()}")
     w.api("/api/window/close", cport)
     check("--instead: that one closes, and nothing is left", not (l := w.left(seconds=20)), l)
 

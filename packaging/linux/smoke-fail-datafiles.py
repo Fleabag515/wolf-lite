@@ -736,8 +736,11 @@ def test_18b_engine_files():
     check("18b-kept", "what a website keeps is there after a restart", title == "page kept", title)
     a.close("18b-second-runs")
     for f in stored():
-        f.chmod(0o600)
-        f.write_bytes(os.urandom(3000))
+        try:
+            f.chmod(0o600)
+            f.write_bytes(os.urandom(3000))
+        except FileNotFoundError:
+            pass  # (the engine's last process may still be tidying up)
     a, title = visit("/store")
     check("18b-damaged", f"{n} damaged files of the web engine: a website still loads", title in ("page new", "page kept"), title)
     check("18b-bookmarks", "and the bookmarks are there", a.marks() == ["a"])

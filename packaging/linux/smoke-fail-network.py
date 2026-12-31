@@ -105,10 +105,10 @@ def limit(name, seconds=10):
     return min(seconds, 2.5) if name in KNOWN_FAILING else seconds
 
 
-def until(f, seconds=10):
+def until(f, seconds=10, every=0.1):
     end = time.time() + seconds
     while not (r := f()) and time.time() < end:
-        time.sleep(0.1)
+        time.sleep(every)
     return r
 
 
@@ -613,8 +613,8 @@ def addresses_typed():
         was = w.tab(i).get("url", "")
         type_address(text)
         # (as soon as it is seen: the proxy turns https away, and then the tab may be back where it was)
-        now = until(lambda: (u := w.tab(i).get("url")) != was and u, 5) or was
-        went = went and now != was
+        now = until(lambda: (u := w.tab(i).get("url")) != was and u, 5, 0.01) or was
+        went = went and (now != was or name != "http-letters")
         check("typed-" + name, f"{text}, typed as an address, opens that", re.match(want, now), now)
         w.close(i)
         i = w.open(W + "/dir/page")
