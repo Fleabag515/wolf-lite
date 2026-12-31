@@ -16,11 +16,17 @@ use wl_demo::{own, Request, Response, ServerHandle};
 use wry::WebViewExtUnix;
 
 /// A tab or toolbar.
+#[derive(Default)]
 struct View {
     /// The address of the page that is there.
     shows: String,
     /// It is on the way to this one of WolfLite's own pages, and may be.
     sent_to: Option<String>,
+    /// WolfLite told WebKit to load this, which hasn't come yet. WebKit gives it as the address
+    /// from then on, also if the page that is there keeps it from ever beginning.
+    told: Option<String>,
+    /// You agreed to leave the page that is there.
+    agreed: bool,
 }
 
 thread_local! {
@@ -40,11 +46,11 @@ fn name_of(page: &WebView) -> usize {
 /// is opened with.
 pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle) {
     let page = webview.webview();
-    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), View { shows: String::new(), sent_to: own::path(first).map(|_| first.to_string()) }));
+    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), View { sent_to: own::path(first).map(|_| first.to_string()), ..View::default() }));
     page.connect_load_changed(|page, event| {
         if event == LoadEvent::Committed {
             let shows = page.uri().unwrap_or_default().to_string();
-            VIEWS.with(|v| v.borrow_mut().insert(name_of(page), View { shows, sent_to: None }));
+            VIEWS.with(|v| v.borrow_mut().insert(name_of(page), View { shows, ..View::default() }));
         }
     });
     page.connect_destroy(|page| drop(VIEWS.with(|v| v.borrow_mut().remove(&name_of(page)))));
@@ -76,14 +82,28 @@ pub fn has_page(webview: &wry::WebView) -> bool {
     VIEWS.with(|v| v.borrow().get(&name_of(&webview.webview())).is_some_and(|v| !v.shows.is_empty()))
 }
 
-/// Shows one of WolfLite's own pages in a tab.
-pub fn send_to(webview: &wry::WebView, url: &str) {
+/// Has WebKit load an address in a tab, one of WolfLite's own pages too. `agreed`: you have
+/// agreed already to leave the page that is there.
+pub fn send_to(webview: &wry::WebView, url: &str, agreed: bool) {
     VIEWS.with(|v| {
         if let Some(v) = v.borrow_mut().get_mut(&name_of(&webview.webview())) {
-            v.sent_to = Some(url.to_string());
+            v.sent_to = own::path(url).map(|_| url.to_string());
+            (v.told, v.agreed) = (Some(url.to_string()), agreed);
         }
     });
     let _ = webview.load_url(url);
+}
+
+/// Is it about to go where WolfLite sends it, and needn't ask whether you want to leave?
+pub fn agreed(page: &WebView) -> bool {
+    VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| v.agreed))
+}
+
+/// The address of what the tab really shows, or of the page that is coming: not one that WebKit
+/// was only told to load.
+pub fn address(page: &WebView) -> String {
+    let now = page.uri().unwrap_or_default().to_string();
+    VIEWS.with(|v| v.borrow().get(&name_of(page)).filter(|v| v.told.as_ref() == Some(&now)).map(|v| v.shows.clone())).unwrap_or(now)
 }
 
 /// The page, or a frame in it, is about to go to an address of the scheme. May it? `again`: you

@@ -578,11 +578,9 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
-    // (Not if a private window's folder would be on the disk: what is looked at once the answer
-    // is there does without.)
     #[cfg(target_os = "linux")]
-    if wl_demo::tor::port().is_none() && (!private || !engine_dir(true).starts_with(wl_demo::data_dir())) {
-        blocking_linux::set_http(&engine_dir(private));
+    if wl_demo::tor::port().is_none() {
+        blocking_linux::set_http(&engine_dir(private), private && engine_dir(true).starts_with(wl_demo::data_dir()));
     }
 
     toolbar::keep_checking(event_loop.create_proxy());
@@ -1496,10 +1494,11 @@ fn handle_command(
         wl_demo::ShellCommand::NavigateTab { tab_id, url } => {
             if let Some(entry) = tabs.get(&tab_id) {
                 send_tab(entry, &url);
-                // (a page can keep the tab from leaving: see SecureLate)
-                if let Some(n) = state.server.secure_waiting(tab_id) {
-                    secure_first::be_patient(state.proxy.clone(), tab_id, n);
-                }
+                let (proxy, ways) = (state.proxy.clone(), entry.guard.ways());
+                std::thread::spawn(move || {
+                    std::thread::sleep(secure_first::PATIENCE);
+                    let _ = proxy.send_event(C::HasItLeft { tab_id, url, ways });
+                });
             }
         }
 
@@ -1516,11 +1515,15 @@ fn handle_command(
             let Some(entry) = tabs.get(&tab_id) else { return };
             if let Some((id, n)) = state.server.secure_late(tab_id, n) {
                 show_warning(entry, state, &id, n, false);
-            } else if state.server.secure_waiting(tab_id) == Some(n) {
-                // It never began: the page that is there keeps the tab. So its address is back.
-                if let Ok(shown) = entry.webview.url() {
-                    state.server.page_loads(tab_id, &shown, true);
-                }
+            }
+        }
+
+        C::HasItLeft { tab_id, url, ways } => {
+            // The page that is there can keep the tab, by a script or because you chose to stay.
+            // Then its own address is back: no site may be shown under another's.
+            let Some(entry) = tabs.get(&tab_id).filter(|e| e.guard.ways() == ways) else { return };
+            if state.server.tab_address(tab_id) == Some(url) {
+                state.server.page_loads(tab_id, &address(&entry.webview), true);
             }
         }
 
@@ -1718,7 +1721,7 @@ fn send_tab(entry: &TabEntry, url: &str) {
     // (a website may not send itself there, and a script would do it in its name)
     #[cfg(target_os = "linux")]
     if own_page(url).is_some() {
-        return scheme_linux::send_to(&entry.webview, url);
+        return scheme_linux::send_to(&entry.webview, url, false);
     }
     #[cfg(target_os = "linux")]
     if !scheme_linux::has_page(&entry.webview) {
@@ -1735,8 +1738,7 @@ fn go_securely(entry: &TabEntry, state: &ShellState, url: String, n: u64, chosen
     entry.guard.expect(&url);
     // (WebKit goes there by itself: see tab_events_linux.rs. This is for when it did not.)
     if cfg!(target_os = "linux") || again {
-        let _ = entry.webview.load_url(&url);
-        return;
+        return load(&entry.webview, &url);
     }
     if !chosen {
         // The page's own doing takes its place in the history, or going back would lead to
@@ -1754,6 +1756,14 @@ fn go_securely(entry: &TabEntry, state: &ShellState, url: String, n: u64, chosen
     });
 }
 
+/// Loads an address as if it was typed, in place of one for which you agreed to leave the page.
+fn load(webview: &wry::WebView, url: &str) {
+    #[cfg(target_os = "linux")]
+    scheme_linux::send_to(webview, url, true);
+    #[cfg(not(target_os = "linux"))]
+    let _ = webview.load_url(url);
+}
+
 /// Shows that there is no secure connection (warning `id` of try `n`), unless the tab has gone
 /// elsewhere in the meantime.
 fn show_warning(entry: &TabEntry, state: &ShellState, id: &str, n: u64, again: bool) {
@@ -1762,27 +1772,33 @@ fn show_warning(entry: &TabEntry, state: &ShellState, id: &str, n: u64, again: b
     }
     let url = state.server.warning_address(id);
     entry.guard.expect(&url);
+    // WebView2 puts its own error page into the history, where going back would lead to it: the
+    // warning takes its place. If that doesn't work from there, it is loaded as usual a moment
+    // later. (Once it is there, the try is gone, and nothing happens then.)
+    let on_error_page = || !state.server.secure_led_back(id) && entry.webview.url().is_ok_and(|at| state.server.secure_pending(entry.id, &at));
+    if cfg!(target_os = "linux") || again || !on_error_page() {
+        return load(&entry.webview, &url);
+    }
+    entry.run(&on_the_error_page(&url));
+    let (proxy, tab_id, id) = (state.proxy.clone(), entry.id, id.to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        let _ = proxy.send_event(wl_demo::ShellCommand::ShowWarning { tab_id, id, n, again: true });
+    });
+}
+
+/// A script that goes on from the engine's error page, and does nothing on a website's, which
+/// must not get hold of the address: a page can't replace `location`, nor say it is that page.
+fn on_the_error_page(url: &str) -> String {
+    format!("if (location.protocol === 'chrome-error:') location.replace({})", js_str(url))
+}
+
+/// The address of the page that a tab really shows.
+fn address(webview: &wry::WebView) -> String {
     #[cfg(target_os = "linux")]
-    {
-        let _ = again;
-        scheme_linux::send_to(&entry.webview, &url);
-    }
+    return scheme_linux::address(&wry::WebViewExtUnix::webview(webview));
     #[cfg(not(target_os = "linux"))]
-    {
-        // WebView2 puts its own error page into the history, where going back would lead to it:
-        // the warning takes its place. If that doesn't work from there, it is loaded as usual a
-        // moment later. (Once it is there, the try is gone, and nothing happens then.)
-        if !again && entry.webview.url().is_ok_and(|at| state.server.secure_pending(entry.id, &at)) {
-            entry.run(&format!("location.replace({})", js_str(&url)));
-            let (proxy, tab_id, id) = (state.proxy.clone(), entry.id, id.to_string());
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(700));
-                let _ = proxy.send_event(wl_demo::ShellCommand::ShowWarning { tab_id, id, n, again: true });
-            });
-        } else {
-            let _ = entry.webview.load_url(&url);
-        }
-    }
+    webview.url().unwrap_or_default()
 }
 
 /// Goes back, if there is anything to go back to.
@@ -1973,6 +1989,13 @@ fn leave_fullscreen(window: &tao::window::Window, chrome: &wry::WebView, tabs: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_website_does_not_get_the_address_of_a_warning() {
+        let js = on_the_error_page("http://127.0.0.1:8090/insecure?n=secret");
+        assert_eq!(js.find("secret"), js.rfind("secret"));
+        assert!(js.starts_with("if (location.protocol === 'chrome-error:') location.replace("), "{js}");
+    }
 
     #[test]
     fn a_window_for_a_dropped_tab_is_where_it_can_be_moved_again() {

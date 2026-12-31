@@ -439,8 +439,10 @@ pub enum ShellCommand {
     /// still what it is about (see [`https_first`]). `chosen`: you chose this way. `again`: see
     /// where it is done. Sent by the shell itself.
     SecureGo { tab_id: u64, url: String, n: u64, chosen: bool, again: bool },
-    /// The time for try `n` is up: it had no answer, or didn't even begin. Sent by the shell itself.
+    /// The time for try `n` is up. Sent by the shell itself.
     SecureLate { tab_id: u64, n: u64 },
+    /// The tab was sent to `url` a while ago, when it had been on `ways` ways. Sent by the shell itself.
+    HasItLeft { tab_id: u64, url: String, ways: u64 },
     /// There is no secure connection: show warning `id`. `again`: see where it is done. Sent by
     /// the shell itself.
     ShowWarning { tab_id: u64, id: String, n: u64, again: bool },
@@ -3137,7 +3139,7 @@ impl ServerHandle {
     }
     pub fn secure_met(&self, tab_id: u64, url: &str, redirected: bool, clicked: bool) -> https_first::Next {
         let on = self.comps.https_first();
-        let shown = self.comps.tabs.lock().unwrap().iter().find(|t| t.id == tab_id).map(|t| t.url.clone()).unwrap_or_default();
+        let shown = self.tab_address(tab_id).unwrap_or_default();
         self.secure(|h| h.met(on, tab_id, url, redirected, clicked, &shown, std::time::Instant::now()))
     }
     pub fn secure_started(&self, tab_id: u64, going: &[&str]) -> Option<u64> {
@@ -3161,9 +3163,6 @@ impl ServerHandle {
     pub fn secure_again(&self, tab_id: u64, url: &str) -> Option<(String, u64)> {
         self.comps.https.lock().unwrap().again(tab_id, url)
     }
-    pub fn secure_waiting(&self, tab_id: u64) -> Option<u64> {
-        self.comps.https.lock().unwrap().waiting(tab_id)
-    }
     pub fn secure_current(&self, tab_id: u64, n: u64) -> bool {
         self.comps.https.lock().unwrap().current(tab_id, n)
     }
@@ -3175,6 +3174,15 @@ impl ServerHandle {
         let r = f(&mut self.comps.https.lock().unwrap());
         self.comps.touch();
         r
+    }
+    /// The address that the toolbar shows for a tab.
+    pub fn tab_address(&self, tab_id: u64) -> Option<String> {
+        self.comps.tabs.lock().unwrap().iter().find(|t| t.id == tab_id).map(|t| t.url.clone())
+    }
+    /// Was the site that this warning is about on its way back to http? (Then its page is still
+    /// there, and not an error page of the engine's.)
+    pub fn secure_led_back(&self, id: &str) -> bool {
+        self.comps.https.lock().unwrap().warning(id).is_some_and(|w| w.why == https_first::Why::Back)
     }
     pub fn start_address(&self) -> &str {
         &self.comps.start_url

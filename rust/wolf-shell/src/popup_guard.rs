@@ -36,6 +36,10 @@ struct State {
     begun: bool,
     /// The way the tab is on: its number, and whether you chose it.
     way: Option<(u64, bool)>,
+    /// Did it begin with a click, on anything, or did you choose it?
+    acted: bool,
+    /// How many ways there were.
+    ways: u64,
     /// The address `encrypted_only` sends the tab to instead. That is no choice of yours.
     instead: Option<String>,
     /// A window that opens in a moment, unless ... : the page, and its address.
@@ -172,6 +176,9 @@ impl Guard {
     /// one leads on to (`led_on`). `chosen`: the engine says that you went back or reloaded.
     pub fn may_leave(&self, page: &str, to: &str, way: u64, led_on: bool, chosen: bool) -> bool {
         let before = self.s.borrow().way;
+        if !led_on {
+            self.s.borrow_mut().ways += 1;
+        }
         let chosen = match before.filter(|(w, _)| led_on && *w == way) {
             Some((_, chosen)) => chosen,
             None => {
@@ -189,6 +196,9 @@ impl Guard {
         // A link you clicked may lead on through anything, too.
         let link = !led_on && s.click.as_ref().is_some_and(|c| c.on.is_link() && c.up.elapsed() < JUST_NOW) && !s.click.as_ref().is_some_and(|c| s.opened.is_some_and(|t| t >= c.down));
         s.way = Some((way, chosen || link));
+        if !led_on {
+            s.acted = chosen || s.click.as_ref().is_some_and(|c| c.up.elapsed() < JUST_NOW);
+        }
         if !may {
             self.block(&mut s, page, to, true);
         }
@@ -199,9 +209,14 @@ impl Guard {
     pub fn chosen(&self) -> bool {
         self.s.borrow().way.is_some_and(|(_, chosen)| chosen)
     }
-    /// Did you click anything just now? (A script that did has no part in this.)
-    pub fn clicked(&self) -> bool {
-        self.s.borrow().click.as_ref().is_some_and(|c| c.up.elapsed() < JUST_NOW)
+    /// Did it begin with a click of yours on anything, or did you choose it? (A script that
+    /// clicks has no part in this. And a site may take its time before it leads on.)
+    pub fn acted(&self) -> bool {
+        self.s.borrow().acted
+    }
+    /// The number of ways the tab was on: does one begin?
+    pub fn ways(&self) -> u64 {
+        self.s.borrow().ways
     }
 
     /// Another page is there.

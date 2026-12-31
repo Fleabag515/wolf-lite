@@ -11,7 +11,7 @@ use wl_demo::{ServerHandle, ShellCommand};
 use crate::popup_guard::Guard;
 
 /// How long a site has to give any sign of life.
-const PATIENCE: Duration = Duration::from_secs(3);
+pub const PATIENCE: Duration = Duration::from_secs(3);
 
 pub struct Attempts {
     pub tab_id: u64,
@@ -21,7 +21,7 @@ pub struct Attempts {
 }
 
 /// Looks at try `n` again when that time is up.
-pub fn be_patient(proxy: crate::Teller, tab_id: u64, n: u64) {
+fn be_patient(proxy: crate::Teller, tab_id: u64, n: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(PATIENCE);
         let _ = proxy.send_event(ShellCommand::SecureLate { tab_id, n });
@@ -47,7 +47,7 @@ impl Attempts {
     /// The engine was stopped on its way to this http address. To be called from within its
     /// event: what it reports next must not be taken for the end of the new try.
     pub fn stopped_at(&self, url: &str, redirected: bool) {
-        match self.server.secure_met(self.tab_id, url, redirected, self.guard.clicked()) {
+        match self.server.secure_met(self.tab_id, url, redirected, self.guard.acted()) {
             Next::Go { url, n } => self.go(url, n),
             Next::Warn { id, n } => self.warn(id, n),
             Next::Nothing => {}
@@ -65,7 +65,7 @@ impl Attempts {
     /// instead by itself. May it? (If not, there is a warning now.)
     #[cfg(target_os = "linux")]
     pub fn upgraded(&self, url: &str, redirected: bool) -> bool {
-        match self.server.secure_met(self.tab_id, url, redirected, self.guard.clicked()) {
+        match self.server.secure_met(self.tab_id, url, redirected, self.guard.acted()) {
             Next::Go { url, .. } => drop(self.began(&[&url])),
             Next::Warn { id, n } => {
                 self.warn(id, n);

@@ -17,6 +17,8 @@ thread_local! {
     static FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
     /// For HTTPS first: has the page itself, not the frames in it, go to https instead of http.
     static HTTP_FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
+    /// The folder made for it, if it was one of its own.
+    static IN_MEMORY: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
     /// Of the tabs that are open.
     static TABS: RefCell<Vec<glib::WeakRef<UserContentManager>>> = const { RefCell::new(Vec::new()) };
 }
@@ -43,11 +45,25 @@ pub fn set(folder: &std::path::Path, rules: String) {
     compile(folder, c"wolflite", rules, ready);
 }
 
-/// The same for the one that [`upgrade`] switches. Once, at the start.
-pub fn set_http(folder: &std::path::Path) {
-    let rules = r#"[{"trigger":{"url-filter":"^http://","resource-type":["document"],"load-context":["top-frame"]},"action":{"type":"make-https"}}]"#;
-    compile(folder, c"wolflite-https", rules.into(), http_ready);
+/// The same for the one that [`upgrade`] switches. Once, at the start. `elsewhere`: that folder
+/// is on the disk, where a private window writes nothing new. Then it is one in memory, which is
+/// gone as soon as the rules are read. (If there is no such thing: see tab_events_linux.rs, which
+/// looks at the answer.)
+pub fn set_http(folder: &std::path::Path, elsewhere: bool) {
+    let mut folder = folder.to_path_buf();
+    if elsewhere {
+        use std::os::unix::fs::DirBuilderExt;
+        folder = std::path::Path::new("/dev/shm").join(format!("wolflite-{}", wl_demo::random_name()));
+        if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+            eprintln!("{NO_HTTPS}: {e}");
+            return;
+        }
+        IN_MEMORY.with(|f| f.replace(Some(folder.clone())));
+    }
+    compile(&folder, c"wolflite-https", wl_demo::https_first::webkit_rules(), http_ready);
 }
+
+const NO_HTTPS: &str = "WolfLite: secure connections are only tried once a site has answered without";
 
 type Ready = unsafe extern "C" fn(*mut glib::gobject_ffi::GObject, *mut gio::ffi::GAsyncResult, gpointer);
 
@@ -69,7 +85,7 @@ unsafe fn compiled(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi
     glib::gobject_ffi::g_object_unref(store);
     if filter.is_null() {
         let e: glib::Error = from_glib_full(error);
-        eprintln!("WolfLite: {without}: {e}");
+        eprintln!("{without}: {e}");
     }
     filter
 }
@@ -77,8 +93,11 @@ unsafe fn compiled(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi
 /// (Not given to the tabs here: each gets it when it is about to go to an http address. Given
 /// to one that is on its way to one already, it could change what may stay as it is.)
 unsafe extern "C" fn http_ready(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, _: gpointer) {
-    let filter = compiled(store, result, "secure connections are only tried once a site has answered without");
+    let filter = compiled(store, result, NO_HTTPS);
     HTTP_FILTER.with(|f| f.set(filter));
+    if let Some(folder) = IN_MEMORY.with(|f| f.take()) {
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
 
 /// The page is about to go to an http address: is WebKit to take https instead? It then does so
@@ -98,7 +117,7 @@ pub fn upgrade(page: &webkit2gtk::WebView, on: bool) {
 }
 
 unsafe extern "C" fn ready(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, _: gpointer) {
-    let filter = compiled(store, result, "ads are not blocked");
+    let filter = compiled(store, result, "WolfLite: ads are not blocked");
     if filter.is_null() {
         return;
     }

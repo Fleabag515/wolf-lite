@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use url::{Host, Url};
 
-/// The next time after so many within `LATELY`, a site whose secure page jumps back to http gets
-/// the warning.
+/// The next time after so many without a click of yours, a site that jumps back to http gets the
+/// warning. How long it takes over that doesn't matter ...
 const JUMPS: usize = 2;
-const LATELY: Duration = Duration::from_secs(10);
+/// ... unless it leaves you in peace for so long: then it isn't going round.
+const CALM: Duration = Duration::from_secs(60);
 /// One address may lead on over so many others, and pages may send the tab around so often.
 const HOPS: usize = 10;
 const WARNINGS: usize = 200;
@@ -82,14 +83,24 @@ pub enum Next {
     Nothing,
 }
 
+/// The tab was kept from going to this host over http.
+#[derive(Debug)]
+struct Jump {
+    host: String,
+    /// The host of the page that came instead. (An address without "www." often leads to the
+    /// one with it, and if the page there jumps back, it is the same site.)
+    led_to: Option<String>,
+    at: Instant,
+}
+
 #[derive(Default)]
 pub struct HttpsFirst {
     tries: HashMap<u64, Try>,
     /// Hosts you continued to without a secure connection. Never written down.
     continued: HashSet<String>,
     warnings: VecDeque<(String, Warning)>,
-    /// The hosts each tab was kept from reaching over http a moment ago.
-    lately: HashMap<u64, Vec<(String, Instant)>>,
+    /// For each tab, since you last clicked or typed an address.
+    jumps: HashMap<u64, Vec<Jump>>,
     last: u64,
 }
 
@@ -100,6 +111,24 @@ fn is_near(ip: IpAddr) -> bool {
         IpAddr::V4(ip) => v4(ip),
         IpAddr::V6(ip) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00 || ip.segments()[0] & 0xffc0 == 0xfe80 || ip.to_ipv4_mapped().is_some_and(v4),
     }
+}
+
+/// For WebKit: has the page itself, not the frames in it, go to https instead of http, before
+/// anything is sent. It leaves out the same addresses as [`secure_version`] (with a port of its
+/// own WebKit does so anyway), so it needn't be switched off for them. That is for the whole
+/// tab, and for an address in a frame it would let the page itself slip by.
+pub fn webkit_rules() -> String {
+    let names = ["localhost", "local", "internal", "test", "onion"].map(|end| format!("[^/:]*[.]{end}[.]?"));
+    let numbers = [
+        "127[.][0-9.]+", "10[.][0-9.]+", "172[.]1[6-9][.][0-9.]+", "172[.]2[0-9][.][0-9.]+", "172[.]3[01][.][0-9.]+", "192[.]168[.][0-9.]+", "169[.]254[.][0-9.]+",
+        r"\[::1\]", r"\[f[cd][0-9a-f][0-9a-f]:[^/]*\]", r"\[fe[89ab][0-9a-f]:[^/]*\]",
+        // (10.1.2.3 and so on, written as IPv6)
+        r"\[::ffff:7f[0-9a-f][0-9a-f]:[^/]*\]", r"\[::ffff:a[0-9a-f][0-9a-f]:[^/]*\]", r"\[::ffff:ac1[0-9a-f]:[^/]*\]", r"\[::ffff:c0a8:[^/]*\]", r"\[::ffff:a9fe:[^/]*\]",
+    ];
+    let rule = |filter: String, action: &str| serde_json::json!({ "trigger": { "url-filter": filter, "resource-type": ["document"], "load-context": ["top-frame"] }, "action": { "type": action } });
+    let near = ["[^/:.]+[.]?"].into_iter().chain(names.iter().map(String::as_str)).chain(numbers);
+    let rules: Vec<_> = std::iter::once(rule("^http://".into(), "make-https")).chain(near.map(|host| rule(format!("^http://([^/@]*@)?{host}/"), "ignore-previous-rules"))).collect();
+    serde_json::json!(rules).to_string()
 }
 
 /// The same address with https, unless it is one that is opened as it is: with a port of its
@@ -164,13 +193,25 @@ impl HttpsFirst {
     }
 
     fn note(&mut self, tab: u64, url: &str, now: Instant) {
-        self.lately.entry(tab).or_default().push((host(url), now));
+        self.jumps.entry(tab).or_default().push(Jump { host: host(url), led_to: None, at: now });
+    }
+
+    /// Does the page that is `shown` belong to a site that goes round between http and https?
+    fn goes_round(&mut self, tab: u64, url: &str, shown: &str, now: Instant) -> bool {
+        let jumps = self.jumps.entry(tab).or_default();
+        if jumps.last().is_some_and(|j| now.duration_since(j.at) >= CALM) {
+            jumps.clear();
+        }
+        // Only its own secure page can send you back. (The address may be another one each time.)
+        let (to, from) = (host(url), if shown.starts_with("https:") { host(shown) } else { String::new() });
+        let own = |j: &&Jump| j.host == to && !from.is_empty() && (from == to || j.led_to.as_ref() == Some(&from));
+        jumps.iter().filter(own).count() >= JUMPS || jumps.len() >= HOPS
     }
 
     /// WolfLite sends the tab to this address. `shown`: the page that is there. Returns where
     /// it goes instead.
     pub fn begin(&mut self, on: bool, tab: u64, url: &str, shown: &str, now: Instant) -> String {
-        self.lately.remove(&tab);
+        self.jumps.remove(&tab);
         if !self.must(on, url) {
             self.tries.remove(&tab);
             return url.to_string();
@@ -180,11 +221,15 @@ impl HttpsFirst {
     }
 
     /// The engine was stopped on its way to an http address. `redirected`: another address led
-    /// there. `clicked`: you just clicked something.
+    /// there. `clicked`: this way began with a click of yours, or an address you typed.
     #[allow(clippy::too_many_arguments)]
     pub fn met(&mut self, on: bool, tab: u64, url: &str, redirected: bool, clicked: bool, shown: &str, now: Instant) -> Next {
         if !self.must(on, url) {
             return Next::Nothing;
+        }
+        // (The way to an address you typed is noted already.)
+        if clicked && !(redirected && self.running(tab).is_some()) {
+            self.jumps.remove(&tab);
         }
         if redirected {
             let tried = self.tries.get_mut(&tab).filter(|t| t.started).map(|t| std::mem::take(&mut t.tried)).unwrap_or_default();
@@ -193,18 +238,14 @@ impl HttpsFirst {
             if let Some((_, address)) = before {
                 return self.back(tab, tried, &address);
             }
+            if self.goes_round(tab, url, shown, now) {
+                return self.back(tab, tried, url);
+            }
+            self.note(tab, url, now);
             let (url, n) = self.enter(tab, url, tried, shown);
             return Next::Go { url, n };
         }
-        if clicked {
-            self.lately.remove(&tab);
-        }
-        let lately = self.lately.entry(tab).or_default();
-        lately.retain(|(_, t)| now.duration_since(*t) < LATELY);
-        // Only its own secure page can send you back. (The address may be another one each time.)
-        let h = host(url);
-        let back = shown.starts_with("https:") && host(shown) == h && lately.iter().filter(|(l, _)| *l == h).count() >= JUMPS;
-        if back || lately.len() >= HOPS {
+        if self.goes_round(tab, url, shown, now) {
             return self.back(tab, Vec::new(), url);
         }
         self.note(tab, url, now);
@@ -217,11 +258,6 @@ impl HttpsFirst {
     pub fn again(&self, tab: u64, url: &str) -> Option<(String, u64)> {
         let t = self.tries.get(&tab).filter(|t| t.started && !t.warned && t.tried.last().is_some_and(|(_, u)| u == url))?;
         Some((t.secure.clone(), t.n))
-    }
-
-    /// The number of a try that the engine hasn't begun yet.
-    pub fn waiting(&self, tab: u64) -> Option<u64> {
-        self.tries.get(&tab).filter(|t| !t.started && !t.here).map(|t| t.n)
     }
 
     /// It was sent back to `url`. What is left of the try sees to it that the address bar says
@@ -280,6 +316,9 @@ impl HttpsFirst {
 
     /// A page is there.
     pub fn arrived(&mut self, tab: u64, url: &str) {
+        for j in self.jumps.get_mut(&tab).into_iter().flatten().filter(|j| j.led_to.is_none()) {
+            j.led_to = Some(host(url));
+        }
         // (after it is over, the engine's error page has the same address)
         if self.running(tab).is_some_and(|t| !(t.over && same(url, &t.secure))) {
             self.tries.remove(&tab);
@@ -349,7 +388,7 @@ impl HttpsFirst {
     /// The tab is gone.
     pub fn forget(&mut self, tab: u64) {
         self.tries.remove(&tab);
-        self.lately.remove(&tab);
+        self.jumps.remove(&tab);
     }
 }
 
@@ -480,8 +519,57 @@ mod tests {
         assert_eq!(about(&h, next).why, Why::Back);
         assert_eq!(goes(jump(&mut h, true, now)), HTTPS, "you clicked a link");
         assert_eq!(goes(jump(&mut h, false, now)), HTTPS);
-        assert_eq!(goes(jump(&mut h, false, now + Duration::from_secs(11))), HTTPS, "that was a while ago");
+        assert_eq!(goes(jump(&mut h, false, now + Duration::from_secs(61))), HTTPS, "it left you in peace for a while");
         assert_eq!(goes(h.met(true, 2, HTTP, false, false, HTTPS, now)), HTTPS, "another tab");
+    }
+
+    #[test]
+    fn a_slow_one_does_not_get_round_that() {
+        let (mut h, now) = new();
+        h.begin(true, 1, HTTP, "", now);
+        let mut jump = |s| h.met(true, 1, HTTP, false, false, HTTPS, now + Duration::from_secs(s));
+        assert_eq!(goes(jump(50)), HTTPS);
+        assert!(matches!(jump(100), Next::Warn { .. }));
+    }
+
+    /// http://good, which leads to https://www, where the page wants http://good.
+    #[test]
+    fn nor_does_a_site_that_leads_to_another_name_of_its() {
+        let (mut h, now) = new();
+        h.begin(true, 1, "http://good.example/", "", now);
+        for _ in 0..2 {
+            h.started(1, &["https://good.example/"]).unwrap();
+            h.answered(1, true);
+            h.arrived(1, "https://www.good.example/");
+            let next = h.met(true, 1, "http://good.example/", false, false, "https://www.good.example/", now);
+            if let Next::Warn { .. } = next {
+                return assert_eq!(about(&h, next), Warning { url: "http://good.example/".into(), host: "good.example".into(), why: Why::Back });
+            }
+        }
+        panic!("it goes round for ever");
+    }
+
+    #[test]
+    fn nor_one_whose_secure_pages_redirect_to_http_each_time() {
+        let (mut h, now) = new();
+        let mut next = Next::Nothing;
+        for i in 0..3 {
+            // https://good/ has a script that goes to https://www, which redirects to http://good/
+            h.started(1, &["https://www.good.example/"]);
+            next = h.met(true, 1, "http://good.example/", true, false, "https://good.example/", now);
+            assert_eq!(matches!(next, Next::Warn { .. }), i == 2, "{i}");
+            if i < 2 {
+                h.started(1, &["https://good.example/"]);
+                h.arrived(1, "https://good.example/");
+            }
+        }
+        assert_eq!(about(&h, next).why, Why::Back);
+        for _ in 0..5 {
+            h.started(1, &["https://www.good.example/"]);
+            assert_eq!(goes(h.met(true, 1, "http://good.example/", true, true, "https://good.example/", now)), "https://good.example/", "you clicked");
+            h.started(1, &["https://good.example/"]);
+            h.arrived(1, "https://good.example/");
+        }
     }
 
     #[test]
@@ -509,16 +597,11 @@ mod tests {
     }
 
     #[test]
-    fn a_try_that_never_begins_is_known() {
+    fn a_try_that_never_begins_changes_nothing() {
         let (mut h, now) = new();
         h.begin(true, 1, HTTP, "https://other.example/", now);
-        let n = h.waiting(1).unwrap();
-        assert!(h.current(1, n));
         assert_eq!(h.bar(1, "https://other.example/"), None, "with the old address back, nothing is said of it");
-        assert!(h.started(1, &[HTTPS]).unwrap() > n, "it may still begin");
-        assert_eq!(h.waiting(1), None);
-        h.begin(true, 1, HTTP, "https://bank.example/a?b=c", now);
-        assert_eq!(h.waiting(1), None, "a jump within the page");
+        assert!(h.started(1, &[HTTPS]).is_some(), "it may still begin");
     }
 
     #[test]
