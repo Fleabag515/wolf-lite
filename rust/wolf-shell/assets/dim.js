@@ -186,24 +186,37 @@
         if (m && names.indexOf(m[1]) >= 0) v = "@" + m[1] + ":" + m[2].trim() + (m[3] ? "!important" : "");
       });
       // (put back once, it isn't in the text any more)
-      var last = (marks.get(el) || {})[prop];
+      var last = (record(el).prev || {})[prop];
       return v || (last && last.own.charAt(0) === "@" ? last.own : "");
     }
     return v && v + (s.getPropertyPriority(prop) ? "!important" : "");
   }
-  // What was changed: element -> { property: { on, own, ours, set, was } }. `ours` is our value
-  // as the browser writes it, `set` as we did. `was` has the last few pairs of ours and own: a
-  // page that highlights something puts back the color it found there, which can be ours.
-  // `bare`: it had no style attribute. `at`: the `epoch` it was done in (see restore()).
+  // What was changed: element -> { on, prev, was, bare, at, pseudo }. `on` has a value() for
+  // each property that is changed now, `prev` those from before the last check, and `was` a few
+  // older ones: a page that highlights something puts back the color it found there, which can
+  // be ours. `bare`: it had no style attribute. `at`: the `epoch` it was done in (see restore()).
   var marks = new WeakMap(), epoch = 1, touched = false;
-  function on(el, prop) { var r = marks.get(el); return !!(r && r[prop] && r[prop].on); }
+  function on(el, prop) { var r = marks.get(el); return !!(r && r.on[prop]); }
+  function record(el) { var r = marks.get(el); if (!r) marks.set(el, r = { on: {}, prev: null, was: null, bare: false, at: 0, pseudo: null }); return r; }
+  // The page's own value of a property, what we set, and how the browser writes that. (Shared
+  // by all elements that have the same: a big page has thousands.)
+  var values = new Map();
+  function value(prop, own, set, ours) {
+    var key = prop + "\n" + own + "\n" + set, v = values.get(key);
+    if (values.size > 1000) values.clear();
+    if (!v) values.set(key, v = { own: own, set: set, ours: ours });
+    return v;
+  }
+  function remember(r, prop, v) {
+    var list = ((r.was || (r.was = {}))[prop] || []).filter(function (w) { return w !== v; });
+    r.was[prop] = [v].concat(list).slice(0, 5);
+  }
   // The values, other than plain colors, that a copy of an element may bring along.
   var written = new Set();
   function isPlainColor(prop, own) { return !own || /-color$/.test(prop) && own.charAt(0) !== "@"; }
   function mark(el, set) {
-    var r = marks.get(el), s = inline(el);
-    if (!r) marks.set(el, r = {});
-    var props = Object.keys(set).filter(function (p) { return !(r[p] && r[p].on); });
+    var r = record(el), s = inline(el), prev = r.prev || {};
+    var props = Object.keys(set).filter(function (p) { return !r.on[p]; });
     if (!props.length) return;
     var olds = props.map(function (p) { return own(el, p); });
     if (!el.hasAttribute("style")) r.bare = true;
@@ -214,8 +227,8 @@
       }
       el.setAttribute(PROPS[p], olds[i]);
       s.setProperty(p, set[p], "important");
-      var m = r[p] || (r[p] = { was: [] });
-      m.on = true; m.own = olds[i]; m.set = set[p]; m.ours = s.getPropertyValue(p);
+      var v = r.on[p] = value(p, olds[i], set[p], s.getPropertyValue(p));
+      if (prev[p] && prev[p] !== v) remember(r, p, prev[p]);
     });
     watched(el, r);
   }
@@ -223,20 +236,21 @@
   // Takes our colors off one element again, leaving the page's own.
   function unmark(el) { careful(el, takeOff); }
   function takeOff(el) {
-    var r = marks.get(el), s = inline(el), whole = [];
+    var r = marks.get(el), s = inline(el), whole = [], had = {};
+    if (r && Object.keys(r.on).length) {
+      for (var p in r.prev) if (!r.on[p]) remember(r, p, r.prev[p]);
+      had = r.prev = r.on;
+      r.on = {};
+    }
     for (var prop in PROPS) {
-      var o = el.getAttribute(PROPS[prop]), m = r && r[prop];
+      var o = el.getAttribute(PROPS[prop]), last = r && r.prev && r.prev[prop], older = r && r.was && r.was[prop];
       if (o !== null) el.removeAttribute(PROPS[prop]);
-      if (!s || !m && o === null) continue;
+      if (!s || !last && !older && o === null) continue;
       var now = s.getPropertyValue(prop), strong = s.getPropertyPriority(prop);
-      if (m) {
+      if (last || older) {
         o = null;
-        if (m.on) {
-          m.on = false;
-          if (now === m.ours) o = m.own; // (else the page has set it since)
-          if (!m.was.some(function (w) { return w[0] === m.ours && w[1] === m.own; })) m.was = [[m.ours, m.own]].concat(m.was).slice(0, 5);
-        }
-        if (o === null && now && !strong) m.was.some(function (w) { if (w[0] === now) o = w[1]; return o !== null; });
+        if (had[prop] && now === had[prop].ours) o = had[prop].own; // (else the page has set it since)
+        else if (now && !strong) [last].concat(older || []).some(function (w) { if (w && w.ours === now) o = w.own; return o !== null; });
         if (o === null) continue;
       } else if (!strong || !isPlainColor(prop, o) && !written.has(o)) continue; // a copy
       var v = /^(?:@([\w-]+):)?([^]*?)(!important)?$/.exec(o);
@@ -261,7 +275,7 @@
   function isOutdated(el) {
     if (!el.hasAttribute(WATCH)) return false;
     var r = marks.get(el), id = el.getAttribute(ATTR_P);
-    return r ? r.at !== epoch && r.at !== undefined || id !== null && !pseudoUsed[id] : !el.shadowRoot || id !== null || el.hasAttribute(ATTR);
+    return r ? r.at !== epoch && r.at > 0 || id !== null && !pseudoUsed[id] : !el.shadowRoot || id !== null || el.hasAttribute(ATTR);
   }
   // A color that is still fading (the site's own transition) is read as the color it is
   // fading to. Taking our color off starts such a fade too, from our color to the
@@ -451,7 +465,7 @@
     if (!j.pseudo || el.hasAttribute(ATTR_P)) return;
     // One rule per look, shared by every element with that look, so checking an
     // element again never adds a rule.
-    var key = looksKey(j.pseudo), id = pseudoIds[key], r = marks.get(el);
+    var key = looksKey(j.pseudo), id = pseudoIds[key], r = record(el);
     if (!id) {
       if (looks.length >= looksMax) tidyLooks();
       id = pseudoIds[key] = String(++pid);
@@ -461,7 +475,6 @@
         try { sheets.looks.insertRule("[" + ATTR_P + '="' + id + '"]' + r[0] + "{" + r[1] + "}", looks.length); looks.push(id); } catch (e) {}
       });
     }
-    if (!r) marks.set(el, r = {});
     r.pseudo = j.pseudo;
     el.setAttribute(ATTR_P, id);
     watched(el, r);
@@ -857,6 +870,17 @@
     if (added.size || missed) soon();
     if (restyled) recheckSoon();
   }
+  // What an animation writes comes just before a frame is drawn, and waiting for the next one
+  // would show the page's color and ours in turn. So if it is only that, it is done right away
+  // (not again and again, if the page answers each time).
+  var lastNow = 0;
+  function nowAlone() {
+    var now = Date.now();
+    if (!alone.size || alone.size > BATCH || added.size || changed.size || stale.size || surface === null || document.hidden || now - lastNow < 4) return;
+    lastNow = now;
+    if (frame) cancelAnimationFrame(frame);
+    flush();
+  }
   // Runs fn, which changes the page, without taking its changes for the page's own.
   function seenChanges(fn) {
     if (obs) noteAll(obs.takeRecords());
@@ -875,7 +899,7 @@
   }
   function watch() {
     if (obs) return;
-    obs = new MutationObserver(noteAll);
+    obs = new MutationObserver(function (muts) { noteAll(muts); nowAlone(); });
     roots.forEach(function (r) { obs.observe(r, WHAT); });
     clearInterval(looking);
     looking = setInterval(lookAround, 1500);
@@ -919,7 +943,7 @@
       var ours = inside.filter(function (el) { return el.hasAttribute(WATCH) && marks.has(el) && !isInnerSvg(el); });
       ours.forEach(function (el) {
         var r = marks.get(el), set = {};
-        for (var p in PROPS) if (r[p] && r[p].on) set[p] = r[p].set;
+        for (var p in r.on) set[p] = r.on[p].set;
         if (Object.keys(set).length || r.pseudo) had.set(el, { el: el, set: set, pseudo: r.pseudo });
         el.setAttribute(STILL, "");
       });

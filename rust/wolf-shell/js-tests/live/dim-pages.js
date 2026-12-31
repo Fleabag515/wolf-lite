@@ -59,7 +59,7 @@ async function doFor(o) {
   if (o.screen) return (await where.colors(o.screen)).map(hex);
   if (o.nodes) return where.nodes();
   if ("hide" in o) await where.hide(o.hide);
-  if (o.go) await where.go(`http://127.0.0.1:${port}${o.go}`);
+  if (o.tab) await where.tab(`http://127.0.0.1:${port}${o.tab}`);
 }
 
 // Both have: open(case, url), and colors(points) of the page on the screen.
@@ -105,7 +105,7 @@ async function inApp() {
   await sleep(2000);
   // The whole screen, as [width, bytes].
   const screen = () => { const s = execFileSync("sh", ["-c", "import -window root -depth 8 ppm:-"], { maxBuffer: 1 << 26 }), h = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(s.subarray(0, 40).toString("latin1")); return [+h[1], s.subarray(h[0].length)]; };
-  let tab = null, left = 0, top = 0, isDark = false;
+  let tab = null, extra = null, left = 0, top = 0, isDark = false;
   const scheme = async (dark) => { if (dark !== isDark) { isDark = dark; await api("/api/theme/set?to=" + (dark ? "dark" : "light")); await sleep(300); } };
   const setDim = (level, m) => api(`/api/dim/set?on=${level ? 1 : 0}&strength=${level || LEVEL}&media=${m ? 1 : 0}`);
   await api("/api/theme/set?to=light");
@@ -118,12 +118,13 @@ async function inApp() {
   }
   if (!top) throw new Error("the page isn't on the screen");
   return {
-    name: "WolfLite", kind: "app", scheme, dim: (level, m) => setDim(level, m), go: (url) => api(`/api/tabs/navigate?id=${tab}&url=` + encodeURIComponent(url)),
+    name: "WolfLite", kind: "app", scheme, dim: (level, m) => setDim(level, m), tab: async (url) => { extra = (await api("/api/tabs/new?url=" + encodeURIComponent(url))).tab_id; },
     mouse: async (x, y, b) => { execFileSync("xdotool", b ? ["mousemove", left + x, top + y, "mouse" + b, 1] : ["mousemove", left + x, top + y]); },
     hover: async ([x, y]) => { execFileSync("xdotool", ["mousemove", left + x, top + y]); await sleep(100); execFileSync("xdotool", ["mousemove", left + x + 5, top + y + 5]); },
     async open(c, url) {
       execFileSync("xdotool", ["mousemove", left + 700, top + 600]);
       await scheme(!!c.dark);
+      if (extra !== null) { await api("/api/tabs/close?id=" + extra); await api("/api/tabs/activate?id=" + tab); extra = null; await sleep(300); }
       await setDim(c.level ?? LEVEL, c.media);
       await api(`/api/tabs/navigate?id=${tab}&url=` + encodeURIComponent(url));
     },

@@ -67,7 +67,7 @@ add("a page that is gone back to follows", "", frame('src="//localhost:PORT/whit
   async () => { if (!sessionStorage.gone) { sessionStorage.gone = 1; location.href = "/back"; } await sleep(4000); delete sessionStorage.gone; await dim(0); return screen([[100, 100], [400, 300]]); }, ["#ffffff", "#ffffff"]);
 add("a light frame without a background, on a dark page, has a white canvas", ":root{color-scheme:dark}body{background:#111}", frame('src="/clear"'), async () => screen([[100, 100], [400, 300]]), ["#b3b3b3", "#111111"]);
 add("...also of another site", ":root{color-scheme:dark}body{background:#111}", frame('src="//localhost:PORT/clear"'), async () => screen([[100, 100], [400, 300]]), ["#b3b3b3", "#111111"], { only: "chromium" });
-add("no white while waiting for a slow page", "", "", async () => { await ask({ go: "/slow" }); }, ["#b3b3b3"], { only: "app", then: { wait: 1500, points: [[300, 300]] } });
+add("no white in a new tab while its page is slow to come", "", "", async () => { await ask({ tab: "/slow" }); }, ["#b3b3b3"], { only: "app", then: { wait: 1500, points: [[300, 300]] } });
 
 // --- the page's own values
 add("a highlight that is put back", "", `<div id=b style="background-color:#fafafa">row</div>`,
@@ -133,7 +133,7 @@ add("a dark look chosen while the page writes its scroll position on <html>", ".
   }, within(250));
 const always = (js) => `(()=>{let k=0;const f=()=>{k++;${js};if(k<1e6)requestAnimationFrame(f)};f();return ()=>{k=1e9}})()`;
 add("a page that animates the color of <body> isn't checked as a whole each time", CARD, cards(400),
-  `async()=>{const c=watchChanges($("main")),end=${always('document.body.style.backgroundColor="hsl("+(k%360)+",60%,90%)"')};await sleep(2500);const lum=color(document.body);end();return [c.n,/^rgb\\(1\\d\\d/.test(lum)]}`, [0, true]);
+  `async()=>{const c=watchChanges($("main")),end=${always('document.body.style.backgroundColor="hsl("+(k%360)+",60%,90%)"')};await sleep(2000);let bright=0;for(let i=0;i<30;i++){await new Promise((r)=>requestAnimationFrame(()=>Promise.resolve().then(()=>Promise.resolve()).then(r)));if(!/^rgb\\(1\\d\\d/.test(color(document.body)))bright++}end();return [c.n,bright<5]}`, [0, true]);
 add("...nor one that animates a color in a variable on <html>, but its theme is still followed", CARD + ":root{--bg:#fff}body{background:var(--bg)}#x{background:var(--a);height:9px}", "<p id=x></p>" + cards(100),
   `async()=>{const end=${always('document.documentElement.style.setProperty("--a","rgb("+(k%255)+",120,200)")')};await sleep(1500);const c=watchChanges($("main"));await sleep(1500);const n=c.n;document.documentElement.style.setProperty("--bg","#111");await sleep(500);const dark=color(document.body);end();return [n,dark]}`, [0, "rgb(17, 17, 17)"]);
 add("...nor one with parts that pulse", CARD + "@keyframes p{from{background-color:#fff}to{background-color:#ddd}}.p{animation:p 1s infinite alternate;height:10px}", '<div class="p"></div>'.repeat(20) + cards(400),
