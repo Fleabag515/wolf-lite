@@ -13,9 +13,14 @@
 // It runs in frames too, and looks inside web components (open shadow DOM). What is being
 // edited (contenteditable) is never touched: it is saved or sent as it is in the page.
 (function () {
-  if (window.__wlDim) return;
+  if (window.__wlDim) {
+    if (window.__wlDim.doc === document) return;
+    if (window.__wlDim.stop) window.__wlDim.stop();
+  }
   var P = window.WL_PORT, ATTR = "data-wl-dim", ATTR_G = "data-wl-dim-g", ATTR_P = "data-wl-dim-p", pid = 0;
-  // What is changed inline, each with the attribute that keeps the page's own inline value.
+  // What is changed inline, each with the attribute that says so on the element. (It has the
+  // page's own inline value, for a copy the page makes of the element. For the element itself
+  // `marks` has it: the page can't write there.)
   var PROPS = { "background-color": ATTR, "background-image": ATTR_G, "fill": "data-wl-dim-f", "stroke": "data-wl-dim-s", "stop-color": "data-wl-dim-c", "box-shadow": "data-wl-dim-h", "filter": "data-wl-dim-m" };
   var BORDERS = ["top", "right", "bottom", "left"].map(function (s) { PROPS["border-" + s + "-color"] = "data-wl-dim-b" + s.charAt(0); return "border-" + s + "-color"; });
   function camel(p) { return p.replace(/-(\w)/g, function (m, l) { return l.toUpperCase(); }); }
@@ -23,16 +28,34 @@
   Object.keys(PROPS).forEach(function (p) { CAMEL[p] = camel(p); });
   // Every element dimmed at some point keeps WATCH, so it can be checked again later.
   var WATCH = "data-wl-dim-w", pseudoIds = {};
-  var MARKS = Object.keys(PROPS).map(function (p) { return "[" + PROPS[p] + "]"; }).concat("[" + ATTR_P + "]").join(",");
+  var WATCHED = "[" + WATCH + "]", STILL = "data-wl-dim-t";
   var SVG_NS = "http://www.w3.org/2000/svg", HTML_NS = "http://www.w3.org/1999/xhtml", BATCH = 300, SMALL = 100;
   var level = window.WL_DIM | 0, media = !!window.WL_DIM_MEDIA;
+  var shell = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wlDim;
   // WolfLite's own pages are already themed.
   if (location.protocol === "wolf:" || String(window.origin).indexOf("wolf:") === 0 || location.origin === "http://127.0.0.1:" + P) { window.__wlDim = function () {}; return; }
   var SKIP = { IMG: 1, VIDEO: 1, CANVAS: 1, PICTURE: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, SOURCE: 1, OBJECT: 1, EMBED: 1, HEAD: 1, META: 1, LINK: 1, TITLE: 1 };
   var MEDIA = { IMG: 1, VIDEO: 1, CANVAS: 1 };
   // In a frame nothing is painted behind the page: what the frame is on shows through.
   var framed = window.parent !== window;
-  var obs = null, added = new Set(), changed = new Set(), stale = new Set(), frame = 0, surface = null;
+  // (kept from the start: a page can have a variable named "parent")
+  var parentIs = getter(window, "parent"), above = window.parent;
+  // To be looked at in the next frame: `added` with all that is in it, `changed` too (true: only
+  // a part of it, as it changes all the time), and `alone` without what is in it.
+  var obs = null, added = new Set(), changed = new Map(), alone = new Set(), stale = new Set(), frame = 0, surface = null;
+
+  // A form with a field named "style" answers with that field when asked for its style.
+  function getter(o, name) { var d = o && Object.getOwnPropertyDescriptor(o, name); return d && d.get; }
+  function proto(c) { return window[c] && window[c].prototype; }
+  var styleIs = getter(proto("HTMLElement"), "style"), parentElementIs = getter(proto("Node"), "parentElement"), parentNodeIs = getter(proto("Node"), "parentNode");
+  function isForm(el) { return !!window.HTMLFormElement && el instanceof window.HTMLFormElement; }
+  function inline(el) { return styleIs && isForm(el) ? styleIs.call(el) : el.style; }
+  // One with a field named like something else that is needed here is left as it is.
+  var NEEDED = "getAttribute setAttribute hasAttribute removeAttribute querySelectorAll getElementsByTagName closest matches getAnimations nodeType tagName localName namespaceURI ownerSVGElement shadowRoot children isConnected".split(" ");
+  var odd = new WeakSet();
+  function isOdd(el) { return odd.has(el) || isForm(el) && NEEDED.some(function (n) { return el[n] instanceof window.Element || el[n] instanceof window.NodeList; }); }
+  // Runs fn for an element. If that fails, the element is left alone from then on.
+  function careful(el, fn) { if (isOdd(el)) return; try { fn(el); } catch (e) { odd.add(el); } }
 
   // The document and every shadow root seen in it. Our own rules are put into each as an
   // adopted stylesheet: a <style> doesn't reach into a shadow root, and a site's
@@ -48,7 +71,7 @@
   }
   function adopt(root) {
     var has = [].slice.call(root.adoptedStyleSheets), missing = Object.keys(sheets).map(function (n) { return sheets[n]; }).filter(function (s) { return has.indexOf(s) < 0; });
-    if (missing.length) root.adoptedStyleSheets = has.concat(missing);
+    try { if (missing.length) root.adoptedStyleSheets = has.concat(missing); } catch (e) {} // (it was moved to another document)
   }
   function enter(root) {
     if (roots.has(root)) return;
@@ -57,6 +80,12 @@
     if (obs) obs.observe(root, WHAT);
     // (so that a change around the component is followed into it)
     if (!root.host.isContentEditable) root.host.setAttribute(WATCH, "");
+  }
+  // Lets go of the components that the page has taken out. (One that comes back is new content.)
+  var pruning = 0;
+  function prune() {
+    pruning = 0;
+    roots.forEach(function (r) { if (r.host && (!r.host.isConnected || r.host.ownerDocument !== document)) roots.delete(r); });
   }
   // Everything that matches, in shadow roots too.
   function all(q) {
@@ -81,7 +110,10 @@
     if (root.nodeType === 1) visit(root);
     if (root.querySelectorAll) [].forEach.call(root.querySelectorAll("*"), visit);
   }
-  function up(el) { return el.parentElement || (el.parentNode && el.parentNode.host) || null; }
+  function up(el) {
+    if (!parentElementIs) return el.parentElement;
+    return parentElementIs.call(el) || (parentNodeIs.call(el) || {}).host || null;
+  }
 
   // The browser reports most colors as rgb(), but on sites that mix colors or use the
   // newer formats as color(srgb 0.95 ...), oklch(), lab() and so on.
@@ -136,52 +168,112 @@
     var c = parse(css);
     return c && c.a >= 0.5 && lum(c) >= 0.4 ? dimmed(c) : null;
   }
-  // The page's own inline value is kept in an attribute. One set with var() in a shorthand
-  // (background: var(--card)) can only be read, and put back, as that whole shorthand.
+  // The page's own inline value. One set with var() in a shorthand (background: var(--card))
+  // can only be read, and put back, as that whole shorthand; and if something else follows it
+  // (background-image: ...) only from the text of the attribute.
   function own(el, prop) {
     if (!el.hasAttribute("style")) return "";
-    var s = el.style;
+    var s = inline(el);
     var v = s.getPropertyValue(prop), names = v ? [] : ["background", "border-color", prop.replace(/-color$/, ""), "border"];
+    names = names.filter(function (n) { return n.slice(0, 6) === prop.slice(0, 6); });
     for (var i = 0; i < names.length; i++) {
-      if (names[i].slice(0, 6) !== prop.slice(0, 6)) continue;
       var whole = s.getPropertyValue(names[i]);
       if (/var\(/.test(whole)) { v = "@" + names[i] + ":" + whole; prop = names[i]; break; }
     }
+    if (!v && names.length && [].indexOf.call(s, prop) >= 0) {
+      el.getAttribute("style").split(";").forEach(function (d) {
+        var m = /^\s*([\w-]+)\s*:([^]*var\([^]*?)(!\s*important)?\s*$/.exec(d);
+        if (m && names.indexOf(m[1]) >= 0) v = "@" + m[1] + ":" + m[2].trim() + (m[3] ? "!important" : "");
+      });
+      // (put back once, it isn't in the text any more)
+      var last = (marks.get(el) || {})[prop];
+      return v || (last && last.own.charAt(0) === "@" ? last.own : "");
+    }
     return v && v + (s.getPropertyPriority(prop) ? "!important" : "");
   }
+  // What was changed: element -> { property: { on, own, ours, set, was } }. `ours` is our value
+  // as the browser writes it, `set` as we did. `was` has the last few pairs of ours and own: a
+  // page that highlights something puts back the color it found there, which can be ours.
+  // `bare`: it had no style attribute. `at`: the `epoch` it was done in (see restore()).
+  var marks = new WeakMap(), epoch = 1, touched = false;
+  function on(el, prop) { var r = marks.get(el); return !!(r && r[prop] && r[prop].on); }
+  // The values, other than plain colors, that a copy of an element may bring along.
+  var written = new Set();
+  function isPlainColor(prop, own) { return !own || /-color$/.test(prop) && own.charAt(0) !== "@"; }
   function mark(el, set) {
-    var props = Object.keys(set).filter(function (p) { return !el.hasAttribute(PROPS[p]); });
+    var r = marks.get(el), s = inline(el);
+    if (!r) marks.set(el, r = {});
+    var props = Object.keys(set).filter(function (p) { return !(r[p] && r[p].on); });
+    if (!props.length) return;
     var olds = props.map(function (p) { return own(el, p); });
+    if (!el.hasAttribute("style")) r.bare = true;
     props.forEach(function (p, i) {
+      if (!isPlainColor(p, olds[i])) {
+        if (written.size > 1000) written.clear();
+        written.add(olds[i]);
+      }
       el.setAttribute(PROPS[p], olds[i]);
-      el.style.setProperty(p, set[p], "important");
+      s.setProperty(p, set[p], "important");
+      var m = r[p] || (r[p] = { was: [] });
+      m.on = true; m.own = olds[i]; m.set = set[p]; m.ours = s.getPropertyValue(p);
     });
-    if (props.length) el.setAttribute(WATCH, "");
+    watched(el, r);
   }
+  function watched(el, r) { r.at = epoch; touched = true; el.setAttribute(WATCH, ""); }
   // Takes our colors off one element again, leaving the page's own.
-  function unmark(el) {
-    var s = el.style, whole = [];
+  function unmark(el) { careful(el, takeOff); }
+  function takeOff(el) {
+    var r = marks.get(el), s = inline(el), whole = [];
     for (var prop in PROPS) {
-      var o = el.getAttribute(PROPS[prop]);
-      if (o === null) continue;
-      el.removeAttribute(PROPS[prop]);
-      if (!s.getPropertyPriority(prop)) continue; // the page has set it since
-      var m = /^(?:@([\w-]+):)?([^]*?)(!important)?$/.exec(o);
-      if (m[1]) { s.removeProperty(prop); whole.push(m); }
-      else if (o) s.setProperty(prop, m[2], m[3] ? "important" : ""); else s.removeProperty(prop);
+      var o = el.getAttribute(PROPS[prop]), m = r && r[prop];
+      if (o !== null) el.removeAttribute(PROPS[prop]);
+      if (!s || !m && o === null) continue;
+      var now = s.getPropertyValue(prop), strong = s.getPropertyPriority(prop);
+      if (m) {
+        o = null;
+        if (m.on) {
+          m.on = false;
+          if (now === m.ours) o = m.own; // (else the page has set it since)
+          if (!m.was.some(function (w) { return w[0] === m.ours && w[1] === m.own; })) m.was = [[m.ours, m.own]].concat(m.was).slice(0, 5);
+        }
+        if (o === null && now && !strong) m.was.some(function (w) { if (w[0] === now) o = w[1]; return o !== null; });
+        if (o === null) continue;
+      } else if (!strong || !isPlainColor(prop, o) && !written.has(o)) continue; // a copy
+      var v = /^(?:@([\w-]+):)?([^]*?)(!important)?$/.exec(o);
+      if (v[1]) { s.removeProperty(prop); whole.push(v); }
+      else if (o) s.setProperty(prop, v[2], v[3] ? "important" : ""); else s.removeProperty(prop);
     }
-    whole.forEach(function (m) { s.setProperty(m[1], m[2], m[3] ? "important" : ""); });
+    whole.forEach(function (v) {
+      // (the shorthand would undo what follows it)
+      var after = [].filter.call(s, function (p) { return p.indexOf(v[1] + "-") === 0 && s.getPropertyValue(p); }).map(function (p) { return [p, s.getPropertyValue(p), s.getPropertyPriority(p)]; });
+      s.setProperty(v[1], v[2], v[3] ? "important" : "");
+      after.forEach(function (a) { s.setProperty(a[0], a[1], a[2]); });
+    });
+    if (r) {
+      if (r.bare && !el.getAttribute("style")) el.removeAttribute("style");
+      r.bare = false;
+      r.pseudo = null;
+    }
     el.removeAttribute(ATTR_P);
+    if (isEdited(el)) el.removeAttribute(WATCH);
+  }
+  // One that was dimmed and then away from the page for a while, or a copy of a dimmed one.
+  function isOutdated(el) {
+    if (!el.hasAttribute(WATCH)) return false;
+    var r = marks.get(el), id = el.getAttribute(ATTR_P);
+    return r ? r.at !== epoch && r.at !== undefined || id !== null && !pseudoUsed[id] : !el.shadowRoot || id !== null || el.hasAttribute(ATTR);
   }
   // A color that is still fading (the site's own transition) is read as the color it is
   // fading to. Taking our color off starts such a fade too, from our color to the
   // page's: read mid-fade, our own color would be dimmed a second time.
-  function settled(el, cs, prop) {
+  var still = false, moving = false; // see atOnce()
+  function settled(el, cs, prop, pseudo) {
     var key = CAMEL[prop], c = cs[key];
-    if (cs.transitionDuration === "0s" || !el.getAnimations) return c;
-    el.getAnimations().forEach(function (a) {
-      var k = a.transitionProperty === prop && a.effect && a.effect.getKeyframes && a.effect.getKeyframes();
-      if (k && k.length && k[k.length - 1][key]) c = k[k.length - 1][key];
+    if ((still ? !moving : cs.transitionDuration === "0s") || !el.getAnimations) return c;
+    el.getAnimations(pseudo ? { subtree: true } : undefined).forEach(function (a) {
+      if (a.transitionProperty !== prop || !a.effect || !a.effect.getKeyframes || pseudo && (a.effect.target !== el || a.effect.pseudoElement !== pseudo)) return;
+      var k = a.effect.getKeyframes();
+      if (k.length && k[k.length - 1][key]) c = k[k.length - 1][key];
     });
     return c;
   }
@@ -201,7 +293,7 @@
     ["::before", "::after"].forEach(function (ps) {
       var pc = getComputedStyle(el, ps);
       if (pc.content === "none" || pc.content === "normal") return;
-      var css = "", c = dimLight(pc.backgroundColor), bi = pc.backgroundImage;
+      var css = "", c = dimLight(settled(el, pc, "background-color", ps)), bi = pc.backgroundImage;
       if (c) css += "background-color:" + c + "!important;";
       if (isGradient(bi) && dimGradient(bi) !== bi) css += "background-image:" + dimGradient(bi) + "!important;";
       if (css) out.push([ps, css]);
@@ -217,7 +309,7 @@
       if (media && MEDIA[tag]) planMedia(el, job, jobs);
       return;
     }
-    if (!el.style) { // (plain XML, shown with a stylesheet)
+    if (!inline(el)) { // (plain XML, shown with a stylesheet)
       if (!el.hasAttribute(ATTR_P) && (c = dimLight(getComputedStyle(el).backgroundColor))) jobs.push({ el: el, set: {}, pseudo: [["", "background-color:" + c + "!important;"]] });
       return;
     }
@@ -227,20 +319,20 @@
       planSvg(el, jobs);
     }
     var cs = getComputedStyle(el), bi = cs.backgroundImage;
-    if (CONTROLS[tag] && !el.hasAttribute(ATTR) && (v = isPlain(el, tag, cs))) {
-      if (v === "dark" || el.hasAttribute(PROPS.filter) || isEdited(el)) return;
-      job.set.filter = (cs.filter && cs.filter !== "none" ? cs.filter + " " : "") + "brightness(" + bright() + ")";
+    if (CONTROLS[tag] && !on(el, "background-color") && (v = plainLight(el, tag, cs))) {
+      if (v === "dark" || el.hasAttribute(ATTR_P) || isEdited(el)) return;
+      job.pseudo = [["", "background-color:" + dimmed(parse(v)) + "!important;border-color:" + dimmed({ r: 190, g: 190, b: 190, a: 1 }) + "!important;border-style:solid!important;border-radius:4px!important;"]];
       jobs.push(job);
       return;
     }
-    if (!el.hasAttribute(ATTR) && (c = dimLight(v = settled(el, cs, "background-color"))) && !inherited(el, v)) job.set["background-color"] = c;
-    if (!el.hasAttribute(ATTR_G) && isGradient(bi)) {
+    if (!on(el, "background-color") && (c = dimLight(v = settled(el, cs, "background-color"))) && !inherited(el, v)) job.set["background-color"] = c;
+    if (!on(el, "background-image") && isGradient(bi)) {
       var g = dimGradient(bi);
       if (g !== bi) job.set["background-image"] = g;
     }
     // (text that is filled with a color or gradient is text)
     if ((job.set["background-color"] || job.set["background-image"]) && /text/.test(cs.webkitBackgroundClip || cs.backgroundClip)) job.set = {};
-    if (cs.boxShadow && cs.boxShadow !== "none" && !el.hasAttribute(PROPS["box-shadow"]) && (c = dimShadow(cs.boxShadow)) !== cs.boxShadow) job.set["box-shadow"] = c;
+    if (cs.boxShadow && cs.boxShadow !== "none" && !on(el, "box-shadow") && (c = dimShadow(v = settled(el, cs, "box-shadow"))) !== v) job.set["box-shadow"] = c;
     if (cs.borderWidth && cs.borderWidth !== "0px" && el.namespaceURI !== SVG_NS) planBorders(el, cs, job.set);
     if (!el.hasAttribute(ATTR_P)) {
       var ps = pseudoRules(el);
@@ -250,22 +342,25 @@
     job.fades = cs.transitionDuration !== "0s";
     jobs.push(job);
   }
-  // A field or button that the site left as the system draws it. Given a background it would
-  // turn into the box with thick edges of the first browsers, so it gets a filter instead. To
-  // know one, it is compared with a new one that the page's own styles don't reach.
+  // A field or button that the site left as the system draws it. Given a background it turns
+  // into the box with thick edges of the first browsers, so it gets a softer line around it as
+  // well. (No filter: that would lift it above what the site has put over it.) To know one, it
+  // is compared with a new one that the page's own styles don't reach.
   var CONTROLS = { INPUT: 1, SELECT: 1, TEXTAREA: 1, BUTTON: 1, PROGRESS: 1, METER: 1 }, plain = {};
-  // ("light" or "dark", or nothing if it isn't. The color in a color field stays as it is.)
-  function isPlain(el, tag, cs) {
+  // (its background if that is light, "dark" if it stays as it is, or nothing if it isn't one.
+  // What is small, or has a color of its own, stays: a checkbox, a slider, a color field.)
+  function plainLight(el, tag, cs) {
     var type = el.type || "", drawn = cs.appearance || cs.webkitAppearance;
     if (type !== "file" && (!drawn || drawn === "none") || type === "image" || type === "hidden") return "";
+    if (tag === "PROGRESS" || tag === "METER" || /^(checkbox|radio|range|file)$/.test(type)) return "dark";
     var key = [tag, type, el.disabled, el.multiple || el.size > 1, cs.colorScheme].join();
     var p = plain[key] || (plain[key] = plainLook(tag, type, el, cs.colorScheme));
-    if (type === "color" && edges(cs) === p.edges) return "dark";
-    return (tag === "PROGRESS" || tag === "METER" || /^(checkbox|radio|range|file)$/.test(type) || edges(cs) === p.edges) ? p.light : "";
+    return edges(el, cs) !== p.edges ? "" : type !== "color" && dimLight(p.color) ? p.color : "dark";
   }
-  function edges(cs) { return [cs.backgroundColor, cs.backgroundImage, cs.borderTopStyle, cs.borderTopWidth, cs.borderTopColor].join(); }
+  // (Not the style of the line, which a button changes while it is pressed.)
+  function edges(el, cs) { return [settled(el, cs, "background-color"), cs.backgroundImage, cs.borderTopWidth, settled(el, cs, "border-top-color")].join(); }
   function plainLook(tag, type, el, scheme) {
-    var host = document.createElement("div"), one = document.createElement(tag), field = document.createElement("input");
+    var host = document.createElement("div"), one = document.createElement(tag);
     host.id = "wl-probe";
     host.style.cssText = "all:initial!important;position:absolute!important;visibility:hidden!important;color-scheme:" + scheme + "!important";
     if (tag === "INPUT") one.type = type;
@@ -273,21 +368,24 @@
     one.disabled = el.disabled;
     var root = host.attachShadow({ mode: "closed" });
     root.appendChild(one);
-    root.appendChild(field);
     document.documentElement.appendChild(host);
-    var c = parse(getComputedStyle(field).backgroundColor), look = { light: c && lum(c) >= 0.4 ? "light" : "dark", edges: edges(getComputedStyle(one)) };
+    var cs = getComputedStyle(one), look = { color: cs.backgroundColor, edges: edges(one, cs) };
     host.remove();
     return look;
   }
-  // Something in an editor, which is not the editor itself.
-  function isEdited(el) { return el.isContentEditable && el !== document.body && el !== document.documentElement && !!el.parentElement && el.parentElement.isContentEditable; }
+  // Something in an editor, which is not the editor itself. (Also a part of it that can't be edited.)
+  function isEdited(el) {
+    var p = up(el);
+    if (!p || el === document.body) return false;
+    return !!(el.isContentEditable && p.isContentEditable || p.closest && p.closest('[contenteditable]:not([contenteditable="false" i])'));
+  }
   // background: inherit, from a parent that is dimmed already.
-  function inherited(el, color) { var p = el.parentElement; return !!p && p.hasAttribute(ATTR) && getComputedStyle(p).backgroundColor === color; }
+  function inherited(el, color) { var p = el.parentElement; return !!p && on(p, "background-color") && getComputedStyle(p).backgroundColor === color; }
   // A picture for which the site has a filter of its own (one that is inverted in its dark
   // look, say) keeps that, and is dimmed as well. The others have the rule in mediaRule().
   function planMedia(el, job, jobs) {
-    var f = getComputedStyle(el).filter, ours = "brightness(" + bright() + ")";
-    if (!f || f === ours || el.hasAttribute(PROPS.filter) || isEdited(el)) return;
+    var f = settled(el, getComputedStyle(el), "filter"), ours = "brightness(" + bright() + ")";
+    if (!f || f === ours || on(el, "filter") || isEdited(el)) return;
     job.set.filter = f === "none" ? ours : f + " " + ours;
     jobs.push(job);
   }
@@ -295,7 +393,7 @@
   function planBorders(el, cs, set) {
     var light = null;
     BORDERS.forEach(function (prop, i) {
-      if (cs[WIDTHS[i]] === "0px" || el.hasAttribute(PROPS[prop])) return;
+      if (cs[WIDTHS[i]] === "0px" || on(el, prop)) return;
       var c = dimLight(settled(el, cs, prop));
       if (c && (light === null ? light = onLight(el) : light)) set[prop] = c;
     });
@@ -325,7 +423,7 @@
     var cs = getComputedStyle(el), job = { el: el, set: {} };
     if (cs.opacity < 0.5) return;
     props.forEach(function (prop) {
-      if (el.hasAttribute(PROPS[prop]) || cs[prop + "Opacity"] < 0.5) return;
+      if (on(el, prop) || cs[prop + "Opacity"] < 0.5) return;
       var v = settled(el, cs, prop), ref = /^url\("?#([^")]+)"?\)/.exec(v), c = dimLight(v);
       if (c) job.set[prop] = c;
       else if (ref) planPaintServer(byId(el, ref[1]), jobs, 0);
@@ -341,30 +439,48 @@
     }
     var stops = def.querySelectorAll("stop"), from = def.getAttribute("href") || def.getAttribute("xlink:href") || "";
     [].forEach.call(stops, function (el) {
-      var c = !el.hasAttribute(PROPS["stop-color"]) && dimLight(settled(el, getComputedStyle(el), "stop-color"));
+      var c = !on(el, "stop-color") && dimLight(settled(el, getComputedStyle(el), "stop-color"));
       if (c) jobs.push({ el: el, set: { "stop-color": c } });
     });
     if (!stops.length && from.charAt(0) === "#") planPaintServer(byId(def, from.slice(1)), jobs, depth + 1);
   }
-  function apply(jobs) {
-    jobs.forEach(function (j) {
-      var el = j.el;
-      if (el.style) mark(el, j.set);
-      if (j.pseudo && !el.hasAttribute(ATTR_P)) {
-        // One rule per look, shared by every element with that look, so checking an
-        // element again never adds a rule.
-        var key = j.pseudo.map(function (r) { return r[0] + "{" + r[1] + "}"; }).join(""), id = pseudoIds[key];
-        if (!id) {
-          id = pseudoIds[key] = String(++pid);
-          if (!sheets.looks) css("looks", " ");
-          j.pseudo.forEach(function (r) {
-            try { sheets.looks.insertRule("[" + ATTR_P + '="' + id + '"]' + r[0] + "{" + r[1] + "}", sheets.looks.cssRules.length); } catch (e) {}
-          });
-        }
-        el.setAttribute(ATTR_P, id);
-        el.setAttribute(WATCH, "");
-      }
-    });
+  function apply(jobs) { jobs.forEach(function (j) { careful(j.el, function () { applyOne(j); }); }); }
+  function applyOne(j) {
+    var el = j.el;
+    if (inline(el)) mark(el, j.set);
+    if (!j.pseudo || el.hasAttribute(ATTR_P)) return;
+    // One rule per look, shared by every element with that look, so checking an
+    // element again never adds a rule.
+    var key = looksKey(j.pseudo), id = pseudoIds[key], r = marks.get(el);
+    if (!id) {
+      if (looks.length >= looksMax) tidyLooks();
+      id = pseudoIds[key] = String(++pid);
+      pseudoUsed[id] = key;
+      if (!sheets.looks) css("looks", " ");
+      j.pseudo.forEach(function (r) {
+        try { sheets.looks.insertRule("[" + ATTR_P + '="' + id + '"]' + r[0] + "{" + r[1] + "}", looks.length); looks.push(id); } catch (e) {}
+      });
+    }
+    if (!r) marks.set(el, r = {});
+    r.pseudo = j.pseudo;
+    el.setAttribute(ATTR_P, id);
+    watched(el, r);
+  }
+  // The rules in the "looks" sheet, by id. A color that keeps changing leaves one behind each
+  // time: those that nothing has any more are taken out now and then.
+  var looks = [], looksMax = 200, pseudoUsed = {};
+  function looksKey(pseudo) { return pseudo.map(function (r) { return r[0] + "{" + r[1] + "}"; }).join(""); }
+  function tidyLooks() {
+    var used = {};
+    all("[" + ATTR_P + "]").forEach(function (el) { used[el.getAttribute(ATTR_P)] = 1; });
+    for (var i = looks.length - 1; i >= 0; i--) {
+      if (used[looks[i]]) continue;
+      sheets.looks.deleteRule(i);
+      delete pseudoIds[pseudoUsed[looks[i]]];
+      delete pseudoUsed[looks[i]];
+      looks.splice(i, 1);
+    }
+    looksMax = Math.max(200, looks.length * 2);
   }
   // Optional: images, video and canvas get a plain brightness filter at the same strength.
   // (Not stronger than a filter of the site's own: see planMedia.)
@@ -394,16 +510,25 @@
       return !!m && m[1] > 0.5;
     });
   }
+  // Is the page that a frame is in drawn on something dark? Then a frame that isn't has a white
+  // canvas of its own. (Known for a frame of the same site, or if the page around it said so.)
+  var toldDark = false;
+  function onDarkPage() {
+    try {
+      var f = window.frameElement, dark = above.__wlDim.dark();
+      return dark && !(f && /^(only )?light( only)?$/.test(above.getComputedStyle(f).colorScheme));
+    } catch (e) { return toldDark; }
+  }
   // The page canvas is white when neither <html> nor <body> paints a background.
   function canvas() {
     var h = document.documentElement, b = document.body;
-    if (framed || !h || h.hasAttribute(ATTR) || h.hasAttribute(ATTR_P) || (b && b.hasAttribute(ATTR))) return;
+    if (!h || on(h, "background-color") || h.hasAttribute(ATTR_P) || (b && on(b, "background-color"))) return;
     var hs = getComputedStyle(h), bs = b && getComputedStyle(b);
-    if (painted(hs.backgroundColor) || (bs && painted(bs.backgroundColor)) || isInverted() || darkCanvas()) return;
+    if (painted(hs.backgroundColor) || (bs && painted(bs.backgroundColor)) || isInverted() || darkCanvas() || (framed && !onDarkPage())) return;
     var c = dimmed({ r: 255, g: 255, b: 255, a: 1 });
     // A picture or gradient on <body> fills the window only while <html> has nothing.
-    var on = bs && bs.backgroundImage !== "none" && hs.backgroundImage === "none" ? b : h;
-    if (on.style) mark(on, { "background-color": c }); else apply([{ el: on, set: {}, pseudo: [["", "background-color:" + c + "!important;"]] }]);
+    var where = bs && bs.backgroundImage !== "none" && hs.backgroundImage === "none" ? b : h;
+    if (inline(where)) mark(where, { "background-color": c }); else apply([{ el: where, set: {}, pseudo: [["", "background-color:" + c + "!important;"]] }]);
   }
   // The page's scrollbar, if it is the browser's plain one. A site that styled its own
   // (::-webkit-scrollbar, or scrollbar-color) keeps it: a scrollbar-color set here would
@@ -429,7 +554,7 @@
   }
   function scan() {
     var jobs = [];
-    if (!isInverted()) each(document, function (el) { plan(el, jobs); });
+    if (!isInverted()) each(document, function (el) { careful(el, function () { plan(el, jobs); }); });
     surface = pageColor(jobs);
     apply(jobs);
   }
@@ -445,6 +570,8 @@
       return c ? [c.r, c.g, c.b, c.a].join() : css;
     }).join(";");
   }
+  // The same, as light, dark or nothing.
+  function tone(colors) { return colors.replace(/([\d.]+),([\d.]+),([\d.]+),([\d.]+)/g, function (m, r, g, b, a) { return a < 0.5 ? "none" : lum({ r: r, g: g, b: b }) >= 0.4 ? "light" : "dark"; }); }
   function count(el) { return el.getElementsByTagName ? el.getElementsByTagName("*").length : 0; }
   // Whatever was dimmed in `el` (or is it), in shadow roots too, is to be checked again.
   function gather(el) {
@@ -463,11 +590,11 @@
     found.forEach(function (d, i) {
       if (i % step) return;
       stale.add(d);
-      if (step > 1) samples.set(d, styleOf(d));
+      // (one with an animation of the site's has another color each time)
+      if (step > 1 && !(d.getAnimations && d.getAnimations().some(function (a) { return a.animationName; }))) samples.set(d, styleOf(d));
     });
   }
   function styleOf(el) { return (el.getAttribute("style") || "").split(/; ?/).sort().join(";"); }
-  function oftenChanged(el) { var o = often.get(el); return !!o && o.big && o.n > 3; }
   // While the page is still coming, its stylesheets may be on their way: nothing is shown
   // yet, and what a color will be isn't known.
   function waitsForStyle() {
@@ -486,40 +613,52 @@
   // it is dimmed again or left alone. A few hundred a frame, so a big page stays smooth.
   function flush() {
     frame = 0;
+    if (here !== document) return moveIn();
+    if (missed) return check();
     if (document.readyState === "loading" && !document.body) return;
     if (waitsForStyle()) return soon();
+    listen();
     adopt(document); // (a site that sets its own adopted stylesheets throws ours out)
-    var jobs = [], batch = [], drawings = new Set(), seen = new Set(), samples = new Map(), fresh = added.size > 0, inverted = isInverted();
-    var root = changed.has(document.documentElement) || (document.body && changed.has(document.body));
+    var jobs = [], batch = [], drawings = new Set(), seen = new Set(), samples = new Map(), inverted = isInverted();
+    var html = document.documentElement, body = document.body, themed = changed.has(html) || changed.has(body);
+    var root = themed || alone.has(html) || alone.has(body);
     seenChanges(function () {
       if (frame) { cancelAnimationFrame(frame); frame = 0; } // (asked for by the last changes, which are in this one)
-      changed.forEach(function (el) { if (el.isConnected) (oftenChanged(el) ? sample : gather)(el, samples); });
+      alone.forEach(function (el) {
+        if (batch.length >= BATCH) return;
+        alone.delete(el);
+        if (el.isConnected) batch.push(el);
+      });
+      var self = batch.length;
+      changed.forEach(function (some, el) { if (el.isConnected) (some ? sample : gather)(el, samples); });
       if (loaded === 2) sample(document, samples);
       stale.forEach(function (el) {
-        if (batch.length >= BATCH) return;
+        if (batch.length >= BATCH + self) return;
         stale.delete(el);
         if (el.isConnected) batch.push(el);
       });
       batch.forEach(unmark);
+      // (while a page comes in, an element and all that is in it are each in `added`)
+      var walked = new Set();
+      added.forEach(function (n) { if (n.isConnected && !walked.has(n)) each(n, function (el) { walked.add(el); careful(el, function () { if (isOutdated(el)) takeOff(el); }); }); });
       // (a <body> can come later than the first look, or be replaced)
-      if (surface === null || batch.indexOf(document.documentElement) >= 0 || added.has(document.body)) canvas();
+      if (surface === null || batch.indexOf(html) >= 0 || batch.indexOf(body) >= 0 || added.has(body)) canvas();
       // (a shape is checked by checking the whole drawing it is in, once)
       var look = function (el) {
         if (seen.has(el) || inverted) return;
         seen.add(el);
-        if (isInnerSvg(el)) drawings.add(outerSvg(el)); else plan(el, jobs);
+        careful(el, function () { if (isInnerSvg(el)) drawings.add(outerSvg(el)); else plan(el, jobs); });
       };
       batch.forEach(look);
       // What wasn't light before can be now, in what is inside too: all of it in a small
       // part of the page, else what is directly in it.
-      changed.forEach(function (el) {
-        if (!el.isConnected) return;
+      changed.forEach(function (some, el) {
+        if (!el.isConnected || isOdd(el)) return;
         look(el);
         if (isInnerSvg(el) || el.namespaceURI === SVG_NS) return;
         if (count(el) <= SMALL) each(el, look); else [].slice.call(el.children, 0, SMALL).forEach(look);
       });
-      var walked = new Set(); // (while a page comes in, an element and all that is in it are each in `added`)
-      added.forEach(function (n) { if (n.isConnected && !walked.has(n)) each(n, function (el) { walked.add(el); look(el); }); });
+      walked.forEach(look);
       // All is there: a last look at what isn't dimmed, and a sample of what is.
       if (loaded === 2) each(document, function (el) { if (!el.hasAttribute(WATCH) && !isInnerSvg(el)) look(el); });
       drawings.forEach(function (svg) { planSvg(svg, jobs); });
@@ -527,59 +666,67 @@
       added.clear();
       // The page's own background changed with a class or attribute on <html> or <body>: a
       // site switching between its dark and light looks, which recolors parts that weren't
-      // light before too. So look at the whole page again.
+      // light before too. So look at the whole page again. (A color written there directly
+      // is only that color, unless it makes a light page dark.)
       if (surface === null) surface = pageColor(jobs);
-      else if (root && pageColor(jobs) !== surface) recheckSoon();
+      else if (root) {
+        var now = pageColor(jobs);
+        if (themed ? now !== surface : tone(now) !== tone(surface)) recheckSoon(); else surface = now;
+      }
       apply(jobs);
       if (loaded) scrollbar();
       loaded = 0;
       if ([].some.call(Array.from(samples), function (s) { return !stale.has(s[0]) && styleOf(s[0]) !== s[1]; })) recheckSoon();
       // New content on a site that fades its backgrounds would fade from white.
-      if (fresh) jobs.forEach(function (j) {
-        if (j.fades) j.el.getAnimations().forEach(function (a) { if (PROPS[a.transitionProperty]) a.finish(); });
+      jobs.forEach(function (j) {
+        if (j.fades && walked.has(j.el)) j.el.getAnimations().forEach(function (a) { if (PROPS[a.transitionProperty]) a.finish(); });
       });
     });
-    if (stale.size) soon();
+    if (stale.size || alone.size) soon();
   }
   // Styles that arrive after the page was scanned repaint elements that were already
   // checked, with no change to the elements themselves. GitHub, for one, loads a
   // stylesheet for each part of the page as it is needed, which left white patches.
   // So the whole page is checked again when a stylesheet loads or a <style> is added
   // or rewritten, what is already dimmed included. On big pages a check takes a
-  // while, so they are spaced out. The site's own fades are paused for the check: a
-  // color still fading in would read as see-through and be skipped.
-  var recheckQueued = false, lastCheck = 0, lastCheckMs = 0;
+  // while, so they are spaced out, and more so if there is always a reason for another.
+  var recheckQueued = false, lastCheck = 0, lastCheckMs = 0, busy = 0;
   function recheckSoon() {
     if (recheckQueued || !obs || (document.readyState === "loading" && !document.body)) return;
     recheckQueued = true;
+    busy = Date.now() - lastCheck < 2000 ? busy + 1 : 0;
     setTimeout(function () {
       requestAnimationFrame(function again() {
         if (obs && waitsForStyle()) return requestAnimationFrame(again);
         recheckQueued = false;
-        if (!obs) return;
-        var t0 = Date.now();
-        seenChanges(function () {
-          roots.forEach(function (r) { if (r.host && !r.host.isConnected) roots.delete(r); else adopt(r); });
-          atOnce(function () {
-            all(MARKS).forEach(unmark);
-            stale.clear();
-            added.clear();
-            changed.clear();
-            canvas();
-            scan();
-            scrollbar();
-          });
-        });
-        lastCheck = Date.now();
-        lastCheckMs = lastCheck - t0;
+        if (obs) check();
       });
-    }, Math.max(0, lastCheck + Math.max(250, lastCheckMs * 4) - Date.now()));
+    }, Math.max(0, lastCheck + Math.max(250, lastCheckMs * 4) * (busy > 4 ? 4 : 1) - Date.now()));
+  }
+  function check() {
+    var t0 = Date.now();
+    missed = false;
+    listen();
+    seenChanges(function () {
+      prune();
+      roots.forEach(adopt);
+      atOnce(function () {
+        all(WATCHED).forEach(unmark);
+        [stale, added, changed, alone].forEach(function (s) { s.clear(); });
+        canvas();
+        scan();
+        scrollbar();
+      });
+    });
+    lastCheck = Date.now();
+    lastCheckMs = lastCheck - t0;
+    if (askers.size && isDark() !== toldFrames) tell();
   }
   // WolfLite's own <style> elements (ids starting wl-) don't count.
   function isPageStyle(n) { return n.nodeType === 1 && n.tagName === "STYLE" && String(n.id || "").indexOf("wl-") !== 0; }
   function isSheetLink(n) { return n.nodeType === 1 && n.tagName === "LINK" && /stylesheet/i.test(n.rel || ""); }
-  document.addEventListener("load", function (e) { if (e.target && isSheetLink(e.target)) recheckSoon(); }, true);
-  document.addEventListener("error", function (e) { if (e.target && e.target.tagName === "LINK") failed.add(e.target); }, true);
+  function onLoad(e) { if (e.target && isSheetLink(e.target)) recheckSoon(); }
+  function onError(e) { if (e.target && e.target.tagName === "LINK") failed.add(e.target); }
 
   // The colors in a style attribute. Sites that animate do so by writing other things there
   // (or a variable with a size or a number) all the time.
@@ -589,45 +736,125 @@
       return /^\s*(background(?!-pos|-size)|border(?!-rad|-sp)|fill|stroke(?!-)|stop-color|box-shadow)|^\s*--[^:]+:\s*(#|rgb|hsl|hwb|ok|lab|lch|color|light-|var|\w+-gradient|[a-z]+\s*$|[\d.]+%?([ ,]+[\d.]+%?){2}\s*$)/i.test(d);
     }).join(";");
   }
-  // An element with a lot in it that keeps changing (a scroll position written on <html>) is
-  // followed less and less often, up to every 2 s, until it has been quiet for a while.
-  var often = new WeakMap(), waiting = new Set();
-  function noteChange(el) {
-    var o = often.get(el), now = Date.now();
-    if (!o || now - o.at > 3000) often.set(el, o = { n: 0, at: 0, big: count(el) > SMALL });
-    var next = o.at + (o.n < 3 || !o.big ? 0 : Math.min(2000, 100 << Math.min(o.n - 3, 5)));
+  function varsIn(colors, others) { return colors.split(";").filter(function (d) { return /^\s*--/.test(d) !== !!others; }).join(";"); }
+  // One that keeps changing is followed less often until it has been quiet for a while: with a
+  // lot in it (a scroll position written on <html>) up to every 2 s, else 4 times a second. Each
+  // attribute counts for itself: next to that scroll position, a class for the dark look is
+  // followed at once.
+  var often = new WeakMap();
+  function noteChange(el, name) {
+    if (changed.get(el) === false || isOdd(el)) return; // (it is about to be looked at)
+    var names = often.get(el), now = Date.now();
+    if (!names) often.set(el, names = {});
+    var o = names[name];
+    if (!o || now - o.last > 1000) o = names[name] = { n: 0, at: 0, big: count(el) > SMALL };
+    o.last = now;
+    if (o.waits) return;
+    var next = o.at + (o.big ? (o.n < 3 ? 0 : Math.min(2000, 100 << Math.min(o.n - 3, 5))) : o.n < 10 ? 0 : 250);
     if (o.n > 2 && stale.size) next = Math.max(next, now + 500); // (still busy with the last one)
-    if (now >= next) { o.n++; o.at = now; changed.add(el); soon(); return; }
-    if (waiting.has(el)) return;
-    waiting.add(el);
-    setTimeout(function () { waiting.delete(el); if (obs && el.isConnected) noteChange(el); }, next - now);
+    if (now >= next) { o.n++; o.at = now; changed.set(el, o.big && o.n > 3); soon(); return; }
+    o.waits = true;
+    setTimeout(function () { o.waits = false; if (obs && el.isConnected) noteChange(el, name); }, next - now);
+  }
+  // A color written into the style of an element changes only that element. If that goes on
+  // (an animation, or a page that keeps putting back its own), it is left as the page has it
+  // until it is quiet, each time for longer. The page itself is always followed.
+  var paces = new WeakMap();
+  function follow(el) {
+    if (el !== document.documentElement && el !== document.body) {
+      var o = paces.get(el), now = Date.now();
+      if (!o || now - o.last > 3000 + o.wait) paces.set(el, o = { n: 0, wait: 0 });
+      o.last = now;
+      if (++o.n > 40) { o.wait = Math.min(10000, (o.wait || 200) * 2); return pause(el, { wait: o.wait, since: now }); }
+    }
+    alone.add(el);
+    soon();
+  }
+  // Those whose style isn't looked at each time it changes, but every half a second.
+  var paused = new Map(), sweeping = 0, dull = new WeakMap();
+  function pause(el, p) { paused.set(el, p); if (!sweeping) sweeping = setTimeout(sweep, 500); }
+  function sweep() {
+    sweeping = 0;
+    var now = Date.now();
+    if (!obs) paused.clear();
+    paused.forEach(function (p, el) {
+      if (!el.isConnected) return paused.delete(el);
+      var moved = p.moved;
+      p.moved = false;
+      if (p.wait) {
+        if (moved) p.since = now;
+        else if (now - p.since >= p.wait) { paused.delete(el); alone.add(el); soon(); }
+        return;
+      }
+      var colors = colorsIn(el.getAttribute("style"));
+      if (colors !== p.colors) { paused.delete(el); recolored(el, colors, p.colors); }
+      else if (!moved) paused.delete(el);
+    });
+    if (paused.size) sweeping = setTimeout(sweep, 500);
+  }
+  function noteStyle(el, before) {
+    var p = paused.get(el);
+    if (p) { p.moved = true; return; }
+    if (isOdd(el)) return;
+    var now = colorsIn(el.getAttribute("style")), was = colorsIn(before);
+    if (now !== was) { dull.delete(el); return recolored(el, now, was); }
+    // (moved ten times and still the same colors: likely an animation)
+    var n = (dull.get(el) || 0) + 1;
+    dull.set(el, n);
+    if (n >= 10) pause(el, { colors: now });
+  }
+  // (a color in a variable can be used anywhere in the element, and one of <html> anywhere)
+  function recolored(el, now, was) {
+    var vars = varsIn(now) !== varsIn(was);
+    if (vars && (el === document.documentElement || el === document.body)) newVars();
+    else if (vars || el.namespaceURI === SVG_NS) noteChange(el, "style");
+    if (varsIn(now, true) !== varsIn(was, true)) follow(el);
+  }
+  // A theme kept in variables on <html>: the whole page is checked. If they change all the time,
+  // only what the page itself has for a color, and the rest when that is over.
+  var varsN = 0, varsAt = 0, varsWait = 0;
+  function newVars() {
+    var now = Date.now();
+    if (now - varsAt > 1500) varsN = 0;
+    varsAt = now;
+    follow(document.documentElement);
+    if (document.body) follow(document.body);
+    if (++varsN <= 2) return recheckSoon();
+    if (!varsWait) varsWait = setTimeout(function over() {
+      varsWait = Date.now() - varsAt < 500 ? setTimeout(over, 500) : 0;
+      if (!varsWait) recheckSoon();
+    }, 500);
   }
   var WHAT = { childList: true, subtree: true, attributes: true, attributeOldValue: true };
+  // (nothing is drawn while the tab is out of sight, and what piles up would keep parts in
+  // memory that the page has removed: then the whole page is checked when it is seen again)
+  var missed = false;
   function noteAll(muts) {
-    var restyled = false;
+    var restyled = false, styled = new Set();
     muts.forEach(function (m) {
       var t = m.target;
       if (m.type === "attributes") {
         var a = m.attributeName || "";
         if (a.indexOf("data-wl-") === 0) return;
-        if (a === "style") {
-          var now = colorsIn(t.getAttribute("style"));
-          if (now === colorsIn(m.oldValue)) return;
-          // (a color in a variable can be used anywhere)
-          if (/--/.test(now + colorsIn(m.oldValue)) && (t === document.documentElement || t === document.body)) restyled = true;
-        }
         if (isSheetLink(t) || isPageStyle(t)) { restyled = true; return; }
         // inside a drawing only shapes we dimmed (sites animate thousands of others)
-        if (!isInnerSvg(t) || t.hasAttribute(WATCH)) noteChange(t);
+        if (isInnerSvg(t) && !t.hasAttribute(WATCH)) return;
+        if (a !== "style") return noteChange(t, a);
+        // (the first one has the value from before all of them)
+        if (!styled.has(t)) { styled.add(t); noteStyle(t, m.oldValue); }
       } else {
         // (a <style> in a shadow root only counts there)
         var inShadow = function () { var r = t.getRootNode && t.getRootNode(); if (!r || !r.host) return false; added.add(r); return true; };
         if (isPageStyle(t) && !inShadow()) restyled = true;
         m.addedNodes.forEach(function (n) { if (n.nodeType === 1) { added.add(n); if (isPageStyle(n) && !inShadow()) restyled = true; } });
-        if (m.removedNodes) m.removedNodes.forEach(function (n) { if (isPageStyle(n) || isSheetLink(n)) restyled = true; });
+        if (m.removedNodes) m.removedNodes.forEach(function (n) {
+          if (isPageStyle(n) || isSheetLink(n)) restyled = true;
+          if (roots.size > 1 && !pruning) pruning = setTimeout(prune, 1000);
+        });
       }
     });
-    if (added.size) soon();
+    if (document.hidden && added.size + changed.size > 500) { missed = true; added.clear(); changed.clear(); }
+    if (added.size || missed) soon();
     if (restyled) recheckSoon();
   }
   // Runs fn, which changes the page, without taking its changes for the page's own.
@@ -636,52 +863,140 @@
     fn();
     if (obs) obs.takeRecords();
   }
+  // Chromium keeps the window (and this script in it) when a page that was used early takes the
+  // place of the blank one in a frame: everything begins again then.
+  var here = document;
+  function moveIn() {
+    if (here === document) return;
+    here = window.__wlDim.doc = document;
+    sheets = {};
+    restore();
+    run();
+  }
   function watch() {
     if (obs) return;
     obs = new MutationObserver(noteAll);
     roots.forEach(function (r) { obs.observe(r, WHAT); });
+    clearInterval(looking);
+    looking = setInterval(lookAround, 1500);
   }
   // What a page's style does by itself, without a change in the page: the mouse over a row,
   // a field you type in, a button that stays pressed, a wider window, the system's dark look.
   function chain(el) { var c = []; for (; el; el = up(el)) c.push(el); return c; }
+  // The mouse. What it went into (the biggest part around it that is small) is tried out, at
+  // most every 0.1 s; if it has other colors under the mouse it is `lit`, until the mouse is
+  // somewhere else.
+  var entered = new Set(), lit = new Set(), hoverAt = 0, hovering = false;
   function pointed(e) {
     if (!obs) return;
-    var to = chain(e.composedPath()[0]), from = e.relatedTarget ? chain(e.relatedTarget) : [];
-    // The part that the mouse went into and the one it left: the biggest around it that is small.
-    [[to, from], [from, to]].forEach(function (p) {
-      var el = p[0].filter(function (x) { return x.nodeType === 1 && p[1].indexOf(x) < 0 && count(x) <= SMALL; }).pop();
-      if (el) { changed.add(el); soon(); }
+    if (e.type === "mouseover") {
+      var from = e.relatedTarget ? chain(e.relatedTarget) : [];
+      var el = chain(e.composedPath()[0]).filter(function (x) { return x.nodeType === 1 && from.indexOf(x) < 0 && !isOdd(x) && count(x) <= SMALL; }).pop();
+      if (el) entered.add(el);
+    } else if (e.relatedTarget) return; // (mouseout: only when it leaves the page)
+    if (hovering || !entered.size && !lit.size) return;
+    hovering = true;
+    var wait = hoverAt + 100 - Date.now();
+    if (wait > 0) setTimeout(function () { requestAnimationFrame(hovered); }, wait); else requestAnimationFrame(hovered);
+  }
+  function hovered() {
+    hovering = false;
+    hoverAt = Date.now();
+    if (!obs) return;
+    lit.forEach(function (el) { if (!el.isConnected || !el.matches(":hover")) { lit.delete(el); changed.set(el, false); } });
+    entered.forEach(function (el) { if (el.isConnected && el.matches(":hover") && !isInnerSvg(el) && differs(el)) { lit.add(el); changed.set(el, false); } });
+    entered.clear();
+    if (!changed.size) return;
+    if (frame) cancelAnimationFrame(frame);
+    flush();
+  }
+  // Has the page other colors in this part than when it was dimmed? Looks under ours, and puts
+  // them back. (With the site's fades off, or it would be told of some that began and ended.)
+  function differs(part) {
+    var inside = [], jobs = [], had = new Map(), same;
+    seenChanges(function () {
+      each(part, function (el) { inside.push(el); });
+      var ours = inside.filter(function (el) { return el.hasAttribute(WATCH) && marks.has(el) && !isInnerSvg(el); });
+      ours.forEach(function (el) {
+        var r = marks.get(el), set = {};
+        for (var p in PROPS) if (r[p] && r[p].on) set[p] = r[p].set;
+        if (Object.keys(set).length || r.pseudo) had.set(el, { el: el, set: set, pseudo: r.pseudo });
+        el.setAttribute(STILL, "");
+      });
+      ours.forEach(unmark);
+      inside.forEach(function (el) { careful(el, function () { plan(el, jobs); }); });
+      var key = function (j) { return JSON.stringify(j.set) + looksKey(j.pseudo || []); };
+      jobs = jobs.filter(function (j) { return !isInnerSvg(j.el); });
+      same = jobs.length === had.size && jobs.every(function (j) { return had.has(j.el) && key(had.get(j.el)) === key(j); });
+      apply(same ? jobs : Array.from(had.values()));
+      ours.forEach(function (el) { void getComputedStyle(el).color; });
+      ours.forEach(function (el) { el.removeAttribute(STILL); });
     });
+    return !same;
   }
   function used(e) {
     var t = obs && e.composedPath()[0];
     if (!t || t.nodeType !== 1) return;
-    changed.add((e.type === "change" && up(t)) || t);
+    changed.set((e.type === "change" && up(t)) || t, false);
     soon();
   }
-  document.addEventListener("mouseover", pointed, { capture: true, passive: true });
-  ["focusin", "focusout", "change"].forEach(function (t) { document.addEventListener(t, used, { capture: true, passive: true }); });
   var resized = 0;
-  window.addEventListener("resize", function () { clearTimeout(resized); resized = setTimeout(recheckSoon, 150); });
+  function onResize() { clearTimeout(resized); resized = setTimeout(recheckSoon, 150); }
+  // (Again and again: document.open() takes them away. One that is there isn't added twice.)
+  function listen() {
+    var quietly = { capture: true, passive: true };
+    document.addEventListener("load", onLoad, true);
+    document.addEventListener("error", onError, true);
+    ["mouseover", "mouseout"].forEach(function (t) { document.addEventListener(t, pointed, quietly); });
+    ["focusin", "focusout", "change"].forEach(function (t) { document.addEventListener(t, used, quietly); });
+    window.addEventListener("resize", onResize);
+    if (!shell) window.addEventListener("message", told, true);
+  }
   if (window.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener("change", recheckSoon);
+  // What nothing tells of: a site that set its own adopted stylesheets, which throws ours out,
+  // and a document that became an editor (designMode).
+  var looking = 0;
+  function lookAround() {
+    moveIn();
+    if (document.hidden || document.readyState === "loading") return;
+    adopt(document);
+    if (document.designMode === "on") seenChanges(function () { all(WATCHED).forEach(function (el) { if (isEdited(el)) unmark(el); }); });
+  }
 
+  // Parts that were away from the page when dimming was turned off still have our colors.
+  var leftovers = null;
   function restore() {
-    if (obs) { obs.disconnect(); obs = null; }
+    if (obs) { obs.disconnect(); obs = null; clearInterval(looking); }
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
-    added.clear();
-    changed.clear();
-    stale.clear();
-    all(MARKS).forEach(unmark);
-    all("[" + WATCH + "]").forEach(function (el) { el.removeAttribute(WATCH); });
+    all(WATCHED).forEach(clean);
+    [added, changed, alone, stale, entered, lit, paused].forEach(function (s) { s.clear(); });
     ["looks", "bar", "media"].forEach(function (n) { css(n, ""); });
     roots = new Set([document]);
-    bar = false;
+    bar = missed = false;
     pseudoIds = {};
+    pseudoUsed = {};
+    looks = [];
     surface = null;
+    epoch++;
+  }
+  function clean(el) { unmark(el); el.removeAttribute(WATCH); }
+  function cleanLater() {
+    if (leftovers) leftovers.disconnect();
+    leftovers = null;
+    if (level > 0 || !touched) return;
+    leftovers = new MutationObserver(function (muts) {
+      muts.forEach(function (m) { m.addedNodes.forEach(gather); });
+      stale.forEach(clean);
+      stale.clear();
+      leftovers.takeRecords();
+    });
+    leftovers.observe(document, { childList: true, subtree: true });
   }
   function run() {
     mediaRule();
+    listen();
     if (!(level > 0)) return;
+    if (!sheets.still) css("still", STILL_RULE);
     adopt(document);
     watch();
     if (document.readyState === "loading") { // flush() does it, as the page comes in
@@ -694,37 +1009,93 @@
   // Some sites ease their own background changes (transition: background-color ...),
   // which would make those parts fade in after the rest. Transitions are off for the
   // one moment of the switch, so everything changes together.
+  // (No fade begins then, but one that is on its way, of something else, goes on: a site may
+  // wait for its end.)
+  var STILL_RULE = ["", "::before", "::after"].map(function (p) { return "[" + STILL + "]" + p; }).join() + "{ transition-duration: 0s !important; transition-delay: 0s !important; }";
   function atOnce(fn) {
-    css("still", "*, *::before, *::after { transition: none !important; }");
+    moving = false;
+    roots.forEach(function (r) { moving = moving || !r.getAnimations || r.getAnimations().length > 0; });
+    still = true;
+    css("still", "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; }");
     fn();
     if (document.body) void document.body.offsetWidth; // apply the new colors while transitions are off
-    css("still", "");
+    css("still", STILL_RULE);
+    still = false;
   }
   // Turning on, off, or changing strength: undo and redo in the same task, so no frame
   // is drawn in between.
-  window.__wlDim = function (l, m) {
-    level = window.WL_DIM = l | 0;
-    if (m !== undefined) media = window.WL_DIM_MEDIA = !!m;
+  function setTo(l, m) {
+    level = l | 0;
+    if (m !== undefined) media = !!m;
     atOnce(function () { restore(); run(); });
+    cleanLater();
     tell();
+  }
+  window.__wlDim = function (l, m) {
+    setTo(l, m);
+    window.WL_DIM = level;
+    window.WL_DIM_MEDIA = media;
   };
-  // The shell only reaches the page itself, so each page passes the setting on to its frames,
-  // and a new frame asks for it. (Nothing but the setting is in there, and any page may know it.)
-  function tell() { for (var i = 0; i < window.length; i++) window[i].postMessage({ wlDim: [level, media] }, "*"); }
-  window.addEventListener("message", function (e) {
+  window.__wlDim.doc = document;
+  window.__wlDim.dark = isDark;
+  window.__wlDim.stop = function () {
+    if (obs) obs.disconnect();
+    obs = null;
+    clearInterval(looking);
+    window.removeEventListener("message", told, true);
+  };
+  function isDark() { var d = false; seenChanges(function () { d = !!document.documentElement && darkCanvas(); }); return d; }
+
+  // Linux: the shell itself tells each page and frame (dim_linux.rs), and no page hears of it.
+  // Windows: the shell only reaches the page, which passes the setting on to the frames that
+  // asked for it. Any page can send such a message, so there is little it can do: it never
+  // turns dimming on in a frame that came without, and has no more than the setting's range.
+  var askers = new Set(), toldFrames = false, came = level;
+  function answer(w) { w.postMessage({ wlDim: [level, media, toldFrames] }, "*"); }
+  function tell() {
+    askers.forEach(function (w) { if (w.closed) askers.delete(w); });
+    if (!askers.size) return;
+    toldFrames = isDark();
+    askers.forEach(answer);
+  }
+  function isMine(w) { try { return (parentIs ? parentIs.call(w) : w.parent) === window; } catch (e) { return false; } }
+  function told(e) {
+    moveIn();
     var d = e.data && e.data.wlDim;
     if (!d) return;
     e.stopImmediatePropagation();
-    if (d === "?") { if (e.source) e.source.postMessage({ wlDim: [level, media] }, "*"); }
-    else if (framed && e.source === window.parent && d[0] >= 0 && d[0] <= 100 && (d[0] !== level || d[1] !== media)) window.__wlDim(d[0], d[1]);
-  }, true);
-  if (framed) window.parent.postMessage({ wlDim: "?" }, "*");
+    if (d === "?") {
+      if (!e.source || !isMine(e.source)) return;
+      askers.forEach(function (w) { if (w.closed) askers.delete(w); });
+      if (!askers.size) toldFrames = isDark();
+      askers.add(e.source);
+      answer(e.source);
+      return;
+    }
+    var l = d[0];
+    if (!framed || e.source !== above || l !== (l | 0) || l < 0 || l > 40 || l > 0 && !came) return;
+    var dark = d[2] === true, other = dark !== toldDark;
+    toldDark = dark;
+    if (l !== level || !!d[1] !== media) setTo(l, !!d[1]); else if (other) recheckSoon();
+  }
+  function askShell() {
+    shell.postMessage(level + "," + (media ? 1 : 0)).then(function (now) {
+      if (!/^\d+,[01]$/.test(now)) return setTimeout(askShell, 1000);
+      now = now.split(",");
+      setTo(+now[0], now[1] === "1");
+      askShell();
+    }, function () { setTimeout(askShell, 1000); });
+  }
 
   // Paper stays as white as the page is.
   window.addEventListener("beforeprint", function () { if (level > 0) atOnce(restore); });
   window.addEventListener("afterprint", function () { if (level > 0) atOnce(run); });
 
   run();
+  if (shell) askShell();
+  // (later, so that a frame in which no script may run doesn't: a message would only wake up
+  // what it had begun)
+  else if (framed) setTimeout(function () { above.postMessage({ wlDim: "?" }, "*"); }, 0);
   document.addEventListener("DOMContentLoaded", function () { loaded = 1; if (obs) soon(); });
   window.addEventListener("load", function () { loaded = 2; if (obs) soon(); });
 })();

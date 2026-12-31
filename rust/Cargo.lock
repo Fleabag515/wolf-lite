@@ -3371,6 +3371,7 @@ version = "0.4.2"
 dependencies = [
  "flate2",
  "gtk",
+ "javascriptcore-rs",
  "serde",
  "serde_json",
  "soup3",

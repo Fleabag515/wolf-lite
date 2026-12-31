@@ -11,21 +11,19 @@ use wry::WebViewExtUnix;
 use crate::popup_guard::Guard;
 use crate::scheme_linux;
 
-/// `dim` is the dimmer's script. `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
+/// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
 /// page changes its own address (`visit` as in [`crate::address_change`]).
 /// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, dim: &str, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
     let page = webview.webview();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
         s.set_javascript_can_open_windows_automatically(true);
     }
-    // In frames too (wry's own way of adding a script leaves them out here): clicks.js, as a
-    // sign-in button is often in one, and the dimmer, as whole parts of some pages are.
+    // clicks.js, in frames too: a sign-in button is often in one. (wry's own way of adding a
+    // script leaves them out here.)
     if let Some(m) = page.user_content_manager() {
-        for script in [&guard.script(), dim] {
-            m.add_script(&UserScript::new(script, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
-        }
+        m.add_script(&UserScript::new(&guard.script(), UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
     }
     // Ctrl+click and the middle button open a link in a new tab.
     let open = open_tab.clone();

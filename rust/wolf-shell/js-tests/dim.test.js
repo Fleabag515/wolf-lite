@@ -18,6 +18,7 @@ function page(opts = {}) {
     constructor() { this.text = ""; this.cssRules = []; }
     replaceSync(t) { this.text = t; this.cssRules = []; }
     insertRule(r) { this.cssRules.push(r); }
+    deleteRule(i) { this.cssRules.splice(i, 1); }
   }
   // "*", tag names, "[attr]" and lists of those are all the selectors dim.js uses.
   const matching = (list, q) => (q === "*" ? list : list.filter((e) => q.split(",").some((a) => (a[0] === "[" ? e.hasAttribute(a.slice(1, -1)) : e.tagName === a))));
@@ -63,8 +64,8 @@ function page(opts = {}) {
     createElementNS: () => ({}), // (what tests if the page is drawn on something dark)
     addEventListener: (type, fn, capture) => docListeners.push({ type, fn, capture }),
   };
-  const sheetText = () => document.adoptedStyleSheets.map((s) => s.text).join("");
-  const fadesOff = () => /transition: none !important/.test(sheetText());
+  const sheetText = () => document.adoptedStyleSheets.map((s) => s.text).join("\n");
+  const fadesOff = () => /^\*, .*transition-duration: 0s !important/m.test(sheetText());
   const ctx = {
     document, CSSStyleSheet, length: 0, location: { origin: "https://example.com" }, WL_PORT: 8090, WL_DIM: opts.level || 0, WL_DIM_MEDIA: !!opts.media,
     getComputedStyle: (e, ps) => {
@@ -76,10 +77,12 @@ function page(opts = {}) {
     },
     MutationObserver: function (cb) { observer = { cb }; this.observe = () => {}; this.disconnect = () => { observer = null; }; this.takeRecords = () => []; },
     requestAnimationFrame: (f) => frames.push(f), cancelAnimationFrame: () => { frames.length = 0; },
-    setTimeout: (f) => timers.push(f),
+    setTimeout: (f) => timers.push(f), clearTimeout() {}, setInterval() {}, clearInterval() {},
     addEventListener: (type, fn) => { winListeners[type] = fn; },
   };
   ctx.window = ctx.parent = ctx;
+  if (opts.above) ctx.parent = opts.above;
+  if (opts.port) ctx.webkit = { messageHandlers: { wlDim: opts.port } };
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   return {
@@ -369,17 +372,71 @@ test("something that changes all the time on <html> is followed less and less of
   assert.ok(p.pending() > 0, "but later");
 });
 
-test("the setting is passed on to frames, and a frame takes it only from the page it is in", () => {
+test("the setting is passed on to the frames that ask for it, and to nobody else", () => {
   const p = page({ level: 20, blocks: 2 }), sent = [];
-  p.ctx.length = 1;
-  p.ctx[0] = { postMessage: (m) => sent.push(JSON.stringify(m)) };
-  p.ctx.__wlDim(35, true);
-  assert.deepStrictEqual(sent, ['{"wlDim":[35,true]}']);
+  const frame = { parent: vm.runInContext("window", p.ctx), postMessage: (m) => sent.push(JSON.stringify(m)) }, stranger = { parent: {}, postMessage: () => assert.fail("not one of its frames") };
   const say = (data, source) => p.winListeners.message({ data, source, stopImmediatePropagation() {} });
-  say({ wlDim: "?" }, p.ctx[0]);
-  assert.strictEqual(sent.length, 2, "a new frame asks");
-  say({ wlDim: [0, false] }, p.ctx[0]);
+  say({ wlDim: "?" }, stranger);
+  say({ wlDim: "?" }, frame);
+  assert.deepStrictEqual(sent, ['{"wlDim":[20,false,false]}']);
+  p.ctx.__wlDim(35, true);
+  assert.strictEqual(sent[1], '{"wlDim":[35,true,false]}');
+  say({ wlDim: [0, false] }, frame);
   assert.strictEqual(p.blocks[1].inlineBg(), "rgba(166,166,166,1)", "a frame can't change the page");
+  frame.closed = true;
+  p.ctx.__wlDim(20);
+  assert.strictEqual(sent.length, 2, "one that is gone is forgotten");
+});
+
+test("a page can't do much to a frame with such a message", () => {
+  const inFrame = (level) => {
+    const above = { postMessage() {} }, p = page({ level, blocks: 2, above });
+    p.say = (...d) => p.winListeners.message({ data: { wlDim: d }, source: above, stopImmediatePropagation() {} });
+    p.runAll();
+    return p;
+  };
+  const p = inFrame(20);
+  p.say(100, true); p.say(41, false); p.say(20.5, false); p.say("30", false); p.say(-1, false);
+  assert.strictEqual(p.blocks[1].inlineBg(), "rgba(204,204,204,1)", "only what the setting can be");
+  p.say(40, false);
+  assert.strictEqual(p.blocks[1].inlineBg(), "rgba(153,153,153,1)");
+  p.say(0, false);
+  assert.strictEqual(p.dimmedCount(), 0);
+  const q = inFrame(0);
+  q.say(30, false);
+  assert.strictEqual(q.dimmedCount(), 0, "never turned on where the user has it off");
+});
+
+test("on Linux the shell answers when the setting is another one, and no message counts", async () => {
+  const asked = [], port = { postMessage: (has) => new Promise((r) => asked.push([has, r])) };
+  const p = page({ level: 20, blocks: 2, port }), rest = () => new Promise((r) => setImmediate(r));
+  assert.strictEqual(asked[0][0], "20,0");
+  assert.strictEqual(p.winListeners.message, undefined);
+  asked[0][1]("40,1");
+  await rest();
+  assert.strictEqual(p.blocks[1].inlineBg(), "rgba(153,153,153,1)");
+  assert.match(p.mediaCss(), /brightness\(0\.6\)/);
+  assert.strictEqual(asked[1][0], "40,1", "and asks again with what it has now");
+});
+
+test("a color with !important that the page sets stays, and one it puts back is known as ours", () => {
+  const p = page({ level: 20, blocks: 3 }), b = p.blocks[1];
+  const ours = b.inlineBg();
+  b.style.setProperty("background-color", RED);  // (important: the fake page has nothing else)
+  p.changed(b);
+  p.nextFrame();
+  assert.strictEqual(b.inlineBg(), RED);
+  b.style.getPropertyPriority = () => "";
+  b.style.setProperty("background-color", ours); // the end of a highlight: it puts back what it found
+  p.ctx.__wlDim(0);
+  assert.strictEqual(b.inlineBg(), undefined);
+});
+
+test("rules for looks that nothing has any more are taken out", () => {
+  const p = page({ level: 20, blocks: 3 }), b = p.blocks[1];
+  for (let i = 0; i < 500; i++) { b.before = `rgb(255, ${200 + i % 50}, ${200 + Math.floor(i / 50)})`; p.changed(b, "class" + i); p.nextFrame(); }
+  assert.ok(p.rules().length <= 201, p.rules().length + " rules");
+  assert.ok(p.rules().some((r) => r.includes(`"${b.getAttribute("data-wl-dim-p")}"`)), "its own is there");
 });
 
 test("paper stays white", () => {
