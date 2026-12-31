@@ -103,6 +103,8 @@ json.dump([{"key": "pic", "name": "Picture", "version": "1", "icon": "icon.png",
 # From a version that had a port: two of its own pages, and somebody else's
 json.dump([{"id": 1, "title": "Old settings", "url": "http://127.0.0.1:8090/settings", "ts": 1}, {"id": 2, "title": "Other", "url": "http://127.0.0.1:8090/ui", "ts": 1}], open(DATA + "/bookmarks.json", "w"))
 json.dump([{"title": "Old history", "url": "http://127.0.0.1:8090/history", "ts": 1}, {"title": "Kept", "url": "https://kept.invalid/", "ts": 2}], open(DATA + "/history.json", "w"))
+# From the last time: how big a site is
+json.dump({"sites": [{"site": "localhost", "percent": 150}]}, open(DATA + "/zoom.json", "w"))
 env = {k: v for k, v in os.environ.items() if k not in ("WOLFLITE_PORT", "WOLFLITE_HIDDEN")}
 env |= {"WOLFLITE_DATA_DIR": DATA, "XDG_RUNTIME_DIR": T + "/run", "WOLFLITE_TEST_HTTP": str(PORT), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
         "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
@@ -347,10 +349,73 @@ try:
     time.sleep(1)
     check("nothing under /api/ can be gone to, whoever asks", len(api("/api/history").get("items", [])) >= len(urls))
 
+    # ------------------------------------------------------------ zoom
+    # (a page's devicePixelRatio is its zoom)
+    Site.pages["/zoom"] = "<title>z</title><body style='height:5000px'><script>const s=()=>document.title='zoom '+Math.round(devicePixelRatio*100)+' at '+Math.round(scrollY);s();onresize=onscroll=s</script>"
+    L = W.replace("127.0.0.1", "localhost")
+    on_disk = lambda: {s["site"]: s["percent"] for s in json.load(open(DATA + "/zoom.json"))["sites"]}
+    told_zoom = lambda: api("/api/state").get("zoom")
+    def step(by): return api(f"/api/zoom/step?by={by}")
+    def wheel(way, *ctrl):
+        x("mousemove", 640, 500, *(["keydown", "ctrl"] if ctrl else []), "click", way, *(["keyup", "ctrl"] if ctrl else []))
+    z = open_tab(L + "/zoom")
+    check("a site is as big as it was the last time", titled(z, "zoom 150 at 0") and told_zoom() == 150, (tab(z), told_zoom()))
+    close_tab(z)
+    z = open_tab(W + "/zoom")
+    check("another one is at 100%", titled(z, "zoom 100 at 0") and told_zoom() == 100, (tab(z), told_zoom()))
+    time.sleep(1)
+    click(640, 500)
+    x("key", "ctrl+plus")
+    check("Ctrl and +: bigger, and the toolbar says so", titled(z, "zoom 110 at 0") and told_zoom() == 110, (tab(z), told_zoom()))
+    wheel(4, "ctrl")
+    check("Ctrl and the wheel too", titled(z, "zoom 125 at 0"), tab(z))
+    wheel(5)
+    check("the wheel alone scrolls", until(lambda: re.fullmatch("zoom 125 at [1-9][0-9]*", tab(z).get("title", ""))), tab(z))
+    z2 = open_tab(W + "/zoom")
+    check("a new tab of the site is as big", titled(z2, "zoom 125 at 0"), tab(z2))
+    check("it is written down", until(lambda: on_disk() == {"localhost": 150, "127.0.0.1": 125}, 5), on_disk())
+    go(z2, L + "/zoom")
+    there = titled(z2, "zoom 150 at 0") and told_zoom() == 150
+    time.sleep(0.7)
+    api("/api/tabs/action?action=back")
+    check("in one tab, each site has its own, also going back", there and titled(z2, "zoom 125 at 0") and told_zoom() == 125, (there, tab(z2), told_zoom()))
+    time.sleep(1)
+    shot("zoom")
+    click(986, 62)
+    # (the tabs of the first window, whichever is in front)
+    size = lambda i, percent: until(lambda: next((t["title"] for t in api("/api/tabs?win=1").get("tabs", []) if t["id"] == i), "").startswith(f"zoom {percent} "))
+    was = size(z2, 100) and told_zoom() == 100
+    api(f"/api/tabs/activate?id={z}")  # (a page that isn't shown says it later)
+    check("a click on the 125% in the address bar: 100% in all its tabs", was and size(z, 100), (was, tab(z), tab(z2)))
+    check("and the site is forgotten", until(lambda: on_disk() == {"localhost": 150}, 5), on_disk())
+    api(f"/api/tabs/activate?id={z2}")
+    time.sleep(1)
+    click(640, 500)
+    x("key", "ctrl+minus")
+    was = size(z2, 90)
+    x("key", "ctrl+0")
+    check("Ctrl and -, Ctrl and 0", was and size(z2, 100), (was, tab(z2)))
+    win = api("/api/window/new?url=" + quote(W + "/zoom", safe="")).get("win")
+    other = lambda: next(iter(api(f"/api/tabs?win={win}").get("tabs", [])), {}).get("title", "")
+    was = until(lambda: other() == "zoom 100 at 0")
+    api("/api/zoom/step?by=1&win=1")
+    check("a tab in another window follows", win and was and until(lambda: other() == "zoom 110 at 0") and size(z2, 110), (win, was, other(), api("/api/tabs?win=1")))
+    api("/api/zoom/step?by=0&win=1")
+    api(f"/api/window/close?win={win}")
+    until(lambda: api("/api/state").get("windows") == 1)
+    go(z2, OWN + "/about")
+    titled(z2, "WolfLite — about")
+    step(1)
+    go(z2, OWN + "/history")
+    titled(z2, "WolfLite — history")
+    check("WolfLite's own pages are one site", told_zoom() == 110, told_zoom())
+    step(0)  # (what follows clicks at fixed places)
+    for i in (z, z2): close_tab(i)
+
     # ------------------------------------------------------------ WolfLite's scripts in a website
     Site.pages["/bridge"] = "<title>bridge</title><script>" + SAY + """
       const ask = (w, p) => __wlApi(p).then(r => say('bridge-' + w, JSON.stringify(r)));
-      onload = async () => { await ask('youtube', '/api/youtube'); await ask('decision', '/api/sb/decision?video=abc&t=1'); await ask('history', '/api/history'); await ask('mark', '/api/bookmarks/add?title=bridge&url=https://bridge.got-in.invalid/'); await ask('mute', '/api/tabs/mute?id=1&on=1');
+      onload = async () => { await ask('youtube', '/api/youtube'); await ask('decision', '/api/sb/decision?video=abc&t=1'); await ask('history', '/api/history'); await ask('mark', '/api/bookmarks/add?title=bridge&url=https://bridge.got-in.invalid/'); await ask('mute', '/api/tabs/mute?id=1&on=1'); await ask('zoom', '/api/zoom/step?by=1');
         await ask('no-token', `/api/report-title?tab_id=${WL_TAB_ID}&title=X`); await ask('title', `/api/report-title?tab_id=${WL_TAB_ID}&tok=${WL_TOKEN}&title=Said+by+the+page`); say('bridge-port', String(window.WL_PORT)); }</script>"""
     b = open_tab(W + "/bridge")
     told = lambda: {s["way"]: s["r"] for s in said if s["way"].startswith("bridge-")}
@@ -359,7 +424,7 @@ try:
     check("and say the title of its tab", '"ok":true' in told().get("bridge-title", "") and titled(b, "Said by the page"), told())
     check("with its token only", told().get("bridge-no-token") == "null", told())
     check("SponsorBlock answers only YouTube", '"skip"' not in told().get("bridge-decision", "skip"), told())
-    check("and nothing else is to be had", told().get("bridge-history") == "null" == told().get("bridge-mark") == told().get("bridge-mute"), told())
+    check("and nothing else is to be had", told().get("bridge-history") == "null" == told().get("bridge-mark") == told().get("bridge-mute") == told().get("bridge-zoom"), told())
     check("pages aren't told of a port", told().get("bridge-port") == "undefined", told())
 
     # ------------------------------------------------------------ a hostile website
@@ -387,6 +452,8 @@ const go = (w, f) => { try { Promise.resolve(f(T(w))).then(r => say(w, r && r.ty
 go('fetch', u => fetch(u)); go('fetch-nocors', u => fetch(u, {mode:'no-cors'})); go('fetch-post', u => fetch(u, {method:'POST', body:'x'}));
 go('fetch-post-nocors', u => fetch(u, {method:'POST', mode:'no-cors', body:'x'})); go('fetch-key', u => fetch(u, {headers:{'X-Wolf-Key':'0'}}));
 go('mute', () => fetch(O + '/api/tabs/mute?id=1&on=1', {mode:'no-cors'}));
+for (const [w, p] of [['zoom-step', '/api/zoom/step?by=1'], ['zoom-forget', '/api/zoom/forget?site=localhost']]) { go(w, () => fetch(O + p, {mode:'no-cors'})); go(w + '-image', () => { new Image().src = O + p; }); }
+go('zoom-wheel', () => { document.body.dispatchEvent(new WheelEvent('wheel', {ctrlKey:true, deltaY:-100, bubbles:true})); document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'+', ctrlKey:true, bubbles:true})); });
 go('fetch-redirect', u => fetch('/redirect?to=' + encodeURIComponent(u))); go('fetch-redirect-307', u => fetch('/redirect?code=307&to=' + encodeURIComponent(u), {method:'POST', mode:'no-cors', body:'x'}));
 for (const p of ['/settings', '/chrome', '/api.js', '/api/history', '/api/state']) go('read-fetch' + p, () => fetch(O + p).then(r => r.text()).then(t => 'READ ' + t.length));
 go('read-xhr', () => new Promise((y, n) => { const x = new XMLHttpRequest(); x.open('GET', O + '/settings'); x.onload = () => y('READ ' + x.responseText.length); x.onerror = () => n('error'); x.send(); }));
@@ -494,6 +561,7 @@ go('done', () => new Promise(y => setTimeout(y, 2500)));
     check("none got anything done", not got_in, got_in)
     check("none could read anything", not [w for w, r in js().items() if "READ" in r], [w for w, r in js().items() if "READ" in r])
     check("none ended on one of its pages", not shown, shown)
+    check("none changed a zoom", api("/api/zoom").get("sites") == [{"site": "localhost", "percent": 150}], api("/api/zoom"))
     check("none muted a tab", heard(1) == (False, False), heard(1))
 
     # ------------------------------------------------------------ sound, in other windows
