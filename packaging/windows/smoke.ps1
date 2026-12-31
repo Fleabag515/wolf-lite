@@ -243,7 +243,7 @@ function Test-Closes($P, [string]$What = 'it closes') {
 # (before that, WolfLite is still starting). A title arrives by way of that loop.
 function Wait-Loop([int]$Port) {
     $site = New-Site '127.0.0.1' 0 $html
-    $null = Get-Api $Port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$($site.Port)/page?loop"))
+    $null = Get-Api $Port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$($site.Port)/page?loop") + '&win=1')
     if (-not (Wait-Until 60 { (Get-Tabs $Port).title -contains 'Smoke page' })) { throw 'no page loads in it' }
 }
 # The name of the pipe of the WolfLite with this data folder
@@ -730,7 +730,7 @@ try {
             Remove-Rest-Of-It
         }
         # The same, and surely before its event loop runs
-        foreach ($how in 'an address', 'nothing', 'a private window') {
+        foreach ($how in 'an address', 'nothing', 'nothing and then an address', 'a private window') {
             Use-NewData ('closed-earlier-' + $how.Length)
             $env:WOLFLITE_PORT = Get-FreePort
             $env:WOLFLITE_SLOW_START = '12'
@@ -738,7 +738,8 @@ try {
             $port = Wait-Runs $one "one that is closed early, and started again with $how,"
             Remove-Item env:WOLFLITE_SLOW_START
             $null = Get-Api $port '/api/window/close'
-            Start-Again "the start with $how" @(switch ($how) { 'an address' { "$url`?early" } 'a private window' { '--private-window'; "$url`?early" } })
+            if ($how -match 'and then') { Start-Again 'the start with nothing' @() }
+            Start-Again "the start with $how" @(switch -Regex ($how) { 'an address$' { "$url`?early" } 'a private window' { '--private-window'; "$url`?early" } })
             Check 'the first had no window until then' ([SmokeWindows]::Titles($one.Id) -notcontains 'WolfLite')
             if ($how -eq 'a private window') {
                 Check 'the private window opens' (Wait-Until 60 { (Get-Privates).Count -eq 1 })
@@ -746,7 +747,7 @@ try {
                 Check 'the private window stays' ((Get-Privates).Count -eq 1)
             } else {
                 Check 'there is a window' (Wait-Until 60 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' })
-                if ($how -eq 'an address') {
+                if ($how -match 'an address$') {
                     Check 'with that address, once' (Wait-Until 60 { @(Get-Tabs $port | Where-Object { $_.url -eq "$url`?early" -and $_.title -eq 'Smoke page' }).Count -eq 1 }) "$(if ($one.HasExited) { "exit code $($one.ExitCode)" }) $(Get-Printed $one)"
                 } else { Wait-Loop $port }
                 Check 'and only one' (@([SmokeWindows]::Titles($one.Id) -eq 'WolfLite').Count -eq 1) ([SmokeWindows]::Titles($one.Id) -join ' | ')
@@ -922,7 +923,7 @@ try {
     $null = Wait-Until 15 { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue; -not (Test-Path $work) }
 }
 if ($script:fails) { Write-Host "SMOKE FAILED ($script:fails failed, $script:passes ok)"; exit 1 }
-# (all of them are some 183, or 163 without a second user: raise this along with them)
-if ($script:passes -lt $(if ($OtherUser) { 178 } else { 158 })) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
+# (all of them are some 242, or 222 without a second user: raise this along with them)
+if ($script:passes -lt $(if ($OtherUser) { 237 } else { 217 })) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
 Write-Host "SMOKE OK ($script:passes checks)"
 exit 0

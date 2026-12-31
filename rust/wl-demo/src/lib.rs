@@ -3028,8 +3028,16 @@ impl ServerHandle {
     pub fn has_promised(&self) -> bool {
         self.comps.stay.lock().unwrap().promised > 0
     }
-    pub fn is_start_page(&self, url: &str) -> bool {
-        self.comps.start_url == url
+    /// Takes back a new window that isn't made yet, if it only has the start page. Not if
+    /// something else is still to be opened: that may be meant for this window.
+    pub fn take_back(&self, win: u64) -> bool {
+        let stay = self.comps.stay.lock().unwrap(); // (nothing new is accepted meanwhile)
+        let empty = matches!(&self.comps.tabs_in(win)[..], [t] if t.url == self.comps.start_url);
+        let may = stay.promised == 1 && empty;
+        if may {
+            self.comps.window_closed(win);
+        }
+        may
     }
 
     /// You are using this window now.
@@ -3444,6 +3452,21 @@ pub(crate) mod tests {
             server.kept();
         }
         assert!(!server.has_promised());
+        // A window that is asked for is only taken back if nothing else can be meant for it.
+        let ask = |url| server.told(Open { url, private: false }).unwrap();
+        server.comps.stay.lock().unwrap().loop_ran = false;
+        ask(None);
+        let win = server.comps.window_of(&[]);
+        ask(early(7));
+        assert!(!server.take_back(win) && server.comps.tabs_in(win).len() == 2);
+        server.kept();
+        assert!(!server.take_back(win), "there is a page in it");
+        ask(None);
+        let win = server.comps.window_of(&[]);
+        server.kept();
+        assert!(server.take_back(win) && server.comps.tabs_in(win).is_empty() && server.comps.window_of(&[]) != win);
+        server.kept();
+        server.loop_runs();
         // Once it has run, silence does mean that.
         assert!(server.told(Open { url: early(4), private: false }).is_err());
         // Nor does a start take forever.

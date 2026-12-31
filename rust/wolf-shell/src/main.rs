@@ -622,9 +622,8 @@ fn main() {
             }
             // It was closed and started again in the same moment. That is the window it had, with
             // the tabs that are in it.
-            Event::UserEvent(C::NewWindow { win, url, at: None, .. }) if !closing.is_empty() && server.is_start_page(&url) => {
+            Event::UserEvent(C::NewWindow { win, at: None, .. }) if !closing.is_empty() && server.take_back(win) => {
                 let again = closing.pop();
-                server.window_closed(win);
                 if let Some(w) = wins.iter_mut().find(|w| Some(w.id) == again) {
                     server.in_front(w.id);
                     w.run(C::WindowFront);
