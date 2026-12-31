@@ -341,6 +341,36 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
 
+## 8b. Windows: tested by starting it
+
+`.github/workflows/shell-windows.yml` builds the release program on `windows-latest`, starts it
+and drives it, then installs and uninstalls it. It runs for pull requests, for main, and for any
+branch that is pushed to `wintest/NAME` (`git push origin HEAD:refs/heads/wintest/NAME`), which
+is the way to get a Windows run without having Windows. What the program printed, its small data
+files and pictures of the desktop are the artifact `windows-smoke`, also when a check fails.
+
+| `packaging/windows/` | What it tests |
+|---|---|
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; add-ons kept out of own pages; no process stays behind |
+| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
+
+- Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
+  message and waits for somebody to close it. An automatic test has to expect that.
+- `release-shell.yml` has a shorter start-up test of its own.
+- **One engine per folder.** WebView2 refuses to start (0x8007139F) in a folder in which it
+  runs already if any of its switches differ. All private windows share a folder, so nothing in
+  `engine()` (`main.rs`) may depend on the window or its port.
+- **A port that another program has on all addresses** (0.0.0.0) can be taken on 127.0.0.1 all
+  the same on Windows. `on_all_addresses` (`port.rs`) looks first.
+- **One that hangs**: a second start says so and ends, as on Linux, whether all of it hangs or
+  only its window. For the second, `/api/window/start` asks the window first, like the channel
+  does (`is_staying`): the port is still tried when the channel gave no answer.
+- **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every
+  process that is started from then on belongs to it, whatever its name and its parent.
+- Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,
+  Tor windows, updating itself, more than one screen or a scaled one, Windows 10 (the runner is
+  Windows Server 2025).
+
 ## 9. Honest limitations (say these out loud, don't hide them)
 
 - wolf-shell uses the OS WebView2, not Gecko. Network/request interception
