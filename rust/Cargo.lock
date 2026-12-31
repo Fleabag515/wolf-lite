@@ -3307,6 +3307,7 @@ dependencies = [
  "wl-channel",
  "wl-import",
  "wl-net",
+ "wl-search",
  "wl-sponsorblock",
  "wl-update",
 ]
@@ -3330,6 +3331,9 @@ dependencies = [
 [[package]]
 name = "wl-search"
 version = "0.4.2"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "wl-session"

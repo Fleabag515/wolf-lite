@@ -5,5 +5,6 @@
 //! anywhere until the user presses Enter.
 
 pub mod index;
+pub mod suggest;
 
 pub use index::{DocKind, ScoredDoc, SearchDoc, SearchIndex, SearchOptions};
