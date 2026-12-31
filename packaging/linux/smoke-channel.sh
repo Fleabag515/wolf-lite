@@ -107,6 +107,8 @@ if [ -n "$OLD" ]; then
   kill -9 $OLDER; wait $OLDER 2>/dev/null
   check "after an update: and then runs" until_ok 40 wolflite_on 8391
   check "it closes" close 8391
+else
+  echo "SKIPPED: everything with an older WolfLite (none was given as the second argument)"
 fi
 
 # Another program on all addresses, as llama-swap does it.

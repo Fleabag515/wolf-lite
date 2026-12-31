@@ -1,6 +1,7 @@
 name: rust
 # Fast CI for the WolfLite Rust workspace.
-# wolf-shell (tao/wry) needs GTK/WebKit system libs on Linux — excluded there;
+# wolf-shell (tao/wry) needs GTK/WebKit system libs on Linux — excluded there
+# (shell-linux.yml, which installs them, runs its tests);
 # Windows compiles it with the WebView2 SDK out of the box.
 on:
   push:
