@@ -518,6 +518,9 @@ fn main() {
             }
         }
     } else {
+        if channel.is_none() {
+            launch::get_a_channel_later(server.clone());
+        }
         channel.map(|(lock, l)| {
             std::mem::forget(lock); // The system lets go of it when this process has ended.
             launch::serve(launch::which().name, l, server.clone())
@@ -579,7 +582,10 @@ fn main() {
             Some(before) => before.place().beside(),
             None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
         };
-        wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| port::no_window(&e)));
+        wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| {
+            server.no_window(); // (who asks for something while the message is up is told so)
+            port::no_window(&e)
+        }));
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
@@ -589,6 +595,8 @@ fn main() {
     let instead_channel = named("--instead-channel");
     #[cfg(windows)]
     let mut addons_due = true;
+    // Those that are to close, and wait for what WolfLite has said it will open.
+    let mut closing: Vec<u64> = Vec::new();
 
     event_loop.run(move |event, target, control_flow| {
         use wl_demo::ShellCommand as C;
@@ -599,7 +607,27 @@ fn main() {
         match event {
             Event::UserEvent(C::Staying { reply }) => {
                 if !ending {
-                    let _ = reply.send(());
+                    let _ = reply.send(server.promise());
+                }
+            }
+            Event::UserEvent(C::Kept) => {
+                server.kept();
+                if !server.has_promised() {
+                    for id in std::mem::take(&mut closing) {
+                        if let Some(i) = wins.iter().position(|w| w.id == id) {
+                            close_window(&mut wins, i, &server, control_flow);
+                        }
+                    }
+                }
+            }
+            // It was closed and started again in the same moment. That is the window it had, with
+            // the tabs that are in it.
+            Event::UserEvent(C::NewWindow { win, url, at: None, .. }) if !closing.is_empty() && server.is_start_page(&url) => {
+                let again = closing.pop();
+                server.window_closed(win);
+                if let Some(w) = wins.iter_mut().find(|w| Some(w.id) == again) {
+                    server.in_front(w.id);
+                    w.run(C::WindowFront);
                 }
             }
             Event::UserEvent(C::ToolbarCheck) => {
@@ -661,9 +689,16 @@ fn main() {
             Event::UserEvent(C::In { win, cmd }) => {
                 let Some(i) = wins.iter().position(|w| w.id == win) else { return };
                 match *cmd {
+                    C::WindowClose if server.has_promised() => closing.push(win),
                     C::WindowClose => close_window(&mut wins, i, &server, control_flow),
                     C::ToolbarGone => drop(wins[i].check_toolbar(true)),
-                    cmd => wins[i].run(cmd),
+                    cmd => {
+                        // (what WolfLite was started again for is in it now)
+                        if matches!(cmd, C::WindowFront) {
+                            closing.retain(|w| *w != win);
+                        }
+                        wins[i].run(cmd)
+                    }
                 }
             }
             // The settings hold for all windows ...
@@ -690,6 +725,7 @@ fn main() {
                         wins[i].used = Instant::now();
                         server.in_front(wins[i].id);
                     }
+                    WindowEvent::CloseRequested if server.has_promised() => closing.push(wins[i].id),
                     WindowEvent::CloseRequested => close_window(&mut wins, i, &server, control_flow),
                     _ => {}
                 }
@@ -1631,7 +1667,7 @@ fn handle_command(
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
-        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
+        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::Kept | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {

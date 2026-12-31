@@ -351,7 +351,7 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 
 | `packaging/windows/` | What it tests |
 |---|---|
-| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); the first window lies on the screen with all of it; no web engine; a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); the first window lies on the screen with all of it; no web engine; a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly, never gets done with that, or is closed meanwhile and started again; a lock that can not be opened; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
 | `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing a newer one over an open WolfLite, also in 32-bit PowerShell and with a WolfLite that has another file name open; uninstalling. Port 8090 is taken meanwhile |
 
 - Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
@@ -367,8 +367,14 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 - **One that hangs**: a second start says so and ends, as on Linux, whether all of it hangs or
   only its window. For the second, `/api/window/start` asks the window first, like the channel
   does (`is_staying`): the port is still tried when the channel gave no answer. While the event
-  loop has never run, WolfLite is still starting: then what is asked for is accepted, and opens
-  when the window is there (Linux does the same).
+  loop has never run, WolfLite is still starting, for a minute at most: then what is asked for is
+  accepted, and opens when the window is there (Linux does the same). A test that makes a window
+  hang has to wait for that loop first (`Wait-Loop`).
+- **What was accepted opens.** A window that is closed waits until everything WolfLite has said
+  yes to has reached it (`Promise` in `wl-demo`). If that is for this window, the window stays.
+- **A lock that can't be opened** (`running.lock`): WolfLite runs all the same, and takes the lock
+  as soon as it can. Without the lock, a program of this user that has the port and doesn't
+  answer counts as a WolfLite that hangs.
 - **More than one Windows user** shares the ports of 127.0.0.1. A start hands over by the port only
   to a program of the same user (`is_this_users` in `port.rs`), and else takes another port.
 - **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every

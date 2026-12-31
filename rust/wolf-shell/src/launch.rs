@@ -5,6 +5,7 @@
 //!     wolf-shell [--new-window | --private-window] [ADDRESS]
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 use wl_channel::{Command, Entered, Listener, Lock, Name, Serving, Which};
@@ -38,6 +39,9 @@ pub enum Start {
     HandedOver,
 }
 
+/// The lock could not even be looked at, so that others don't know that this one runs.
+static NO_LOCK: AtomicBool = AtomicBool::new(false);
+
 pub fn start(asked: &Asked) -> io::Result<Start> {
     let_it_come_to_the_front();
     let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
@@ -65,16 +69,60 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
         }
         Entered::Unknown(why) => {
             eprintln!("WolfLite: is one running already? {why}");
+            NO_LOCK.store(true, Ordering::SeqCst);
             None
         }
     };
     #[cfg(target_os = "linux")]
     return Ok(if port::older::takes_over(|p| hand_over(p, asked)) { Start::HandedOver } else { Start::Runs(port::Served, channel) });
     #[cfg(not(target_os = "linux"))]
-    Ok(match port::claim(|p| hand_over(p, asked))? {
-        port::Claim::HandedOver => Start::HandedOver,
-        port::Claim::Ours(l) => Start::Runs(l, channel),
-    })
+    {
+        // Without the lock, one that has a port and gives no answer may be the WolfLite of this
+        // data folder. Two there do harm, so that isn't left to chance.
+        let silent = std::cell::Cell::new(None);
+        let claimed = port::claim(|p| {
+            let since = std::time::Instant::now();
+            let done = hand_over(p, asked);
+            if !done && NO_LOCK.load(Ordering::SeqCst) && (since.elapsed() >= PATIENCE || is_wolflite(p)) {
+                silent.set(Some(p));
+            }
+            done
+        });
+        match (claimed, silent.get()) {
+            (Ok(port::Claim::HandedOver), _) => Ok(Start::HandedOver),
+            (_, Some(p)) => Err(io::Error::new(port::HANGS, format!("no answer on port {p}"))),
+            (claimed, None) => claimed.map(|c| match c {
+                port::Claim::HandedOver => Start::HandedOver,
+                port::Claim::Ours(l) => Start::Runs(l, channel),
+            }),
+        }
+    }
+}
+
+/// The lock could not be looked at when this one started, perhaps because another program (one
+/// that looks for viruses, or makes a backup) had the file open just then. As soon as it can be,
+/// this is the WolfLite that others find.
+pub fn get_a_channel_later(server: wl_demo::ServerHandle) {
+    if !NO_LOCK.load(Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..600 {
+            std::thread::sleep(Duration::from_secs(1));
+            let Some((lock, l)) = which().be_first() else { continue };
+            match l {
+                Ok(l) => std::mem::forget(serve(which().name, l, server)),
+                Err(e) => {
+                    eprintln!("WolfLite: no channel for other windows: {e}");
+                    if cfg!(target_os = "linux") {
+                        return; // (there is no port to be found by: as in `start`)
+                    }
+                }
+            }
+            std::mem::forget(lock);
+            return;
+        }
+    });
 }
 
 /// The channel this process answers on.
@@ -105,10 +153,13 @@ fn let_it_come_to_the_front() {
     }
 }
 
+/// How long a WolfLite that is asked by its port may take to answer.
+const PATIENCE: Duration = Duration::from_secs(5);
+
 /// Is it a WolfLite that has this port? Asked in a way that every version understands, that
 /// changes nothing, and that tells another program nothing about you.
 fn is_wolflite(port: u16) -> bool {
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/update")).timeout(Duration::from_secs(5)).call();
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/update")).timeout(PATIENCE).call();
     let Some(a) = answer.ok().and_then(|a| a.into_string().ok()).and_then(|a| serde_json::from_str::<serde_json::Value>(&a).ok()) else { return false };
     a["current"].is_string() && ["available", "checked_at", "progress"].iter().all(|k| a.get(k).is_some())
 }
@@ -119,7 +170,7 @@ fn hand_over(port: u16, asked: &Asked) -> bool {
         return false;
     }
     let url: String = asked.url.iter().flat_map(|u| u.bytes()).map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/window/start?private={}&url={url}", asked.private as u8)).timeout(Duration::from_secs(5)).call();
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/window/start?private={}&url={url}", asked.private as u8)).timeout(PATIENCE).call();
     answer.ok().and_then(|a| a.into_string().ok()).is_some_and(|a| a.contains("\"wolflite\""))
 }
 

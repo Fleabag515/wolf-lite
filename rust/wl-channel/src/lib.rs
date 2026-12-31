@@ -41,6 +41,8 @@ const TO_ASK: Duration = Duration::from_secs(5);
 const TO_REACH: Duration = Duration::from_secs(5);
 /// ... and to answer (it may still be starting).
 const TO_ANSWER: Duration = Duration::from_secs(10);
+/// Another program that has the lock's file open for itself alone lets go of it soon.
+const TO_LET_GO: Duration = Duration::from_secs(2);
 
 /// All that one WolfLite can ask another.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,6 +146,12 @@ impl Which {
         !matches!(self.lock(), Ok(None))
     }
 
+    /// For one that runs already, and could not find out whether it is the first ([`Entered::Unknown`]).
+    pub fn be_first(&self) -> Option<(Lock, io::Result<Listener>)> {
+        let lock = self.lock().ok()??;
+        Some((lock, Listener::open(&self.name)))
+    }
+
     /// Starting WolfLite: be the one that runs, or have the one that does so do this.
     pub fn enter(&self, wanted: &Command) -> Entered {
         self.enter_within(wanted, TO_REACH, TO_ANSWER)
@@ -154,6 +162,11 @@ impl Which {
             match self.lock() {
                 Ok(Some(lock)) => return Entered::First(lock, Listener::open(&self.name)),
                 Ok(None) => {}
+                // (Windows: 32 is that another program has it open and shares it with nobody)
+                Err(e) if cfg!(windows) && e.raw_os_error() == Some(32) && since.elapsed() < TO_LET_GO => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
                 Err(e) => return Entered::Unknown(format!("{}: {e}", self.lock.display())),
             }
             match ask(&self.name, wanted, answer) {

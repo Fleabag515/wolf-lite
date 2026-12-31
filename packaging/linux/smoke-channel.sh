@@ -120,6 +120,14 @@ check "slow start: a second start ends well" [ $? = 0 ]
 check "slow start: the first had no window yet" bash -c "! curl -s http://127.0.0.1:8392/api/tabs | grep -q 'Slow start page'"
 check "slow start: the page is open once it has one" until_ok 80 has 8392 /api/tabs 'Slow start page'
 check "slow start: it closes" close 8392
+# Closed before it has a window, and started again: the address must not go down with it
+WOLFLITE_SLOW_START=8 start
+until_ok 30 wolflite_on 8392 || { bad "closed early: it does not run"; cat "$T/log"; }
+curl -s http://127.0.0.1:8392/api/window/close > /dev/null
+timeout 15 "$BIN" http://127.0.0.1:8393/page > "$T/second.log" 2>&1
+check "closed early: a second start ends well" [ $? = 0 ]
+check "closed early: its page is open" until_ok 80 has 8392 /api/tabs 'Slow start page'
+check "closed early: closed once more, it ends" close 8392
 kill $OTHER; wait $OTHER 2>/dev/null
 unset WOLFLITE_PORT
 
