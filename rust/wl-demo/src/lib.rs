@@ -2360,7 +2360,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         // WolfLite was started once more. (That uses the channel, see `told`; an older version this.)
         // (Who asks waits 5 seconds. What is said no to must not open later all the same.)
-        "/api/window/start" if false && !comps.is_staying(Duration::from_secs(4)) => json_ok(serde_json::json!({ "error": "the window does not answer" })),
+        "/api/window/start" if !comps.is_staying(Duration::from_secs(4)) => json_ok(serde_json::json!({ "error": "the window does not answer" })),
         "/api/window/start" => json_ok(comps.started_again(win, query_get(&params, "url"), query_get(&params, "private") == Some("1"))),
 
         // Another window that keeps nothing (?url= opens there).
