@@ -40,6 +40,11 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             // (a website's address may lead on to anywhere)
             let not_there = scheme_linux::is_scheme(&to) && !scheme_linux::may_go(page, &to, false);
             if !not_there && g.may_leave(&now.borrow(), &to, 0, true, false) {
+                // What can't be shown is saved, also if the server doesn't say that it is a file.
+                if !d.is_mime_type_supported() {
+                    decision.download();
+                    return true;
+                }
                 return false;
             }
             decision.ignore();
