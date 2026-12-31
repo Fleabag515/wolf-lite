@@ -612,11 +612,8 @@ $('dimbtn').onclick = async () => {
 // While a newer version waits there is an Update button in the toolbar, and one click on it
 // updates. A small pop-up tells you about it. Later puts the pop-up away for a day; the
 // button stays.
-const DAY = 24 * 3600 * 1000;
 let updating = false, updFailed = '', updNoted = false, updDrawn = '';
-function snoozed(version) {
-  try { const s = JSON.parse(localStorage.getItem('update-later')); return s.version === version && Date.now() < s.until; } catch { return false; }
-}
+const snoozed = (d, version) => d.later && d.later.version === version && Date.now() / 1000 < d.later.until;
 function showUpd(d) {
   const b = $('updbtn'), v = d.available && d.available.version, busy = d.busy || updating;
   b.classList.toggle('show', !!v);
@@ -626,7 +623,7 @@ function showUpd(d) {
   let say = null;
   if (v && busy) say = { title: `Updating to WolfLite ${v}`, text: d.progress < 100 ? 'Downloading' : d.password ? 'Your system asks for your password to install it' : 'WolfLite closes now and opens again', progress: d.progress };
   else if (v && updFailed) say = { title: "The update didn't work", text: updFailed, yes: 'Try again', no: 'Later' };
-  else if (v && !snoozed(v)) say = { title: `WolfLite ${v} is ready`, text: d.available.notes || 'A newer version is out.', hint: 'Takes a few seconds. Your tabs come back by themselves.', yes: 'Update now', no: 'Later' };
+  else if (v && !snoozed(d, v)) say = { title: `WolfLite ${v} is ready`, text: d.available.notes || 'A newer version is out.', hint: 'Takes a few seconds. Your tabs come back by themselves.', yes: 'Update now', no: 'Later' };
   else if (!v && d.updated && !updNoted) say = { title: 'WolfLite is updated', text: `You now have version ${d.current}.`, no: 'OK' };
   const drawn = JSON.stringify([say, v]);
   if (drawn === updDrawn) return;
@@ -655,11 +652,11 @@ async function update() {
   again();
 }
 $('updbtn').onclick = $('updnow').onclick = update;
-$('updlater').onclick = () => {
+$('updlater').onclick = async () => {
   const version = $('upd').dataset.version;
   updFailed = '';
   updNoted = true;
-  if (version) localStorage.setItem('update-later', JSON.stringify({ version, until: Date.now() + DAY }));
+  if (version) { const r = await api('/api/update/later?version=' + encodeURIComponent(version)); if (state && !r.error) state.update = r; }
   again();
 };
 
@@ -867,7 +864,7 @@ $('splitbtn').onclick = () => {
 };
 
 /* ----------------------------------------------------------- bookmarks */
-let marks = [], marksRev = -1, marksOn = !!window.WL_BAR;
+let marks = [], marksIn = 0, marksRev = -1, marksOn = !!window.WL_BAR;
 document.body.classList.toggle('marks-open', marksOn);
 $('marksbtn').classList.toggle('is-on', marksOn);
 const el = (tag, set, ...kids) => { const e = Object.assign(document.createElement(tag), set); e.append(...kids.filter(Boolean)); return e; };
@@ -892,7 +889,9 @@ function tile(b) {
 }
 const about = (b) => b.items ? b.title : b.title + '\n' + b.url;
 async function loadMarks() {
-  marks = (await api('/api/bookmarks')).bookmarks || [];
+  const d = await api('/api/bookmarks');
+  marks = d.bookmarks || [];
+  marksIn = d.last_in || 0;   // the folder chosen last time
   $('marklist').replaceChildren(...marks.map(b => {
     const e = el('button', { className: 'mk', title: about(b), draggable: true }, tile(b), el('span', { textContent: b.title }));
     e.dataset.id = b.id;
@@ -1021,7 +1020,7 @@ function editMark(anchor, id, { at, added } = {}) {
     if (to === 'new') to = made.value.trim() ? (await mark('folder', { title: made.value, in: 0 })).id : parent;
     if (name.value.trim() && name.value !== b.title || url && url.value !== b.url) await mark('edit', { id, title: name.value, ...(url ? { url: url.value.trim() } : {}) });
     if (+to !== parent) { const l = +to ? (seek(+to) || {}).b : { items: marks }; await mark('move', { id, in: to, before: l && l.items[0] ? l.items[0].id : 0 }); }
-    if (added) localStorage.setItem('marks-in', to);
+    if (added) { marksIn = +to || 0; api('/api/bookmarks/last?in=' + marksIn); }
   };
   openMenu(anchor, [form(added ? 'Bookmark added' : b.items ? 'Folder' : 'Bookmark', [field('Name', name), url && field('Address', url), field('Folder', where), made].filter(Boolean), remove, 'Done')], { width: 300, at, done });
   name.focus();
@@ -1203,8 +1202,8 @@ async function starTab(t, anchor) {
     let { id } = await mark('check', { url: page.url });
     const added = !id;
     if (added) {
-      const last = +localStorage.getItem('marks-in');   // the folder chosen last time
-      id = (await mark('add', { ...page, in: last && seek(last) ? last : 0 })).id;
+      await loadMarks();   // (another window may have used another folder last)
+      id = (await mark('add', { ...page, in: marksIn && seek(marksIn) ? marksIn : 0 })).id;
     }
     if (t.url === starUrl) paintStar(id);
     await loadMarks();
@@ -1323,6 +1322,25 @@ function shortcut(k) {
   return true;
 }
 window.__wlShortcut = shortcut;
+// Up to 0.4 this page kept two things in web storage, which is cleared along with that of
+// websites now. They move to the settings, once.
+(async () => {
+  const move = async (key, to) => {
+    try {
+      const kept = localStorage.getItem(key);
+      if (kept === null) return false;
+      const path = to(kept);
+      if (path) await api(path);
+    } catch (e) { if (!(e instanceof SyntaxError)) return false; }   // (else it was damaged)
+    localStorage.removeItem(key);
+    return true;
+  };
+  await move('update-later', (v) => {
+    const { version, until } = JSON.parse(v);
+    return until > Date.now() && `/api/update/later?version=${encodeURIComponent(version)}&until=${Math.floor(until / 1000)}`;
+  });
+  if (await move('marks-in', (v) => '/api/bookmarks/last?in=' + (+v || 0))) loadMarks();
+})();
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();

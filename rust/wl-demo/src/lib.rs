@@ -128,6 +128,19 @@ pub struct Settings {
     /// Try an http address with https first, and say so if there is no such thing (https_first.rs).
     #[serde(default = "default_true")]
     pub https_first: bool,
+    /// The update whose pop-up you put away, and until when.
+    #[serde(default)]
+    pub update_later: Option<UpdateLater>,
+    /// The folder a bookmark was put in last (0: the bookmarks bar).
+    #[serde(default)]
+    pub marks_in: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UpdateLater {
+    pub version: String,
+    /// Unix seconds.
+    pub until: u64,
 }
 
 /// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
@@ -259,6 +272,8 @@ impl Default for Settings {
             block_popups: true,
             popup_sites: Vec::new(),
             https_first: true,
+            update_later: None,
+            marks_in: 0,
         }
     }
 }
@@ -1111,6 +1126,15 @@ impl Components {
         Ok(())
     }
 
+    /// Remembers a small convenience. If it can't be saved, it holds until WolfLite closes.
+    fn remember(&self, change: impl FnOnce(&mut Settings)) {
+        let mut st = self.settings.lock().unwrap();
+        change(&mut st);
+        if let Err(e) = st.save() {
+            eprintln!("WolfLite: could not save settings: {e}");
+        }
+    }
+
     fn dim_state(&self) -> serde_json::Value {
         let st = self.settings.lock().unwrap();
         let level = if st.dim_on { st.dim_strength } else { 0 };
@@ -1118,12 +1142,16 @@ impl Components {
     }
 
     fn update_state(&self) -> serde_json::Value {
-        let enabled = self.settings.lock().unwrap().update_check;
+        let (enabled, later) = {
+            let st = self.settings.lock().unwrap();
+            (st.update_check, st.update_later.clone())
+        };
         let st = self.update.lock().unwrap();
         serde_json::json!({
             "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
             "available": st.available, "error": st.error, "busy": st.busy,
             "progress": st.progress, "updated": self.updated, "password": update_kind() == wl_update::DEB,
+            "later": later,
         })
     }
 
@@ -2444,9 +2472,14 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         }
 
         "/api/bookmarks" => {
-            let on = comps.marks_bar();
+            let (on, last) = (comps.marks_bar(), comps.settings.lock().unwrap().marks_in);
             let bs = comps.bookmarks.lock().unwrap();
-            json_ok(serde_json::json!({ "bookmarks": bs.tree(), "bar": on }))
+            json_ok(serde_json::json!({ "bookmarks": bs.tree(), "bar": on, "last_in": last }))
+        }
+        // The folder a bookmark was put in just now: ?in=FOLDER
+        "/api/bookmarks/last" => {
+            comps.remember(|st| st.marks_in = query_get(&params, "in").and_then(|v| v.parse().ok()).unwrap_or(0));
+            json_ok(serde_json::json!({ "ok": true }))
         }
 
         // add ?url=&title=&in=FOLDER&before=ID (0: last; without it: first), folder ?title=&in=, edit ?id=&title=&url=,
@@ -2871,6 +2904,18 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 state["error"] = e.into();
             }
             json_ok(state)
+        }
+
+        // The pop-up about this version is put away: ?version=V, for a day or ?until= (Unix seconds)
+        "/api/update/later" => {
+            let version = clean_text(query_get(&params, "version").unwrap_or(""), 40);
+            if version.is_empty() {
+                return json_err("which version?");
+            }
+            let most = now_secs() + 86_400;
+            let until = query_get(&params, "until").and_then(|v| v.parse().ok()).unwrap_or(most).min(most);
+            comps.remember(|st| st.update_later = Some(UpdateLater { version, until }));
+            json_ok(comps.update_state()) // (and other windows hear of it: see `News`)
         }
 
         "/api/history" => {
@@ -4038,6 +4083,40 @@ pub(crate) mod tests {
         // Websites can't open any.
         let r = request(port, &format!("GET /api/window/new HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn a_put_away_update_and_the_last_folder_are_settings_and_not_web_storage() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let day = now_secs() + 86_400;
+        assert!(get("/api/update/later")["error"].is_string() && get("/api/update/later?version=%01%20")["error"].is_string());
+        assert!(get("/api/update")["later"].is_null());
+        for (until, least) in [("", day - 5), ("&until=99999999999", day - 5), ("&until=77", 77), ("&until=x", day - 5)] {
+            let later = get(&format!("/api/update/later?version=9.9.9{until}"))["later"].clone();
+            assert_eq!(later["version"], "9.9.9");
+            assert!((least..=if least == 77 { 77 } else { day + 60 }).contains(&later["until"].as_u64().unwrap()), "{until}: {later}");
+        }
+        assert_eq!(get("/api/update")["later"]["version"], "9.9.9");
+        for (last, is) in [("7", 7), ("x", 0), ("8", 8), ("", 0), ("9", 9)] {
+            assert_eq!(get(&format!("/api/bookmarks/last?in={last}"))["ok"], true);
+            assert_eq!(get("/api/bookmarks")["last_in"], is);
+        }
+        let saved = Settings::load();
+        assert_eq!((saved.marks_in, saved.update_later.unwrap().version.as_str()), (9, "9.9.9"));
+        server.comps.settings.lock().unwrap().clone_from(&Settings::default());
+        Settings::default().save().unwrap();
+
+        // Web storage is cleared along with that of websites: own pages keep nothing there. The
+        // toolbar only takes out what earlier versions left.
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")).unwrap().flatten() {
+            let text = String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).into_owned();
+            let used = |w: &str| text.matches(w).count();
+            let fine = if f.file_name() == "chrome.html" { 2 } else { 0 };
+            assert_eq!((used("localStorage"), used("sessionStorage"), used("indexedDB")), (fine, 0, 0), "{:?}", f.file_name());
+        }
+        assert!(!packed!("chrome.html").text().contains("setItem"));
     }
 
     #[test]
