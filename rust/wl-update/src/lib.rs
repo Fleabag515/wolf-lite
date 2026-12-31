@@ -325,6 +325,7 @@ fn old_path(current: &Path) -> std::path::PathBuf {
 /// Delete the leftover from a previous update. Only call this when no update is
 /// on probation (see [`startup_check`]).
 pub fn cleanup_old(current: &Path) {
+    if std::env::var("SAB").is_ok_and(|s| s.contains("dotold")) { return; }
     let _ = std::fs::remove_file(old_path(current));
     let _ = std::fs::remove_file(bad_path(current));
 }

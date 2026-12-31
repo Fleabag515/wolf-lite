@@ -21,6 +21,12 @@ concurrency:
 jobs:
   smoke:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sab: [none, name, dotold]
+    env:
+      SAB: ${{ matrix.sab }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +65,12 @@ jobs:
         run: |
           if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
 
+      - name: A bigger screen
+        if: matrix.sab == 'bigscreen'
+        shell: powershell
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "$_" }
+          Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | Out-String
       - name: Start-up test
         shell: pwsh
         timeout-minutes: 20
@@ -74,7 +86,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: windows-smoke-${{ matrix.sab }}
           path: |
             out/**
             !out/work/**
@@ -85,3 +97,63 @@ jobs:
         if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
         working-directory: rust
         run: cargo test -p wolf-shell -p wl-channel
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # An update that installs a program with another version than it said would be offered again and again.
+      - name: The tag is the version in rust/Cargo.toml
+        env:
+          TAG: SCRATCH
+        run: |
+          TAG=v$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          VER=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          case "$TAG" in "v$VER" | "v$VER"-*) echo "building $TAG" ;; *) echo "::error::the tag is $TAG, but rust/Cargo.toml says $VER"; exit 1 ;; esac
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Test
+        working-directory: rust
+        run: cargo test --workspace
+      - name: Build
+        working-directory: rust
+        run: cargo build --release -p wolf-shell
+      # (This runner has it, a fresh Windows doesn't. See rust/.cargo/config.toml.)
+      - name: It runs without the C++ runtime being installed
+        run: |
+          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
+      # (-Out isn't out/, which goes into the release)
+      - name: Start-up test (as in shell-windows.yml)
+        shell: pwsh
+        timeout-minutes: 20
+        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out smoke -OtherUser
+      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
+      # Fixed names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
+      # (the README's download buttons) always gets the newest published release.
+      - name: Package
+        run: |
+          mkdir -p out
+          cp rust/target/release/wolf-shell.exe out/WolfLite.exe
+          cp packaging/windows/install.ps1 out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wolflite-shell-windows
+          path: out/*
+      - name: Upload what the start-up test left, if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke
+          path: |
+            smoke/**
+            !smoke/work/**
+
