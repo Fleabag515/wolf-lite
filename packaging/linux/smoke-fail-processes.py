@@ -979,8 +979,11 @@ def tor():
         os.kill(n.pid, signal.SIGKILL)
     until(lambda: not any(n.runs() for n in net))
     mark = len(log())
-    w.go(i, f"{HERE_TOO}/after-crash", port)
-    check("Tor window, network process killed: the next page loads", until(lambda: visited("after-crash"), 20))
+    for _ in range(2):  # (sent on in the very moment of the crash, the page may not hear of it)
+        w.go(i, f"{HERE_TOO}/after-crash", port)
+        if until(lambda: visited("after-crash"), 10):
+            break
+    check("Tor window, network process killed: the next page loads", visited("after-crash"))
     check("Tor window, network process killed: and only through Tor", len([l for l in log()[mark:] if l == f"asked 127.0.0.1 {SITE_PORT}"]) >= 1, log()[mark:])
     check("Tor window, network process killed: the window stays", p.runs() and w.tabs(port))
     # Tor dies

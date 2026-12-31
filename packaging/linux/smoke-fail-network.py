@@ -611,9 +611,12 @@ def addresses_typed():
                              ("umlaut", "münchen.de", r"https?://(münchen|xn--mnchen-3ya)\.de(/|$)"), ("cyrillic", "пример.рф", r"https?://(пример\.рф|xn--e1afmkfd\.xn--p1ai)(/|$)"), ("capitals", "HTTP://EXAMPLE.COM/x", r"(?i)http://example\.com/x"),
                              ("question", "example.com?q=1", r"https?://example\.com/?\?q=1")):
         was = w.tab(i).get("url", "")
-        type_address(text)
-        # (as soon as it is seen: the proxy turns https away, and then the tab may be back where it was)
-        now = until(lambda: (u := w.tab(i).get("url")) != was and u, 5, 0.01) or was
+        for _ in range(3):  # (now and then xdotool's keys don't arrive)
+            type_address(text)
+            # (as soon as it is seen: the proxy turns https away, and then the tab may be back where it was)
+            if now := until(lambda: (u := w.tab(i).get("url")) != was and u, 5, 0.01):
+                break
+        now = now or was
         went = went and (now != was or name != "http-letters")
         check("typed-" + name, f"{text}, typed as an address, opens that", re.match(want, now), now)
         w.close(i)
