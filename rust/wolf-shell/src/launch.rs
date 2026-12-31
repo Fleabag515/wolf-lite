@@ -125,7 +125,9 @@ pub fn refresh_menu_entry() {
     let file = dir.join("wolflite.desktop");
     let (Ok(now), Ok(exe)) = (std::fs::read_to_string(&file), wl_update::running_binary()) else { return };
     let exe = exe.to_string_lossy();
-    let mine = |l: &str| l.strip_prefix("Exec=").is_some_and(|e| e == exe || e.starts_with(&format!("{exe} ")));
+    let quoted = in_menu_entry(&exe);
+    // (versions before wrote it without quotes)
+    let mine = |l: &str| l.strip_prefix("Exec=").is_some_and(|e| [&*exe, &*quoted].iter().any(|x| e.strip_prefix(x).is_some_and(|r| r.is_empty() || r.starts_with(' '))));
     let want = menu_entry(&exe);
     if now.lines().any(mine) && now != want && wl_demo::write_atomic(&file, want.as_bytes()).is_ok() {
         let _ = std::process::Command::new("update-desktop-database").arg(dir).stderr(std::process::Stdio::null()).spawn();
@@ -133,7 +135,24 @@ pub fn refresh_menu_entry() {
 }
 #[cfg(any(target_os = "linux", test))]
 fn menu_entry(exe: &str) -> String {
-    include_str!("../../../packaging/linux/wolflite.desktop").replace("\r\n", "\n").replace("Exec=wolf-shell", &format!("Exec={exe}"))
+    include_str!("../../../packaging/linux/wolflite.desktop").replace("\r\n", "\n").replace("Exec=wolf-shell", &format!("Exec={}", in_menu_entry(exe)))
+}
+/// The path of a program as it has to be written there (install.sh does the same).
+#[cfg(any(target_os = "linux", test))]
+fn in_menu_entry(exe: &str) -> String {
+    if exe.chars().all(|c| c.is_alphanumeric() || "_/.,:=@+-".contains(c)) {
+        return exe.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in exe.chars() {
+        match c {
+            '\\' => out += r"\\\\",
+            '"' | '`' | '$' => out.extend(['\\', '\\', c]),
+            '%' => out += "%%",
+            c => out.push(c),
+        }
+    }
+    out + "\""
 }
 
 #[cfg(test)]
@@ -186,5 +205,7 @@ mod tests {
         for line in ["Exec=/home/me/.local/bin/wolf-shell %u", "Exec=/home/me/.local/bin/wolf-shell --new-window", "Exec=/home/me/.local/bin/wolf-shell --private-window", "Actions=new-window;new-private-window;"] {
             assert!(e.lines().any(|l| l == line), "{line}");
         }
+        assert!(menu_entry("/home/my home/wolf-shell").contains("\nExec=\"/home/my home/wolf-shell\" %u\n"));
+        assert_eq!(in_menu_entry(r"/a&b|c/$x\y%"), r#""/a&b|c/\\$x\\\\y%%""#);
     }
 }
