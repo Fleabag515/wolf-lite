@@ -35,35 +35,6 @@ jobs:
         with:
           name: exes
           path: exes
-  smoke:
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        sab: [none, none2, user, slowoff, always, lost, lock, work, remembered, exit0, history]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes }
-      - shell: pwsh
-        env:
-          SAB: ${{ matrix.sab }}
-        run: |
-          $e = if ($env:SAB -like 'none*') { 'head' } else { 'sab' }
-          pwsh -File packaging/windows/smoke.ps1 -Exe "exes/$e.exe" -Out out -OtherUser
-          "RESULT SMOKE SAB=$env:SAB exit $LASTEXITCODE"; exit 0
-  installs:
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes }
-      - shell: pwsh
-        run: ckwf/installs.ps1 -Head exes/head.exe -Sab exes/sab.exe
   attack:
     needs: build
     runs-on: windows-latest
@@ -71,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        only: [slow, hang, two, user, place]
+        only: [closing, race, user, place]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
