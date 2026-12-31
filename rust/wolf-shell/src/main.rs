@@ -1473,6 +1473,10 @@ fn handle_command(
             for e in tabs.values_mut() {
                 e.show(e.id == tab_id || state.split_right == Some(e.id));
             }
+            // On Linux a tab out of sight doesn't take on another size: it would still have the
+            // one from before split view ended, or before the window grew.
+            #[cfg(target_os = "linux")]
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             // Keys go to the tab you switched to. After Ctrl+W in a page, focus would
             // otherwise stay on the closed page and the next Ctrl+W would do nothing.
             if let Some(e) = tabs.get(&tab_id) {
