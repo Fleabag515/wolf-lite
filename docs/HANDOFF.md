@@ -314,9 +314,10 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   is `/api/addons/icon`, for `<img>`. WebKit does not enforce `X-Frame-Options` or
   `frame-ancestors` on a custom scheme.
 - **Page scripts in websites** use wry's IPC (`with_bridge`) and get the routes in `PAGE_API`.
-- **What earlier versions saved**: bookmarks of own pages get the new address when they are
-  read (`own::old_page`), and the history leaves them out. The file changes with the next change
-  you make. What own pages kept in localStorage starts anew once. `port.json` is only read.
+- **What earlier versions saved**: at the first start, once per data folder, bookmarks of own pages
+  get the new address and own pages leave the history (`own::move_saved`; `own-pages-moved` in
+  the data folder says that it is done). After that, and when typed or imported, an address such
+  as `http://127.0.0.1:8090/about` belongs to whatever program is there. What own pages kept in localStorage starts anew once. `port.json` is only read.
 - **Together with an earlier version** (0.4.2 and before, which has a port and no channel):
   it is found by its port, looked up in /proc/net/tcp and then asked, so a start of the new one
   hands over to it, and after an update the new one waits until that port is let go of. The

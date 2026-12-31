@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Headless test of what WolfLite's own pages keep for you: bookmarks, changed in several windows;
-and of the ways that lead to one of these pages.
+of the ways that lead to one of these pages; and of the addresses that they had before.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-ownpages.py <path-to-wolf-shell>
@@ -68,13 +68,15 @@ def remove(port, name):
 class WolfLite:
     """One with a data folder of its own, and the private windows opened from it."""
 
-    def __init__(self, bookmarks=None):
+    def __init__(self, **files):
+        """`files`: what is in the data folder already, name=content for name.json."""
         self.dir = tempfile.mkdtemp(prefix="wl-own-")
         self.data = self.dir + "/data"
         os.mkdir(self.dir + "/run", 0o700)
-        if bookmarks:
-            os.mkdir(self.data)
-            json.dump(bookmarks, open(self.data + "/bookmarks.json", "w"))
+        os.mkdir(self.data)
+        for name, content in files.items():
+            with open(f"{self.data}/{name}.json", "w") as f:
+                json.dump(content, f)
         self.log = open(self.dir + "/log", "w+")
         self.privates = {}  # port: pid
         self.start()
@@ -221,7 +223,7 @@ def ways_in():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     web = f"http://127.0.0.1:{server.server_port}/"
     # (from a version that had a port)
-    w = WolfLite([{"id": 1, "title": "Old settings", "url": "http://127.0.0.1:8090/settings", "ts": 1}])
+    w = WolfLite(bookmarks=[{"id": 1, "title": "Old settings", "url": "http://127.0.0.1:8090/settings", "ts": 1}])
     tabs = lambda: api(w.port, "/api/tabs").get("tabs", [])
     front = lambda: next((t for t in tabs() if t["active"]), {})
     titles = {"start": "WolfLite start", "": "a site"}
@@ -318,8 +320,48 @@ def ways_in():
         server.shutdown()
 
 
+def old_addresses():
+    """An earlier version had its own pages at a port. What it saved is moved once; after that,
+    such an address is another program's. (Here there is one at the port that was written down.)"""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    program = f"http://127.0.0.1:{server.server_port}"
+    w = WolfLite(port=server.server_port,
+                 bookmarks=[{"id": 1, "title": "Old", "url": "http://127.0.0.1:8090/settings#dim", "ts": 1}, {"id": 2, "title": "Not a page", "url": "http://127.0.0.1:8090/ui", "ts": 1}],
+                 history=[{"title": "old", "url": program + "/history", "ts": 2}, {"title": "site", "url": site("visited"), "ts": 1}])
+    urls = lambda: {b["title"]: b["url"] for b in api(w.port, "/api/bookmarks").get("bookmarks", [])}
+    visited = lambda: [h["url"] for h in api(w.port, "/api/history").get("items", [])]
+    marked = lambda url: api(w.port, "/api/bookmarks/check?url=" + quote(url, safe="")).get("bookmarked")
+    mine = {"Mine": "http://127.0.0.1:8090/about", "Mine too": program + "/settings"}
+    try:
+        first = {"Old": "wolf://localhost/settings#dim", "Not a page": "http://127.0.0.1:8090/ui"}
+        check("a bookmark of an own page that an earlier version saved has the new address", urls() == first, urls())
+        check("and the history leaves the page out", visited() == [site("visited")], visited())
+        for title, url in mine.items():
+            api(w.port, f"/api/bookmarks/add?title={quote(title)}&url=" + quote(url, safe=""))
+        api(w.port, "/api/tabs/new?url=" + quote(program + "/settings", safe=""))
+        check("the same address opens another program's page", until(lambda: any(t["url"] == program + "/settings" and t["title"] == "a site" for t in api(w.port, "/api/tabs").get("tabs", []))))
+        check("which is in the history", until(lambda: program + "/settings" in visited(), 5), visited())
+        for again in ("second", "third"):
+            w.close()
+            w.start()
+            check(f"{again} start: that program's bookmarks have kept their addresses", urls() == first | mine, urls())
+            check("and are known by them", all(marked(u) for u in mine.values()))
+            check("its page is still in the history", program + "/settings" in visited(), visited())
+            add(w.port, again)  # (which writes the file)
+            first[again] = site(again)
+        check("the file has them too", {b["title"]: b["url"] for b in json.load(open(w.data + "/bookmarks.json"))} == first | mine)
+        w.close()
+        check("no complaints", "panicked" not in w.said() and "old addresses" not in w.said(), w.said()[-500:])
+    finally:
+        w.end()
+        server.shutdown()
+
+
 closed_opener()
 slow_opener()
 ways_in()
+old_addresses()
 print("OWN PAGES TEST OK" if not fails else f"OWN PAGES TEST FAILED ({fails})")
 sys.exit(1 if fails else 0)

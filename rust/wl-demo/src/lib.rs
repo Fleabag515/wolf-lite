@@ -622,9 +622,6 @@ pub struct Components {
     pub bookmarks: Mutex<bookmarks::Bookmarks>,
     /// The address of the start page.
     start_url: String,
-    /// The ports of 127.0.0.1 that WolfLite's own pages came from before they had a scheme.
-    /// (None where they still come from a port.)
-    old_ports: Vec<u16>,
     /// The tab each window has made already for the next new one.
     ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
     /// What was blocked on the page in each tab (popups.rs).
@@ -678,8 +675,11 @@ impl Components {
                 .collect();
             *sb.config.lock().unwrap() = SkipConfig { enabled };
         }
-        let old_ports = if start_url.starts_with(own::BASE) { own::old_ports() } else { Vec::new() };
-        let bookmarks = bookmarks::Bookmarks::load(old_ports.clone());
+        let scheme = start_url.starts_with(own::BASE);
+        let mut bookmarks = bookmarks::Bookmarks::load(scheme);
+        if scheme {
+            own::move_saved(&mut bookmarks);
+        }
         let mut memory = if settings.remember_tabs || after_update { tabs::TabMemory::load() } else { Default::default() };
         if after_update && !settings.remember_tabs {
             memory.forget_file(); // it was only for the restart
@@ -712,7 +712,7 @@ impl Components {
             visits: Default::default(),
             visits_saved: Default::default(),
             sb,
-            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start"), &old_ports) }),
+            history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start")) }),
             watched: Mutex::new(watched),
             settings: Mutex::new(settings),
             next_tab_id: Mutex::new(open.len() as u64),
@@ -731,7 +731,6 @@ impl Components {
             blocked: Default::default(),
             news: Default::default(),
             start_url: start_url.to_string(),
-            old_ports,
             ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
@@ -1177,7 +1176,7 @@ impl Components {
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
         // WolfLite's own pages are not something you visited.
-        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) || own::old_page(url, &self.old_ports).is_some() {
+        if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) {
             return;
         }
         let now = std::time::SystemTime::now()
@@ -1826,13 +1825,30 @@ impl HistoryFiles {
         data_dir().join("history.json")
     }
     /// Newest first. (A page can be in both.)
-    fn load(visits: bool, own: &str, old_ports: &[u16]) -> Vec<HistoryEntry> {
+    fn load(visits: bool, own: &str) -> Vec<HistoryEntry> {
         let mut all: Vec<HistoryEntry> = if visits { load_json(&Self::visits()) } else { Vec::new() };
         let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
         all.extend(load_json::<Vec<HistoryEntry>>(&Self::imported()).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
-        all.retain(|h| !h.url.starts_with(own) && own::old_page(&h.url, old_ports).is_none()); // (they used to be in it)
+        all.retain(|h| !h.url.starts_with(own)); // (they used to be in it)
         all.sort_by_key(|h| std::cmp::Reverse(h.ts));
         all
+    }
+    /// Only for [`own::move_saved`]: takes out WolfLite's own pages with the addresses they had.
+    fn leave_out(old_ports: &[u16]) -> Result<(), String> {
+        for file in [Self::visits(), Self::imported()] {
+            // (One that is broken is set aside when it is loaded.)
+            let mut all: Vec<HistoryEntry> = match read_json(&file) {
+                Ok(all) => all.unwrap_or_default(),
+                Err(Unreadable::Broken(_)) => continue,
+                Err(Unreadable::Not(why)) => return Err(why),
+            };
+            let before = all.len();
+            all.retain(|h| own::old_page(&h.url, old_ports).is_none());
+            if all.len() != before {
+                serde_json::to_vec(&all).map_err(Into::into).and_then(|v| write_atomic(&file, &v)).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
     fn forget_visits() {
         let _ = std::fs::remove_file(Self::visits());
@@ -3217,8 +3233,8 @@ pub(crate) mod tests {
         assert!(!d.join("atomic.json.tmp").exists(), "no temp file left behind");
         // settings and bookmarks round-trip through the new location
         let _ = std::fs::remove_file(d.join("bookmarks.json")); // (another test's)
-        bookmarks::Bookmarks::load(Vec::new()).add("t", "https://a.test", 0).unwrap();
-        assert_eq!(bookmarks::Bookmarks::load(Vec::new()).tree().len(), 1);
+        bookmarks::Bookmarks::load(false).add("t", "https://a.test", 0).unwrap();
+        assert_eq!(bookmarks::Bookmarks::load(false).tree().len(), 1);
         assert!(d.join("bookmarks.json").is_file());
         let _ = std::fs::remove_file(&f);
     }
@@ -3262,6 +3278,7 @@ pub(crate) mod tests {
         HistoryFiles::forget();
         let file = data_dir().join("port.json");
         write_atomic(&file, b"40123").unwrap();
+        let _ = std::fs::remove_file(own::moved());
         let visit = |url: &str, ts| serde_json::json!({ "title": url, "url": url, "ts": ts });
         let old = [visit("http://127.0.0.1:8090/settings", 1), visit("http://127.0.0.1:40123/history", 2), visit("http://127.0.0.1:8090/ui", 3), visit("https://a.test/", 4), visit("wolf://localhost/about", 5)];
         write_atomic(&HistoryFiles::visits(), serde_json::json!(old).to_string().as_bytes()).unwrap();
@@ -3271,10 +3288,10 @@ pub(crate) mod tests {
         let visited = || server.comps.history.lock().unwrap().iter().map(|h| h.url.clone()).collect::<Vec<_>>();
         assert_eq!(server.first_tabs()[0].2, "wolf://localhost/start");
         assert_eq!(visited(), ["https://a.test/", "http://127.0.0.1:8090/ui"]);
-        for own in ["wolf://localhost/settings", "http://127.0.0.1:40123/settings", "http://127.0.0.1:18090/start#x"] {
-            server.page_loads(1, own, false);
-        }
+        server.page_loads(1, "wolf://localhost/settings", false);
         assert_eq!(visited().len(), 2);
+        server.page_loads(1, "http://127.0.0.1:40123/settings", false);
+        assert_eq!(visited()[0], "http://127.0.0.1:40123/settings", "another program's: WolfLite has left the port");
 
         assert_eq!(get("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")["ok"], true);
         for bad in ["wolf%3A%2F%2Flocalhost%2Fapi%2Fhistory%2Fclear", "wolf%3A%2F%2Felsewhere%2F", "file%3A%2F%2F%2Fetc"] {
@@ -3292,9 +3309,10 @@ pub(crate) mod tests {
         assert!(saved.contains("kept.test") && !saved.contains("wolf:"), "{saved}");
 
         // Where there is a port, none of this is known.
+        std::fs::remove_file(own::moved()).unwrap();
         let other = no_port(None);
         assert_eq!(json_of(&other.answer(&Request::new("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")))["error"], "not a web address");
-        assert!(other.comps.old_ports.is_empty());
+        assert!(!own::moved().exists(), "and the old addresses are still in use");
         let _ = std::fs::remove_file(file);
         HistoryFiles::forget();
     }
@@ -4203,7 +4221,7 @@ pub(crate) mod tests {
         first.comps.save_visits(false);
         first.comps.record_visit("https://c.test/", "C");
         first.comps.save_visits(false);
-        assert_eq!(HistoryFiles::load(true, "-", &[]).len(), 3, "not more than once a minute");
+        assert_eq!(HistoryFiles::load(true, "-").len(), 3, "not more than once a minute");
         first.closing();
         let second = start();
         assert_eq!(urls(second.port), ["C", "https://b.test/", "A", "Imported"], "each once");
@@ -4217,10 +4235,10 @@ pub(crate) mod tests {
         assert_eq!(urls(start().port), ["Imported"]);
         get(second.port, "/api/tabs/setting/set?remember=1");
         second.closing();
-        assert_eq!(HistoryFiles::load(true, "-", &[]).len(), 5, "switched on again, it is all there");
+        assert_eq!(HistoryFiles::load(true, "-").len(), 5, "switched on again, it is all there");
         get(second.port, "/api/history/clear");
         second.closing();
-        assert!(HistoryFiles::load(true, "-", &[]).is_empty(), "cleared is cleared");
+        assert!(HistoryFiles::load(true, "-").is_empty(), "cleared is cleared");
     }
 
     #[test]

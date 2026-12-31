@@ -33,8 +33,8 @@ pub struct Bookmarks {
     last_id: u64,
     /// Goes up with every change, for whoever shows them.
     pub rev: u64,
-    /// See [`own::old_page`]. Empty where WolfLite's own pages don't have a scheme.
-    old_ports: Vec<u16>,
+    /// WolfLite's own pages have a scheme, so one of them can be here.
+    scheme: bool,
     /// The file as it was when it was last read or written here. None: there was none.
     seen: Option<Stamp>,
 }
@@ -135,17 +135,23 @@ fn renew(list: &mut [Bookmark], old_ports: &[u16]) {
 }
 
 impl Bookmarks {
-    /// (What `renew` changes is written down with the next change that is yours.)
-    pub fn load(old_ports: Vec<u16>) -> Self {
-        let mut b = Bookmarks { seen: stamp(), old_ports, ..Default::default() };
+    pub fn load(scheme: bool) -> Self {
+        let mut b = Bookmarks { seen: stamp(), scheme, ..Default::default() };
         b.take_over(load_json(&path()));
         b.rev = 0;
         b
     }
 
+    /// Only for [`own::move_saved`].
+    pub(crate) fn renew(&mut self, old_ports: &[u16]) -> Result<(), String> {
+        self.change(&[], |me| {
+            renew(&mut me.list, old_ports);
+            Ok(())
+        })
+    }
+
     /// This is what the file holds.
     fn take_over(&mut self, mut list: List) {
-        renew(&mut list, &self.old_ports);
         // Every process gives the same ids to those without one, whatever it gave out before.
         let mut last = highest(&list);
         number(&mut list, &mut HashSet::new(), &mut last);
@@ -224,7 +230,7 @@ impl Bookmarks {
     }
 
     fn may_be_one(&self, url: &str) -> bool {
-        is_openable_url(url) || !self.old_ports.is_empty() && own::path(url).is_some()
+        is_openable_url(url) || self.scheme && own::path(url).is_some()
     }
 
     fn folder(&mut self, id: u64) -> Result<&mut List, String> {
@@ -384,7 +390,7 @@ mod tests {
     fn empty() -> (std::sync::MutexGuard<'static, ()>, Bookmarks) {
         let turn = crate::tabs::tests::turn();
         let _ = std::fs::remove_file(path());
-        (turn, Bookmarks::load(Vec::new()))
+        (turn, Bookmarks::load(false))
     }
 
     #[test]
@@ -401,7 +407,7 @@ mod tests {
         assert_eq!(b.of("https://c.test/").unwrap().1, deep);
         assert_eq!(b.add("again", "https://c.test/", 0).unwrap(), c, "a page is bookmarked once");
         assert_eq!(b.all().iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
-        let again = Bookmarks::load(Vec::new());
+        let again = Bookmarks::load(false);
         assert_eq!(show(again.tree()), "a [work: b [deep: c]]");
         // Moving to a place, renaming, and removing a folder with what is in it.
         let a = b.of("https://a.test/").unwrap().0.id;
@@ -411,14 +417,14 @@ mod tests {
         b.edit(a, None, Some("https://a.test/2")).unwrap();
         assert_eq!((show(b.tree()).as_str(), b.of("https://a.test/2").is_some()), ("[play: b a [deep: c]]", true));
         b.remove(deep).unwrap();
-        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "[play: b a]");
+        assert_eq!(show(Bookmarks::load(false).tree()), "[play: b a]");
         // A new one in a place of its own.
         b.add_at("last", "https://last.test/", 0, Some(0)).unwrap();
         b.add_at("mid", "https://mid.test/", work, Some(a)).unwrap();
         b.add_at("e", "https://e.test/", 0, Some(work)).unwrap();
         assert_eq!(show(b.tree()), "e [play: b mid a] last");
         b.add_at("again", "https://mid.test/", 0, Some(0)).unwrap();
-        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "e [play: b mid a] last", "one that is there stays where it is");
+        assert_eq!(show(Bookmarks::load(false).tree()), "e [play: b mid a] last", "one that is there stays where it is");
     }
 
     #[test]
@@ -441,7 +447,7 @@ mod tests {
     fn a_list_from_before_folders_is_read_and_a_change_that_is_not_saved_is_undone() {
         let (_turn, _) = empty();
         std::fs::write(path(), r#"[{"title":"Old","url":"https://old.test/","ts":5},{"title":"Older","url":"https://older.test/","ts":4}]"#).unwrap();
-        let mut b = Bookmarks::load(Vec::new());
+        let mut b = Bookmarks::load(false);
         assert_eq!((show(b.tree()).as_str(), b.tree()[0].id, b.tree()[1].id, b.tree()[0].ts), ("Old Older", 1, 2, 5));
         // Nothing can be written: a folder is where the file should go.
         let _ = std::fs::remove_file(path());
@@ -452,32 +458,19 @@ mod tests {
     }
 
     #[test]
-    fn a_bookmark_of_an_own_page_follows_it_to_the_scheme() {
-        let (_turn, _) = empty();
-        let old = r#"[{"title":"S","url":"http://127.0.0.1:8090/settings#dim","ts":5},{"title":"f","items":[{"title":"H","url":"http://127.0.0.1:18090/history"},{"title":"other","url":"http://127.0.0.1:8090/ui"}]}]"#;
-        std::fs::write(path(), old).unwrap();
-        let urls = |b: &Bookmarks| b.all().iter().map(|b| b.url.clone()).collect::<Vec<_>>();
-        let mut b = Bookmarks::load(own::old_ports());
-        let new = ["wolf://localhost/settings#dim", "wolf://localhost/history", "http://127.0.0.1:8090/ui"];
-        assert_eq!(urls(&b), new);
-        assert_eq!(std::fs::read_to_string(path()).unwrap(), old, "an older WolfLite can still use the file");
-        b.reload().unwrap();
-        assert_eq!(urls(&b), new);
-        b.add("About", "wolf://localhost/about", 0).unwrap();
-        assert!(b.add("x", "wolf://localhost/api/history/clear", 0).is_err() && b.edit(1, None, Some("wolf://elsewhere/")).is_err());
-        assert_eq!(urls(&Bookmarks::load(own::old_ports())).len(), 4);
-        // Where the pages come from a port, nothing changes and the scheme is unknown.
-        std::fs::write(path(), old).unwrap();
-        let mut b = Bookmarks::load(Vec::new());
-        assert_eq!(urls(&b)[0], "http://127.0.0.1:8090/settings#dim");
-        assert!(b.add("About", "wolf://localhost/about", 0).is_err());
+    fn own_pages_can_be_bookmarked_where_they_have_a_scheme() {
+        let (_turn, mut port) = empty();
+        assert!(port.add("About", "wolf://localhost/about", 0).is_err(), "where they come from a port, it is unknown");
+        let mut b = Bookmarks::load(true);
+        let id = b.add("About", "wolf://localhost/about", 0).unwrap();
+        assert!(b.add("x", "wolf://localhost/api/history/clear", 0).is_err() && b.edit(id, None, Some("wolf://elsewhere/")).is_err());
     }
 
     #[test]
     fn a_change_is_made_to_what_the_file_holds_now() {
         let (_turn, mut main) = empty();
         let old = main.add("old", "https://old.test/", 0).unwrap();
-        let mut private = Bookmarks::load(Vec::new());
+        let mut private = Bookmarks::load(false);
         // One is added and one removed; the other process knows nothing of it.
         main.add("new", "https://new.test/", 0).unwrap();
         main.remove(old).unwrap();
@@ -493,7 +486,7 @@ mod tests {
         // Bookmarked in both: it is there once.
         private.add("p", "https://both.test/", 0).unwrap();
         main.add("m", "https://both.test/", 0).unwrap();
-        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "p mine new");
+        assert_eq!(show(Bookmarks::load(false).tree()), "p mine new");
     }
 
     #[test]
@@ -502,10 +495,10 @@ mod tests {
         let id = b.add("a", "https://a.test/", 0).unwrap();
         std::fs::write(path(), format!(r#"[{{"id":{id},"title":"other","url":"https://other.test/","ts":7}}]"#)).unwrap();
         assert_eq!(b.remove(id).unwrap_err(), "it is gone");
-        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "other");
+        assert_eq!(show(Bookmarks::load(false).tree()), "other");
         // Those without an id get the same one each time.
         std::fs::write(path(), r#"[{"title":"x","url":"https://x.test/"},{"title":"y","url":"https://y.test/"}]"#).unwrap();
-        let mut b = Bookmarks::load(Vec::new());
+        let mut b = Bookmarks::load(false);
         b.edit(2, Some("why"), None).unwrap();
         b.edit(1, Some("ex"), None).unwrap();
         assert_eq!(show(b.tree()), "ex why");
@@ -518,12 +511,12 @@ mod tests {
         std::fs::remove_file(path()).unwrap();
         b.refresh();
         b.add("b", "https://b.test/", 0).unwrap();
-        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "b a");
+        assert_eq!(show(Bookmarks::load(false).tree()), "b a");
         std::fs::write(path(), "[{\"title\":\"cut o").unwrap();
         b.refresh();
         assert_eq!(show(b.tree()), "b a");
         b.add("c", "https://c.test/", 0).unwrap();
-        assert_eq!(show(Bookmarks::load(Vec::new()).tree()), "c b a");
+        assert_eq!(show(Bookmarks::load(false).tree()), "c b a");
         let aside = || std::fs::read_dir(data_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("bookmarks.json.corrupt-")).collect::<Vec<_>>();
         assert_eq!(aside().len(), 1, "the broken file is kept");
         aside().iter().for_each(|e| std::fs::remove_file(e.path()).unwrap());
@@ -534,13 +527,13 @@ mod tests {
         let (_turn, _) = empty();
         // (each with a list and a lock of its own, like a process)
         let all: Vec<_> = ["m", "p"].into_iter().map(|who| std::thread::spawn(move || {
-            let mut b = Bookmarks::load(Vec::new());
+            let mut b = Bookmarks::load(false);
             for i in 0..20 {
                 b.add(&format!("{who}{i}"), &format!("https://{who}{i}.test/"), 0).unwrap();
             }
         })).collect();
         all.into_iter().for_each(|t| t.join().unwrap());
-        let b = Bookmarks::load(Vec::new());
+        let b = Bookmarks::load(false);
         let ids: HashSet<u64> = b.tree().iter().map(|b| b.id).collect();
         assert_eq!((b.tree().len(), ids.len()), (40, 40));
     }
@@ -551,7 +544,7 @@ mod tests {
         let (_turn, mut main) = empty();
         let (a, b) = (main.add("a", "https://a.test/", 0).unwrap(), main.add("b", "https://b.test/", 0).unwrap());
         main.add_folder("New", 0).unwrap();
-        let mut private = Bookmarks::load(Vec::new());
+        let mut private = Bookmarks::load(false);
         let before = private.tree().to_vec();
         let ask = |change, id, title: &str| Asked { change, id, title: Some(title.into()), url: None, folder: None, before: None };
         assert_eq!(private.made_meanwhile(&before, &ask(Change::Remove, Some(a), "")), None);
