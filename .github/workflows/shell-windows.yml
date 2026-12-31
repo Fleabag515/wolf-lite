@@ -21,9 +21,19 @@ concurrency:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [join, main]
     steps:
       - uses: actions/checkout@v4
+      - name: main's program code instead
+        if: matrix.what == 'main'
+        shell: bash
+        run: |
+          git fetch --depth 1 origin 9096967ec32af18f5e055927d8834d342aaf7164
+          rm -rf rust && git checkout FETCH_HEAD -- rust
       # (other people's actions: one certain version of each, as a tag can be moved)
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -64,6 +74,14 @@ jobs:
         timeout-minutes: 20
         run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
 
+      - name: More cases
+        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          Invoke-WebRequest 'https://github.com/Fleabag515/wolf-lite/releases/download/v0.4.1/WolfLite.exe' -OutFile old.exe
+          packaging/windows/ck.ps1 -Exe rust/target/release/wolf-shell.exe -Out out-ck -Old old.exe
+
       - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
         if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
         shell: pwsh
@@ -74,14 +92,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: windows-smoke-${{ matrix.what }}
           path: |
             out/**
             !out/work/**
+            out-ck/**
+            !out-ck/work/**
           if-no-files-found: warn
 
       # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
       - name: Unit tests of the parts that are different on Windows
         if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
         working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel
+        run: cargo test -p wolf-shell -p wl-channel -p wl-demo -p wl-update
