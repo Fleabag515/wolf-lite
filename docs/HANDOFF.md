@@ -343,7 +343,7 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 100 ways for a website to get at them don't; muting tabs; zoom |
 | `smoke-site-data.py` | Cookies and site data: cleared by the button, at the end and at the next start, and what stays |
-| `smoke-https.py` | HTTPS first: nothing goes out unencrypted, and the warning page (its own proxy plays all sites; needs bubblewrap) |
+| `smoke-https.py` | HTTPS first: nothing goes out unencrypted, the warning page, and both together with zoom, muting, the search engine and clearing (its own proxy plays all sites; needs bubblewrap) |
 
 ## 8b. HTTPS first
 
@@ -508,6 +508,36 @@ windows on one (nothing may flicker), going between sites at 150% and 100% also 
 first page of a new tab, that the toolbar and add-on windows never zoom, maps, PDFs, sign-in windows,
 pinching (which `with_hotkeys_zoom` switches on, and which must not change the percentage), and a
 display at 125% or 150%.
+
+## 8h. How those six work together
+
+8b to 8g came in as one batch. `smoke-https.py` drives them together, over https, in a normal and a
+private window.
+
+- **Every way to an address goes through `navigate` or `show_tab`** in `wl-demo/src/lib.rs`, and so
+  through `aim`: also a search, and a search engine that leads on to http.
+- **HTTPS first's warning is one of WolfLite's own pages**: it is as big as those (`wolf://localhost`
+  in `zoom.json`), and its zoom never counts for the site it is about.
+- **`muted` belongs to the tab, not to its page**, so it outlives going to https, the warning, and
+  clearing. A tab whose page was closed for that has no sound (`sounds` ignores what it still says).
+- **Clearing leaves `settings.json` and `zoom.json` as they are.**
+- **Private windows leave the files of the normal ones alone**, which includes not deleting any: their
+  `remember_tabs` is always off, and to show that in Settings once deleted the saved tabs and visits.
+- **Settings** has comfort first (Search, Display, YouTube), then privacy and security (Tabs and history,
+  Cookies, Secure connections, Safety checks, Pop-ups, Content blocking). "Save settings" at the end is for
+  Content blocking and SponsorBlock only, so these two stay last.
+
+**Known, and not fixed.** All of it was seen on Linux:
+
+- HTTPS first: a hostile page that cancels your navigation and starts one of its own to a server that
+  never answers stays there under the address you typed, with the lock (`HasItLeft` takes the page's own
+  navigation for yours). WolfLite without HTTPS first has this too.
+- HTTPS first: websites can make the warning show up for a site that has https (`goes_round` blames the
+  last address, whoever sent the tab in circles), and "Continue anyway" then goes there unencrypted.
+  A secure page that loads itself again by its http address gets the warning on the third load.
+- Clearing: a page whose script is still busy as its tab closes can set its cookie again afterwards, or
+  make clearing take up to 25 s or fail. Ending the web processes first may help; nobody has tried.
+- Clearing: a website's tab you switch to meanwhile can be left with "Operation was cancelled".
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

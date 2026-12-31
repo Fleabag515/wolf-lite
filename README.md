@@ -313,6 +313,11 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-demo` | What is behind the browser's own pages and settings (the name is historical) |
 | `rust/wl-demo/src/blocking.rs` | What is blocked: the list of ad and tracking networks (`assets/ad-networks.txt`) and its rules. The shell applies them to every request, before it's made |
 | `rust/wl-demo/src/reputation.rs` | Whether Microsoft Defender SmartScreen checks sites and downloads (Windows, off by default) |
+| `rust/wl-demo/src/https_first.rs` | Secure connections first, and when to warn |
+| `rust/wl-demo/src/site_data.rs` | When cookies and site data are cleared |
+| `rust/wl-demo/src/search.rs` | The search engines and their addresses |
+| `rust/wl-demo/src/zoom.rs` | How big each site is shown |
+| `rust/wolf-shell/src/sound.rs` | Which tabs play sound, and muting them |
 | `rust/wl-demo/src/tor.rs` | "Hide my address": gets the Tor Project's program and runs it for a private window |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
 | `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
