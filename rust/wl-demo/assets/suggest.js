@@ -9,8 +9,18 @@
 //   const s = WLSuggest(input, panel, { api, open(url), search(text), go(text), switchTab(id), changed(rect) });
 //   input keydown handlers call s.key(event) first; it returns true when it used the key.
 (function () {
-  const looksLikeUrl = (s) => /^(https?:\/\/)/i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '));
-  const toUrl = (s) => (/^https?:\/\//i.test(s) ? s : 'https://' + s);
+  // What was typed or pasted, as the web address it is (with spaces encoded, a name in other letters as
+  // xn--, and so on), or '' if it is something to search for.
+  const onThisComputer = /^(localhost|127(\.\d+){1,3}|\[::1\])(:\d+)?([\/?#]|$)/i;
+  const site = /^(localhost|\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}_-]+(\.[\p{L}\p{M}\p{N}_-]+)+)(:\d+)?([\/?#]|$)/iu;
+  const wlAddress = window.wlAddress = (text) => {
+    let s = text.trim();
+    if (!/^https?:\/\//i.test(s)) {
+      if (!site.test(s) || /\s/.test(s)) return '';
+      s = (onThisComputer.test(s) ? 'http://' : 'https://') + s;
+    }
+    try { return new URL(s).href; } catch { return ''; }
+  };
   const shortUrl = (u) => String(u).replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const icon = (n) => `<svg class="icon"><use href="/icons.svg#${n}"/></svg>`;
@@ -72,7 +82,7 @@
     function build() {
       const t = typed.trim(), out = [];
       if (fill) out.push({ kind: 'visit', text: shortUrl(fill.url), url: fill.url, hint: 'Open' });
-      else if (looksLikeUrl(t)) out.push({ kind: 'visit', text: t, url: toUrl(t), hint: 'Open' });
+      else if (wlAddress(t)) out.push({ kind: 'visit', text: t, url: wlAddress(t), hint: 'Open' });
       else out.push({ kind: 'search', text: t, sub: 'Search with DuckDuckGo', hint: 'Search', first: true });
       for (const x of (local && local.tabs) || []) out.push({ kind: 'tab', text: x.title, sub: shortUrl(x.url), url: x.url, tab: x.tab_id, hint: 'Switch to tab' });
       // Predictions for what you typed before still help while the new ones are on their way.
