@@ -111,17 +111,17 @@ def shot(name):
 
 
 T = tempfile.mkdtemp(prefix="wl-smoke-")
-def fresh(name):
+def fresh(name, size=(900, 480)):
     d = f"{T}/{name}"
     os.mkdir(d)
-    json.dump({"at": [20, 60], "size": [1100, 640], "maximized": False}, open(d + "/window.json", "w"))
+    json.dump({"at": [20, 60], "size": size, "maximized": False}, open(d + "/window.json", "w"))
     return d
 def environment(data): return {k: v for k, v in os.environ.items() if not k.startswith("WOLFLITE_")} | {"WOLFLITE_DATA_DIR": data}
 
 
 # A small program that clicks and types (nothing on a Mac does it from a script).
 HAND = """
-import CoreGraphics; import ApplicationServices; import Foundation
+import AppKit
 let a = CommandLine.arguments
 if a[1] == "may" { exit(AXIsProcessTrusted() || CGPreflightPostEventAccess() ? 0 : 1) }
 if a[1] == "where" {  // the corner of that program's window
@@ -129,6 +129,13 @@ if a[1] == "where" {  // the corner of that program's window
     let b = w["kCGWindowBounds"] as! [String: Any]; print("\\(b["X"]!) \\(b["Y"]!)"); exit(0)
   }
   exit(1)
+}
+if a[1] == "window" {  // an ordinary one, with a title bar, to compare ours with: its corner is at 20, 60
+  let app = NSApplication.shared; app.setActivationPolicy(.regular)
+  let high = Double(a[2])!, screen = NSScreen.main!.frame.height
+  let w = NSWindow(contentRect: .zero, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+  w.setFrame(NSRect(x: 20, y: screen - 60 - high, width: 900, height: high), display: true)
+  w.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true); app.run()
 }
 let cmd = a.contains("cmd")
 func post(_ e: CGEvent?) { if cmd { e?.flags = .maskCommand } else { e?.flags = [] }; e?.post(tap: .cghidEventTap); usleep(60000) }
@@ -353,6 +360,26 @@ const t=u=>new Promise(r=>{{const s=document.createElement('script');s.onload=()
         shot("opened")
         o.api("/api/window/close")
         check("it ends", until(lambda: not pids(BIN)))
+    # PROBE
+    if hand("may"):
+        def drags(what, pid):
+            pos = lambda: subprocess.run([T + "/hand", "where", str(pid)], capture_output=True, text=True).stdout.strip()
+            until(pos, 20); time.sleep(3)
+            for n in range(4):
+                before = pos()
+                y = int(before.split()[1])
+                down = 40 if n % 2 == 0 else -40
+                hand("drag", 500, y + (43 if what[0] == "W" else 10), 0, down); time.sleep(1)
+                print(f"PROBE {what}: {down:+d}: {before} -> {pos()}")
+        for high in (480, 640):
+            d = fresh(f"probe{high}", (900, high))
+            one = subprocess.Popen([BIN], env=environment(d), stdout=subprocess.DEVNULL)
+            o = wolf_of(one.pid); until(o.tabs)
+            drags(f"WolfLite {high}", one.pid)
+            o.api("/api/window/close"); one.wait(20)
+            two = subprocess.Popen([T + "/hand", "window", str(high)])
+            drags(f"ordinary {high}", two.pid)
+            two.kill()
     print("---- it said:\n" + open(out).read())
 finally:
     for p in pids(BIN):
