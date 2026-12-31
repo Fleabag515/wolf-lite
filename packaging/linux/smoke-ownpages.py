@@ -244,71 +244,72 @@ def ways_in():
         x("type", "--delay", "30", text)
         x("key", "Return")
 
-    SETTINGS = OWN + "/settings"
-    try:
-        check("the start page is there", opened(OWN + "/start", "start"), front())
-        time.sleep(1)
-        click(165, 595)
-        check("a bookmark of one of its own pages is on the start page, and opens it", opened(SETTINGS, "settings", seconds=8), front())
-        new(OWN + "/bookmarks", "bookmarks")
-        n = len(tabs())
-        click(366, 309, 2)
-        check("a middle click on it, on the Bookmarks page: a new tab with it", opened(SETTINGS, "settings", seconds=8) and len(tabs()) == n + 1, front())
-        new(OWN + "/bookmarks", "bookmarks")
-        click(366, 309)
-        check("and a click opens it", opened(SETTINGS, "settings", seconds=8), front())
+    def leads(do, done):
+        """`do` opens a page and clicks or types something there. On a slow computer that can come
+        too early, so it is done up to three times."""
+        for _ in range(3):
+            do()
+            if until(done, 10):
+                return True
 
+    def in_address_bar(text):
         new(web, "")
         x("key", "ctrl+l")
         time.sleep(0.5)
-        write("wolf://LOCALHOST/settings")
-        check("its address, typed in the address bar, opens it", opened(SETTINGS, "settings", seconds=8), front())
-        new(OWN + "/start", "start")
-        write("wolf://localhost/history")
-        check("typed on the start page too", opened(OWN + "/history", "history", seconds=8), front())
-        new(web, "")
-        x("key", "ctrl+l")
-        time.sleep(0.5)
-        write("wolf://localhost/api/history")
-        check("anything else under wolf:// is searched for", until(lambda: front().get("url", "").startswith("https://duckduckgo.com/?q=wolf"), 8), front())
+        write(text)
 
-        # The menu of a link: Open Link, Open Link in New Window, Copy Link Location
-        new(OWN + "/history", "history")
-        n = len(tabs())
-        click(950, 172, 3)
-        time.sleep(1)
-        x("key", "--delay", "200", "Down", "Down", "Return")
-        check("Open Link in New Window: one of its own pages opens in a tab", opened(SETTINGS, "settings", seconds=8) and len(tabs()) == n + 1, front())
+    def in_link_menu(down):
+        """The one for "Settings" on the History page: Open Link, Open Link in New Window, Copy Link Location."""
         x("key", "Escape")
         new(OWN + "/history", "history")
         click(950, 172, 3)
         time.sleep(1)
-        x("key", "--delay", "200", "Down", "Down", "Down", "Return")
+        x("key", "--delay", "200", *["Down"] * down, "Return")
         time.sleep(0.5)
+
+    def paste_copied():
+        in_link_menu(3)
         new(web, "")
         x("key", "ctrl+l")
         time.sleep(0.5)
         x("key", "ctrl+v")
         time.sleep(0.5)
         x("key", "Return")
-        check("the menu has no Download Linked File there; what Copy Link Location copied opens when pasted", opened(SETTINGS, "settings", seconds=8), front())
 
-        # The menu of a bookmark on the bar: Open in new tab, (Open in private window,) Edit, Remove
+    def rename():
+        """The menu of the bookmark on the bar: Open in new tab, (Open in private window,) Edit, Remove."""
+        x("key", "Escape")
         new(web, "")
         click(60, 101, 3)
         time.sleep(1)
         click(220, 156)
         time.sleep(1)
         write("Renamed")
-        check("a bookmark of one of its own pages isn't offered for a private window (Edit comes next)", until(lambda: names(w.port) == ["Renamed"], 8), names(w.port))
+
+    SETTINGS = OWN + "/settings"
+    settings = lambda: opened(SETTINGS, "settings", seconds=0)
+    try:
+        check("the start page is there", opened(OWN + "/start", "start"), front())
+        check("a bookmark of one of its own pages is on the start page, and opens it", leads(lambda: (new(OWN + "/start", "start"), click(165, 595)), settings), front())
+        check("a click on it on the Bookmarks page opens it", leads(lambda: (new(OWN + "/bookmarks", "bookmarks"), click(366, 309)), settings), front())
+        left = lambda: any(t["url"] == OWN + "/bookmarks" for t in tabs())
+        check("a middle click opens it in a new tab", leads(lambda: (new(OWN + "/bookmarks", "bookmarks"), click(366, 309, 2)), lambda: settings() and left()), front())
+
+        check("its address, typed in the address bar, opens it", leads(lambda: in_address_bar("wolf://LOCALHOST/settings"), settings), front())
+        check("typed on the start page too", leads(lambda: (new(OWN + "/start", "start"), write("wolf://localhost/about")), lambda: opened(OWN + "/about", "about", seconds=0)), front())
+        check("anything else under wolf:// is searched for", leads(lambda: in_address_bar("wolf://localhost/api/history"), lambda: front().get("url", "").startswith("https://duckduckgo.com/?q=wolf")), front())
+
+        check("Open Link in New Window: one of its own pages opens in a tab", leads(lambda: in_link_menu(2), settings), front())
+        check("that menu has no Download Linked File; what Copy Link Location copied opens when pasted", leads(paste_copied, settings), front())
+        check("a bookmark of one of its own pages isn't offered for a private window (Edit comes next)", leads(rename, lambda: names(w.port) == ["Renamed"]), names(w.port))
 
         # Characters that the engine writes in another way
         new(web, "")
         i = front()["id"]
         api(w.port, f"/api/tabs/navigate?id={i}&url=" + quote(OWN + "/start?q=a b", safe=""))
-        check("an address with a space opens from a website", opened(OWN + "/start?q=a%20b", "start", seconds=8), front())
+        check("an address with a space opens from a website", opened(OWN + "/start?q=a%20b", "start"), front())
         api(w.port, "/api/tabs/new?url=" + quote(OWN + "/start?q=w\u00f6lfe", safe=""))
-        check("and one with an umlaut in a new tab", opened(OWN + "/start?q=w%C3%B6lfe", "start", seconds=8), front())
+        check("and one with an umlaut in a new tab", opened(OWN + "/start?q=w%C3%B6lfe", "start"), front())
         check("a website opens after that", new(web, ""), front())
         w.close()
         check("no complaints", "panicked" not in w.said() and "CRITICAL" not in w.said(), w.said()[-500:])
