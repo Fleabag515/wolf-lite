@@ -47,14 +47,16 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             eprintln!("WolfLite: no channel for other windows: {e}");
             None
         }
-        // Two would get in each other's way in the same data folder. Elsewhere the port shows
-        // whether it is really there.
-        #[cfg(target_os = "linux")]
-        Entered::Unreachable(why) => return Err(io::Error::other(why)),
-        #[cfg(not(target_os = "linux"))]
+        // Two would get in each other's way in the same data folder, and on Windows the web
+        // engine refuses to start for the second.
         Entered::Unreachable(why) => {
-            eprintln!("WolfLite: is one running already? {why}");
-            None
+            // (Perhaps it is only hard to reach that way. If not, that is what is wrong, and not
+            // that its port is taken.)
+            #[cfg(not(target_os = "linux"))]
+            if let Ok(port::Claim::HandedOver) = port::claim(|p| hand_over(p, asked)) {
+                return Ok(Start::HandedOver);
+            }
+            return if which().has_ended() { start(asked) } else { Err(io::Error::new(port::HANGS, why)) };
         }
         Entered::Unknown(why) => {
             eprintln!("WolfLite: is one running already? {why}");
@@ -116,21 +118,37 @@ fn hand_over(port: u16, asked: &Asked) -> bool {
     answer.ok().and_then(|a| a.into_string().ok()).is_some_and(|a| a.contains("\"wolflite\""))
 }
 
-/// Linux: the dock and the app menu know WolfLite by a file. One that install.sh put into your
-/// home folder is kept up to date here, because an update only replaces the program.
+/// Linux: the dock and the app menu know WolfLite by a file and its icon. Those that install.sh
+/// put into your home folder are kept up to date here, because an update only replaces the program.
 #[cfg(target_os = "linux")]
 pub fn refresh_menu_entry() {
     let Some(home) = std::env::var_os("HOME") else { return };
-    let dir = std::path::PathBuf::from(home).join(".local/share/applications");
+    let share = std::path::PathBuf::from(home).join(".local/share");
+    let dir = share.join("applications");
     let file = dir.join("wolflite.desktop");
     let (Ok(now), Ok(exe)) = (std::fs::read_to_string(&file), wl_update::running_binary()) else { return };
     let exe = exe.to_string_lossy();
     let quoted = in_menu_entry(&exe);
     // (versions before wrote it without quotes)
     let mine = |l: &str| l.strip_prefix("Exec=").is_some_and(|e| [&*exe, &*quoted].iter().any(|x| e.strip_prefix(x).is_some_and(|r| r.is_empty() || r.starts_with(' '))));
+    if !now.lines().any(mine) {
+        return;
+    }
+    refresh_icon(&share);
     let want = menu_entry(&exe);
-    if now.lines().any(mine) && now != want && wl_demo::write_atomic(&file, want.as_bytes()).is_ok() {
+    if now != want && wl_demo::write_atomic(&file, want.as_bytes()).is_ok() {
         let _ = std::process::Command::new("update-desktop-database").arg(dir).stderr(std::process::Stdio::null()).spawn();
+    }
+}
+/// The icon where install.sh puts it. If it can't be written, the old one stays.
+#[cfg(any(target_os = "linux", test))]
+fn refresh_icon(share: &std::path::Path) {
+    let theme = share.join("icons/hicolor");
+    let file = theme.join("scalable/apps/wolflite.svg");
+    let want = include_bytes!("../../../docs/brand/wolflite-icon.svg");
+    if std::fs::read(&file).is_ok_and(|now| now != want) && wl_demo::write_atomic(&file, want).is_ok() {
+        // Desktops look for changed icons only if the theme's folder has a new date.
+        let _ = std::fs::File::open(theme).and_then(|d| d.set_modified(std::time::SystemTime::now()));
     }
 }
 #[cfg(any(target_os = "linux", test))]
@@ -197,6 +215,35 @@ mod tests {
         let server = wl_demo::serve(std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(), None, false).unwrap();
         assert!(hand_over(server.port, &ask));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_menu_icon_is_replaced() {
+        let share = std::env::temp_dir().join(format!("wolflite-icon-test-{}", std::process::id()));
+        let apps = share.join("icons/hicolor/scalable/apps");
+        let file = apps.join("wolflite.svg");
+        let ours = include_bytes!("../../../docs/brand/wolflite-icon.svg");
+        // Not installed by install.sh: nothing is put there.
+        refresh_icon(&share);
+        assert!(!share.exists());
+        std::fs::create_dir_all(&apps).unwrap();
+        refresh_icon(&share);
+        assert!(!file.exists());
+
+        std::fs::write(&file, "<svg>old</svg>").unwrap();
+        refresh_icon(&share);
+        assert_eq!(std::fs::read(&file).unwrap(), ours);
+        // The right one is left alone.
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(long_ago).unwrap();
+        refresh_icon(&share);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), long_ago);
+        // One that can't be replaced (here: a folder) does no harm.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        refresh_icon(&share);
+        assert!(file.is_dir());
+        let _ = std::fs::remove_dir_all(share);
     }
 
     #[test]
