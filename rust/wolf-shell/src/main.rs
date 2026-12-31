@@ -47,6 +47,7 @@ mod drag_linux;
 mod scheme_linux;
 mod popup_guard;
 mod secure_first;
+mod site_data;
 mod shortcuts;
 mod toolbar;
 mod launch;
@@ -538,6 +539,9 @@ fn main() {
         server.open_first(url);
     }
 
+    // Also if it isn't wanted any more: what says that it was done goes then.
+    let clear_first = !private && wl_demo::site_data::due_at_start(&wl_demo::data_dir(), server.clears_on_close());
+
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -559,8 +563,8 @@ fn main() {
     let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(Some(engine_dir(private)))));
     let tell = event_loop.create_proxy();
     let making = server.clone();
-    let make = move |target: &tao::event_loop::EventLoopWindowTarget<wl_demo::ShellCommand>, win: u64, place: Place, first: (u64, String, String)| {
-        Win::open(target, Teller { win, proxy: tell.clone() }, making.clone(), web_context.clone(), place, first)
+    let make = move |target: &tao::event_loop::EventLoopWindowTarget<wl_demo::ShellCommand>, win: u64, place: Place, first: (u64, String, String), clear_first: bool| {
+        Win::open(target, Teller { win, proxy: tell.clone() }, making.clone(), web_context.clone(), place, first, clear_first)
     };
 
     // One window, or the ones that were open when an update restarted WolfLite.
@@ -574,7 +578,7 @@ fn main() {
             Some(before) => before.place().beside(),
             None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
         };
-        wins.push(make(&event_loop, win, place, (id, url, token)).expect("window"));
+        wins.push(make(&event_loop, win, place, (id, url, token), clear_first && wins.is_empty()).expect("window"));
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
@@ -589,12 +593,35 @@ fn main() {
     #[cfg(windows)]
     let mut addons_due = true;
 
+    let (mut leaving, ender) = (false, event_loop.create_proxy());
+
     event_loop.run(move |event, target, control_flow| {
         use wl_demo::ShellCommand as C;
         let ending = matches!(*control_flow, ControlFlow::ExitWithCode(_));
         *control_flow = ControlFlow::Wait;
 
+        // The windows are gone, and what websites have stored is being cleared (see `leave`).
+        // Nothing may load any more. (Who waits for an answer hears at once that there is none.)
+        if leaving && !matches!(event, Event::UserEvent(C::ClearAndEnd | C::Cleared { .. }) | Event::LoopDestroyed) {
+            return;
+        }
         match event {
+            Event::UserEvent(C::ClearAndEnd) if leaving => {
+                let ender = ender.clone();
+                site_data::clear(&wins[0].chrome, move |result| drop(ender.send_event(C::Cleared { result })));
+            }
+            Event::UserEvent(C::Cleared { result }) if leaving => {
+                match result {
+                    Ok(()) if site_data::SITE_POPUP.load(std::sync::atomic::Ordering::Relaxed) => {} // (the next start does it once more)
+                    Ok(()) => {
+                        if let Err(e) = wl_demo::site_data::note_cleared(&wl_demo::data_dir()) {
+                            eprintln!("WolfLite: cookies and site data will be cleared once more at the next start: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("WolfLite: cookies and site data were not cleared: {e}"),
+                }
+                *control_flow = ControlFlow::Exit;
+            }
             Event::UserEvent(C::Staying { reply }) => {
                 if !ending {
                     let _ = reply.send(());
@@ -644,7 +671,7 @@ fn main() {
                     w.place().dropped((corner.x + px(x), corner.y + px(y)), px(100), &screens)
                 });
                 let place = dropped.or_else(|| wins.iter().max_by_key(|w| w.used).map(|w| w.place().beside())).unwrap_or_default();
-                match make(target, win, place, (tab_id, url, token)) {
+                match make(target, win, place, (tab_id, url, token), false) {
                     Ok(w) => {
                         w.window.set_focus();
                         wins.push(w);
@@ -655,11 +682,12 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(C::Quit) => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(C::Quit) => leave(&mut wins, &server, &ender, &mut leaving, control_flow),
             Event::UserEvent(C::In { win, cmd }) => {
                 let Some(i) = wins.iter().position(|w| w.id == win) else { return };
                 match *cmd {
-                    C::WindowClose => close_window(&mut wins, i, &server, control_flow),
+                    C::WindowClose if wins.len() == 1 => leave(&mut wins, &server, &ender, &mut leaving, control_flow),
+                    C::WindowClose => close_window(&mut wins, i, &server),
                     C::ToolbarGone => drop(wins[i].check_toolbar(true)),
                     cmd => wins[i].run(cmd),
                 }
@@ -688,7 +716,8 @@ fn main() {
                         wins[i].used = Instant::now();
                         server.in_front(wins[i].id);
                     }
-                    WindowEvent::CloseRequested => close_window(&mut wins, i, &server, control_flow),
+                    WindowEvent::CloseRequested if wins.len() == 1 => leave(&mut wins, &server, &ender, &mut leaving, control_flow),
+                    WindowEvent::CloseRequested => close_window(&mut wins, i, &server),
                     _ => {}
                 }
             }
@@ -697,8 +726,8 @@ fn main() {
                 if let Some(s) = &serving {
                     s.stop();
                 }
-                if let Some(w) = wins.iter().max_by_key(|w| w.used) {
-                    w.place().remember();
+                if !leaving {
+                    remember_place(&wins);
                 }
                 server.closing();
                 wl_demo::tor::stop();
@@ -725,12 +754,48 @@ fn mouse_held() -> bool {
     false
 }
 
-/// The last one is what WolfLite ends with; what is open in it is there the next time.
-fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle, control_flow: &mut ControlFlow) {
-    if wins.len() == 1 {
+/// For the next start.
+fn remember_place(wins: &[Win]) {
+    if let Some(w) = wins.iter().max_by_key(|w| w.used) {
+        w.place().remember();
+    }
+}
+
+/// WolfLite ends; what is open is there the next time. If what websites have stored is to be
+/// cleared, their pages go first, or they would write it back, and it ends a moment later.
+fn leave(wins: &mut [Win], server: &wl_demo::ServerHandle, proxy: &tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>, leaving: &mut bool, control_flow: &mut ControlFlow) {
+    use wl_demo::ShellCommand as C;
+    if !server.clears_on_close() {
         *control_flow = ControlFlow::Exit;
         return;
     }
+    *leaving = true;
+    remember_place(wins); // (a hidden window may say something else)
+    for w in wins {
+        w.window.set_visible(false);
+        w.state.spare = None;
+        close_addon(&mut w.state);
+        #[cfg(target_os = "linux")]
+        {
+            w.state.find = None;
+        }
+        w.tabs.clear();
+    }
+    #[cfg(target_os = "linux")]
+    tab_events_linux::close_script_windows();
+    let proxy = proxy.clone();
+    std::thread::spawn(move || {
+        // (what the pages still had to write needs a moment)
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = proxy.send_event(C::ClearAndEnd);
+        // (WolfLite started once more waits for this one to end, but not much longer than that)
+        std::thread::sleep(Duration::from_secs(3));
+        let _ = proxy.send_event(C::Cleared { result: Err("it took too long".into()) });
+    });
+}
+
+/// Closes one of several windows.
+fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle) {
     let w = wins.remove(i);
     w.window.set_visible(false);
     server.window_closed(w.id);
@@ -802,6 +867,7 @@ impl Win {
         web_context: std::rc::Rc<std::cell::RefCell<wry::WebContext>>,
         place: Place,
         (first, url, token): (u64, String, String),
+        clear_first: bool,
     ) -> Result<Win, String> {
         let builder = WindowBuilder::new()
             .with_title(if wl_demo::is_private() { "WolfLite (private)" } else { "WolfLite" })
@@ -881,6 +947,11 @@ impl Win {
             watch_size(&state.container, state.proxy.clone());
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
             ONCE.call_once(|| downloads_linux::install(&chrome));
+        }
+        // Before there is any website. (The toolbar is WolfLite's own page.)
+        if let Some(Err(e)) = clear_first.then(|| site_data::clear_and_wait(&chrome, Duration::from_secs(10))) {
+            eprintln!("WolfLite: cookies and site data were not cleared: {e}");
+            state.server.clearing_at_start_failed(e);
         }
         let made = open_tab(first, &url, &token, true, &window, &mut state).map_err(|e| e.to_string())?;
         let tabs = HashMap::from([(first, TabEntry::new(first, made))]);
@@ -1633,9 +1704,14 @@ fn handle_command(
         C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
         #[cfg(not(windows))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
+        C::ClearSiteData { reply } => site_data::clear(chrome, move |r| drop(reply.send(r))),
+        C::CloseSitePopups => {
+            #[cfg(target_os = "linux")]
+            tab_events_linux::close_script_windows();
+        }
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
-        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
+        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone | C::ClearAndEnd | C::Cleared { .. } => {}
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {

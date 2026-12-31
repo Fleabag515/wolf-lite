@@ -155,6 +155,26 @@
     </div>
   </div>
 
+  <h2 class="overline" id="site-data">Cookies and site data</h2>
+  <p class="page-note">Websites keep these on your computer to know you again, for example to keep you signed in.</p>
+  <p class="page-note" id="sd-why" hidden></p>
+  <div class="list" id="sd-list" hidden>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Everything websites have stored</div>
+        <div class="list-row-meta" id="sd-meta" role="status">Cookies, site storage and cached files of all websites. Your bookmarks, history, add-ons and WolfLite's settings stay</div>
+      </div>
+      <button class="btn secondary btn-sm" id="sd-clear">Clear cookies and site data</button>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Clear cookies and site data when WolfLite closes</div>
+        <div class="list-row-meta" id="sd-close-meta" role="status">You are signed out of websites each time. If WolfLite was ended before it could do this, it does it at the next start</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="sd-close" aria-label="Clear cookies and site data when WolfLite closes"><span class="slider"></span></label>
+    </div>
+  </div>
+
   <h2 class="overline">Search</h2>
   <p class="page-note">As you type in the address bar or on the start page, WolfLite suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
   <div class="list">
@@ -579,6 +599,36 @@ $('save').onclick = async () => {
   for (const [el, name] of [[restore, 'restore'], [remember, 'remember']]) {
     el.onchange = async () => show(await api(`/api/tabs/setting/set?${name}=${el.checked ? 1 : 0}`));
   }
+})();
+
+// Cookies and site data
+(async () => {
+  const button = $('sd-clear'), meta = $('sd-meta'), on = $('sd-close'), closeMeta = $('sd-close-meta'), base = closeMeta.textContent;
+  const say = (el, text, bad) => { el.textContent = text; el.style.color = bad ? 'var(--danger)' : ''; };
+  let popups = false;
+  const show = (d) => {
+    $('sd-list').hidden = !d.supported;
+    $('sd-why').hidden = d.supported;
+    $('sd-why').textContent = d.why || '';
+    if (!d.supported) return;
+    popups = d.popups_stay;
+    on.checked = d.on_close;
+    say(closeMeta, d.error ? 'Not saved: ' + d.error : d.failed ? `Not cleared when WolfLite started: ${d.failed}. Use the button above` : base, d.error || d.failed);
+  };
+  show(await api('/api/site-data'));
+  if (location.hash === '#site-data') $('site-data').scrollIntoView();   // (from the History page)
+  on.onchange = async () => show(await api('/api/site-data/set?on_close=' + (on.checked ? 1 : 0)));
+  button.onclick = async () => {
+    if (!confirm("Clear cookies and site data of all websites? You will be signed out of websites. Pages that are open are loaded again, so anything you typed there and did not send is lost. Bookmarks, history, add-ons and WolfLite's settings stay. This cannot be undone."
+      + (popups ? " Close small windows that websites opened, such as for signing in, first: WolfLite can't close those." : ''))) return;
+    button.disabled = true;
+    say(meta, 'Clearing');
+    let r;
+    try { r = await api('/api/site-data/clear'); } catch { r = { error: 'the app did not respond' }; }
+    say(meta, r.error ? 'Not cleared: ' + r.error : 'Cleared. You are signed out of websites.', r.error);
+    button.disabled = false;
+    if (!r.error) show(await api('/api/site-data'));
+  };
 })();
 </script>
 </body>

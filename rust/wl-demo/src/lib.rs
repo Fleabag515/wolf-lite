@@ -22,6 +22,7 @@ pub mod bookmarks;
 pub mod https_first;
 pub mod own;
 pub mod popups;
+pub mod site_data;
 pub mod suggest;
 pub mod tabs;
 pub mod tor;
@@ -128,6 +129,9 @@ pub struct Settings {
     /// Try an http address with https first, and say so if there is no such thing (https_first.rs).
     #[serde(default = "default_true")]
     pub https_first: bool,
+    /// Clear what websites have stored when WolfLite closes (site_data.rs).
+    #[serde(default)]
+    pub clear_on_close: bool,
     /// The update whose pop-up you put away, and until when.
     #[serde(default)]
     pub update_later: Option<UpdateLater>,
@@ -272,6 +276,7 @@ impl Default for Settings {
             block_popups: true,
             popup_sites: Vec::new(),
             https_first: true,
+            clear_on_close: false,
             update_later: None,
             marks_in: 0,
         }
@@ -440,6 +445,14 @@ pub enum ShellCommand {
     Fullscreen { tab_id: u64, on: bool },
     /// Load, remove or switch an add-on in the engine; the outcome goes to `reply`.
     Engine { op: addons::EngineOp, reply: Sender<Result<String, String>> },
+    /// Close the small windows that websites opened. (Linux; on Windows they are the engine's own.)
+    CloseSitePopups,
+    /// Clear what websites have stored in the engine's profile; the outcome goes to `reply`.
+    ClearSiteData { reply: Sender<Result<(), String>> },
+    /// WolfLite is closing and its pages are gone: clear it now. Sent by the shell itself.
+    ClearAndEnd,
+    /// That is done, or failed, or took too long. Sent by the shell itself.
+    Cleared { result: Result<(), String> },
     /// Show an add-on's little window under the toolbar (its right edge at `right` logical
     /// px, 0 for the window's edge), or close it.
     AddonWindow { url: Option<String>, right: u32 },
@@ -663,6 +676,10 @@ pub struct Components {
     blocked: Mutex<std::collections::HashMap<u64, popups::Blocked>>,
     /// (Never locked together with `settings` or `tabs`.)
     https: Mutex<https_first::HttpsFirst>,
+    /// What websites have stored is being cleared.
+    clearing: std::sync::atomic::AtomicBool,
+    /// Why that failed when WolfLite started, if it did.
+    clear_failed: Mutex<Option<String>>,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -764,6 +781,8 @@ impl Components {
             bookmarks: Mutex::new(bookmarks),
             blocked: Default::default(),
             https: Default::default(),
+            clearing: Default::default(),
+            clear_failed: Default::default(),
             news: Default::default(),
             start_url: start_url.to_string(),
             old_ports,
@@ -1212,6 +1231,10 @@ impl Components {
         // loading finishes, be matched to it.
         let mut title = None;
         if let Some(tab) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            // (The page that was just closed while its tab stays: see site_data.rs.)
+            if tab.asleep {
+                return;
+            }
             if tab.title_url == url && !tab.title.is_empty() {
                 title = Some(tab.title.clone());
             }
@@ -2989,6 +3012,34 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "ok": true }))
         }
 
+        // Cookies and what else websites have stored: /set?on_close=0|1, /clear (takes a moment)
+        "/api/site-data" | "/api/site-data/set" | "/api/site-data/clear" => {
+            let why = if is_private() {
+                Some("A private window keeps none of this once it is closed, so there is nothing to clear here.")
+            } else if comps.shell_tx.is_none() {
+                Some("This works in the WolfLite app only.")
+            } else {
+                None
+            };
+            if let (Some(why), false) = (why, route == "/api/site-data") {
+                return json_err(why);
+            }
+            if route == "/api/site-data/clear" {
+                return match comps.clear_site_data() {
+                    Ok(()) => {
+                        *comps.clear_failed.lock().unwrap() = None;
+                        json_ok(serde_json::json!({ "ok": true }))
+                    }
+                    Err(e) => json_err(&e),
+                };
+            }
+            let on = query_get(&params, "on_close").filter(|_| route == "/api/site-data/set");
+            let error = on.and_then(|v| comps.change_settings(|st| st.clear_on_close = v == "1").err());
+            let on_close = why.is_none() && comps.settings.lock().unwrap().clear_on_close;
+            let failed = comps.clear_failed.lock().unwrap().clone();
+            json_ok(serde_json::json!({ "supported": why.is_none(), "why": why, "on_close": on_close, "failed": failed, "popups_stay": cfg!(windows), "error": error }))
+        }
+
         "/api/stats" => {
             let sb_cache = comps.sb.cache.lock().unwrap().len();
             let history = comps.history.lock().unwrap().len();
@@ -3303,6 +3354,15 @@ impl ServerHandle {
         self.comps.marks_bar()
     }
 
+    /// Is what websites have stored to be cleared when WolfLite closes?
+    pub fn clears_on_close(&self) -> bool {
+        !is_private() && self.comps.settings.lock().unwrap().clear_on_close
+    }
+    /// It wasn't then, nor could it be now.
+    pub fn clearing_at_start_failed(&self, why: String) {
+        *self.comps.clear_failed.lock().unwrap() = Some(why);
+    }
+
     /// WolfLite is closing: write down what is open.
     pub fn closing(&self) {
         self.comps.save_tabs(true);
@@ -3399,7 +3459,7 @@ pub(crate) mod tests {
     #[test]
     fn the_scheme_answers_only_what_has_the_key_and_comes_from_an_own_page() {
         let g = |own, key, route| gate(Via::Scheme { own, key }, true, route, None, None, None);
-        for route in ["/api/history/clear", "/api/tabs", "/api/state", "/api/report-title", "/api/youtube", "/api/addons", "/api/nowhere"] {
+        for route in ["/api/history/clear", "/api/tabs", "/api/state", "/api/report-title", "/api/youtube", "/api/addons", "/api/site-data", "/api/site-data/set", "/api/site-data/clear", "/api/nowhere"] {
             assert_eq!(g(true, true, route), Ok(false), "{route}");
             assert!(g(false, true, route).is_err() && g(true, false, route).is_err() && g(false, false, route).is_err(), "{route}");
         }
@@ -3481,7 +3541,7 @@ pub(crate) mod tests {
         assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
         // everything else under /api/: closed to web pages
-        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings"] {
+        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings", "/api/site-data", "/api/site-data/set", "/api/site-data/clear"] {
             assert!(gate(r, h, Some("https://evil.example"), site).is_err(), "{r}");
             assert!(gate(r, h, None, Some("cross-site")).is_err(), "{r} cross-site no origin");
             assert!(gate(r, h, None, Some("same-site")).is_err(), "{r} same-site");
@@ -4083,6 +4143,202 @@ pub(crate) mod tests {
         // Websites can't open any.
         let r = request(port, &format!("GET /api/window/new HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 403"));
+    }
+
+    /// A stand-in for the window that answers. `staying` and `cleared` say what: `None` drops
+    /// the reply. Returns the server and what it was told (without what is not about this).
+    fn answering_window(staying: impl Fn() -> Option<()> + Send + 'static, cleared: impl Fn() -> Option<Result<(), String>> + Send + 'static) -> (ServerHandle, impl Fn() -> Vec<String>) {
+        let (tx, rx) = mpsc::channel();
+        let server = in_process(Some(tx), false);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let all = told.clone();
+        std::thread::spawn(move || {
+            for c in rx {
+                let (win, c) = match c {
+                    ShellCommand::In { win, cmd } => (win, *cmd),
+                    c => (0, c),
+                };
+                let text = match &c {
+                    ShellCommand::NewTab { tab_id, url, .. } => format!("{win}: load {tab_id} {url}"),
+                    ShellCommand::ActivateTab { tab_id } => format!("{win}: show {tab_id}"),
+                    ShellCommand::CloseTab { tab_id } => format!("{win}: close {tab_id}"),
+                    ShellCommand::SplitLayout { left, right } => format!("{win}: split {left} {right:?}"),
+                    ShellCommand::CloseSitePopups => "popups".into(),
+                    ShellCommand::Staying { .. } => "staying?".into(),
+                    ShellCommand::ClearSiteData { .. } => "clear".into(),
+                    ShellCommand::MouseHeld { reply } => {
+                        let _ = reply.send(false);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                all.lock().unwrap().push(text);
+                match c {
+                    ShellCommand::Staying { reply } => drop(staying().map(|a| reply.send(a))),
+                    ShellCommand::ClearSiteData { reply } => drop(cleared().map(|a| reply.send(a))),
+                    _ => {}
+                }
+            }
+        });
+        let window = server.comps.shell_tx.clone().unwrap();
+        let taken = move || {
+            // (what was sent before is there once it has answered)
+            let (reply, answer) = mpsc::channel();
+            window.send(ShellCommand::MouseHeld { reply }).unwrap();
+            let _ = answer.recv();
+            std::mem::take(&mut *told.lock().unwrap())
+        };
+        (server, taken)
+    }
+    fn asked(server: &ServerHandle, path: &str) -> serde_json::Value {
+        json_of(&server.answer(&Request::new(path)))
+    }
+
+    #[test]
+    fn clearing_closes_websites_and_loads_again_what_you_see() {
+        let _turn = tabs::tests::turn();
+        let (server, told) = answering_window(|| Some(()), || Some(Ok(())));
+        let get = |p: &str| asked(&server, p);
+        let c = &server.comps;
+        for (url, is) in [
+            ("", false), ("about:blank", false), ("wolf://localhost/settings", false), ("wolf://localhost/insecure?n=1", false), ("chrome-extension://abc/x.html", false),
+            ("https://a.test/", true), ("http://a.test/", true), ("blob:https://a.test/123", true), ("http://127.0.0.1:3000/", true), ("http://localhost/start", true),
+        ] {
+            assert_eq!(c.holds_website(url), is, "{url}");
+        }
+        get("/api/bookmarks/add?url=https%3A%2F%2Fmark.test%2F&title=Mark");
+        for u in ["http%3A%2F%2F127.0.0.1%3A3000%2F", "wolf%3A%2F%2Flocalhost%2Fsettings", "https%3A%2F%2Fb.test%2F"] {
+            get(&format!("/api/tabs/new?url={u}")); // 2, 3, 4
+        }
+        server.page_loads(4, "https://b.test/", false);
+        get("/api/window/new"); // 5
+        get("/api/tabs/new?win=2&url=https%3A%2F%2Fc.test%2F"); // 6
+        get("/api/tabs/activate?id=5");
+        told();
+        let kept = || (serde_json::to_value(&*c.history.lock().unwrap()).unwrap(), get("/api/bookmarks"), get("/api/settings"));
+        let before = kept();
+        assert_eq!(get("/api/site-data/clear"), serde_json::json!({ "ok": true }));
+        assert_eq!(told(), ["1: close 2", "1: close 4", "2: close 6", "popups", "staying?", "clear", "1: load 4 https://b.test/"]);
+        assert_eq!(kept(), before);
+        let asleep = || c.tabs.lock().unwrap().iter().filter(|t| t.asleep).map(|t| (t.id, t.url.clone())).collect::<Vec<_>>();
+        assert_eq!(asleep(), [(2, "http://127.0.0.1:3000/".to_string()), (6, "https://c.test/".to_string())]);
+        // What the closed page still says changes nothing.
+        server.page_loads(6, "https://elsewhere.test/", true);
+        assert_eq!(asleep()[1].1, "https://c.test/");
+        // Those that sleep are left alone, and wake up as you look at them.
+        assert_eq!(get("/api/site-data/clear")["ok"], true);
+        assert_eq!(told(), ["1: close 4", "popups", "staying?", "clear", "1: load 4 https://b.test/"]);
+        get("/api/tabs/activate?id=6");
+        assert_eq!(told(), ["2: load 6 https://c.test/"]);
+
+        // An http address that has no page yet comes back as it was asked for.
+        get("/api/tabs/new?win=1&url=http%3A%2F%2Fplain.example%2F"); // 7
+        get("/api/tabs/activate?id=3");
+        get("/api/site-data/clear");
+        assert_eq!(c.tabs.lock().unwrap().iter().find(|t| t.id == 7).unwrap().url, "http://plain.example/");
+        let id = get("/api/bookmarks")["bookmarks"][0]["id"].clone();
+        get(&format!("/api/bookmarks/remove?id={id}"));
+        HistoryFiles::forget();
+    }
+
+    #[test]
+    fn clearing_brings_back_both_sides_of_split_view_as_they_are_by_then() {
+        let _turn = tabs::tests::turn();
+        let (hold, held) = (Arc::new(Mutex::new(())), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let (h, is_held) = (hold.clone(), held.clone());
+        let (server, told) = answering_window(|| Some(()), move || {
+            is_held.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(h.lock());
+            Some(Ok(()))
+        });
+        let get = |p: &str| asked(&server, p);
+        for u in ["https%3A%2F%2Fa.test%2F", "https%3A%2F%2Fb.test%2F", "wolf%3A%2F%2Flocalhost%2Fsettings"] {
+            get(&format!("/api/tabs/new?url={u}")); // 2, 3, 4
+        }
+        get("/api/tabs/activate?id=2");
+        get("/api/tabs/split?id=3");
+        told();
+        get("/api/site-data/clear");
+        let t = told();
+        assert_eq!(t[..5], ["1: close 2", "1: close 3", "popups", "staying?", "clear"]);
+        assert!(t.contains(&"1: load 2 https://a.test/".into()) && t.contains(&"1: load 3 https://b.test/".into()));
+        assert_eq!(t.last().unwrap(), "1: split 2 Some(3)");
+        // One of WolfLite's own pages on the left.
+        get("/api/tabs/activate?id=4");
+        told();
+        get("/api/site-data/clear");
+        let t = told();
+        assert!(!t.iter().any(|t| t.contains("close 4") || t.contains("load 4") || t.contains("load 2")), "{t:?}");
+        assert_eq!((t.last().unwrap().as_str(), t.contains(&"1: load 3 https://b.test/".into())), ("1: split 4 Some(3)", true));
+
+        // Meanwhile you go to another tab and close one. And a second time is refused.
+        get("/api/tabs/activate?id=2");
+        get("/api/tabs/split?id=3");
+        get("/api/tabs/new?url=https%3A%2F%2Fd.test%2F"); // 5
+        told();
+        held.store(false, std::sync::atomic::Ordering::SeqCst);
+        let g = hold.lock().unwrap();
+        std::thread::scope(|s| {
+            let first = s.spawn(|| get("/api/site-data/clear"));
+            while !held.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(get("/api/site-data/clear")["error"], "they are being cleared already");
+            get("/api/tabs/activate?id=4");
+            get("/api/tabs/close?id=5");
+            get("/api/tabs/activate?id=3");
+            drop(g);
+            assert_eq!(first.join().unwrap()["ok"], true);
+        });
+        let t = told();
+        assert_eq!(t.iter().filter(|t| t.contains("load")).collect::<Vec<_>>(), ["1: load 3 https://b.test/"]);
+        assert_eq!(get("/api/site-data/clear")["ok"], true, "and then again");
+    }
+
+    #[test]
+    fn if_clearing_fails_it_says_why_and_the_pages_come_back() {
+        let _turn = tabs::tests::turn();
+        type Answer = Option<Result<(), String>>;
+        let cases: [(Option<()>, Answer, &str); 3] = [(Some(()), Some(Err("no".into())), "no"), (Some(()), None, "the engine didn't answer"), (None, None, "WolfLite is closing")];
+        for (staying, cleared, why) in cases {
+            let (server, told) = answering_window(move || staying, move || cleared.clone());
+            asked(&server, "/api/tabs/new?url=https%3A%2F%2Fa.test%2F");
+            told();
+            assert_eq!(asked(&server, "/api/site-data/clear")["error"], why);
+            assert_eq!(told().last().unwrap(), "1: load 2 https://a.test/", "{why}");
+            assert!(!server.comps.clearing.load(std::sync::atomic::Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn clearing_when_wolflite_closes_is_off_until_you_want_it() {
+        let _turn = tabs::tests::turn();
+        assert!(!Settings::default().clear_on_close);
+        assert!(!serde_json::from_str::<Settings>("{}").unwrap().clear_on_close, "a file from before");
+        let (server, _) = answering_window(|| Some(()), || Some(Ok(())));
+        let get = |p: &str| asked(&server, p);
+        let d = get("/api/site-data");
+        assert_eq!(d, serde_json::json!({ "supported": true, "why": null, "on_close": false, "failed": null, "popups_stay": cfg!(windows), "error": null }));
+        assert_eq!(get("/api/site-data?on_close=1")["on_close"], false, "only /set changes it");
+        assert_eq!(get("/api/site-data/set?on_close=1")["on_close"], true);
+        assert!(server.clears_on_close() && Settings::load().clear_on_close);
+        let _ = server.answer(&Request { body: r#"{"exceptions":[],"sb_skip_categories":["sponsor"]}"#.into(), ..Request::new("/api/settings") });
+        assert!(server.clears_on_close() && Settings::load().clear_on_close, "the form doesn't know it");
+        server.clearing_at_start_failed("a reason".into());
+        assert_eq!(get("/api/site-data")["failed"], "a reason");
+        get("/api/site-data/clear");
+        assert!(get("/api/site-data")["failed"].is_null());
+        assert_eq!(get("/api/site-data/set?on_close=0")["on_close"], false);
+        Settings::default().save().unwrap();
+
+        // Without the app there is nothing to clear.
+        let server = no_port(None);
+        let d = asked(&server, "/api/site-data");
+        assert_eq!((&d["supported"], &d["on_close"]), (&false.into(), &false.into()));
+        for p in ["/api/site-data/clear", "/api/site-data/set?on_close=1"] {
+            assert_eq!(asked(&server, p)["error"], d["why"]);
+        }
+        assert!(!server.clears_on_close());
     }
 
     #[test]

@@ -374,7 +374,8 @@ pub fn install(
                 return args.SetHandled(true);
             }
             match new_window(&uri, sized, insecure) {
-                NewWindow::Popup => {}
+                // (WebView2's own: WolfLite can't close it before it clears what sites have stored)
+                NewWindow::Popup => crate::site_data::SITE_POPUP.store(true, std::sync::atomic::Ordering::Relaxed),
                 NewWindow::Tab => {
                     args.SetHandled(true)?;
                     open_tab(uri);

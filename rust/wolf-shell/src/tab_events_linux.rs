@@ -308,6 +308,18 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
     });
 }
 
+thread_local! {
+    /// Those windows, as long as they are there.
+    static SCRIPT_WINDOWS: RefCell<Vec<glib::WeakRef<gtk::Window>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Closes them all, at once: what they have stored is about to be cleared.
+pub fn close_script_windows() {
+    for window in SCRIPT_WINDOWS.take().iter().filter_map(|w| w.upgrade()) {
+        unsafe { window.destroy() };
+    }
+}
+
 /// One that a script opens: with a size it is a small window of its own, such as those for
 /// signing in, which talk to the page they came from. Without, it is a tab as well.
 fn script_window(from: &WebView, url: String, secure: &Attempts, open_tab: impl Fn(String) + Clone + 'static) -> WebView {
@@ -317,6 +329,10 @@ fn script_window(from: &WebView, url: String, secure: &Attempts, open_tab: impl 
     let same = from.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()).map(|w| w.size());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.add(&page);
+    SCRIPT_WINDOWS.with_borrow_mut(|all| {
+        all.retain(|w| w.upgrade().is_some());
+        all.push(window.downgrade());
+    });
     // If it wants to go to an http address that could be tried with https first, that is done in
     // a tab, and the window closes, once and for all. That is so too if you have continued to
     // that host: the website, which has hold of this window, must not find out.
