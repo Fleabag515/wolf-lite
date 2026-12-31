@@ -48,10 +48,10 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             None
         }
         // Two would get in each other's way in the same data folder. Elsewhere the port shows
-        // whether it is really there.
-        #[cfg(target_os = "linux")]
+        // whether it is really there. (On macOS it does not say: it answers only to its own pages.)
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Entered::Unreachable(why) => return Err(io::Error::other(why)),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Entered::Unreachable(why) => {
             eprintln!("WolfLite: is one running already? {why}");
             None
@@ -64,7 +64,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
     #[cfg(target_os = "linux")]
     return Ok(if port::older::takes_over(|p| hand_over(p, asked)) { Start::HandedOver } else { Start::Runs(port::Served, channel) });
     #[cfg(not(target_os = "linux"))]
-    Ok(match port::claim(|p| hand_over(p, asked))? {
+    Ok(match port::claim(|p| cfg!(not(target_os = "macos")) && hand_over(p, asked))? {
         port::Claim::HandedOver => Start::HandedOver,
         port::Claim::Ours(l) => Start::Runs(l, channel),
     })

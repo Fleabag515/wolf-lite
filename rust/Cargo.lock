@@ -3373,8 +3373,14 @@ dependencies = [
 name = "wolf-shell"
 version = "0.4.2"
 dependencies = [
+ "block2",
  "flate2",
  "gtk",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "serde",
  "serde_json",
  "soup3",

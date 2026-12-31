@@ -19,7 +19,9 @@ fn folders() -> Vec<PathBuf> {
     let usual = PathBuf::from(format!("/run/user/{}", me()));
     // (with `sudo` it can be another user's, where we should leave nothing)
     let ours = |d: &PathBuf| std::fs::metadata(d).is_ok_and(|m| m.uid() == me());
-    let mut all: Vec<PathBuf> = told.into_iter().chain([usual]).filter(ours).map(|d| d.join("wolflite")).collect();
+    // macOS has neither, and clears out /tmp while WolfLite runs.
+    let caches = std::env::var_os("HOME").filter(|_| cfg!(target_os = "macos")).map(|h| PathBuf::from(h).join("Library/Caches"));
+    let mut all: Vec<PathBuf> = told.into_iter().chain([usual]).chain(caches).filter(ours).map(|d| d.join("wolflite")).collect();
     all.push(format!("/tmp/wolflite-{}", me()).into());
     all
 }
@@ -41,7 +43,7 @@ fn peer(s: &UnixStream) -> io::Result<u32> {
 #[cfg(not(target_os = "linux"))]
 fn peer(s: &UnixStream) -> io::Result<u32> {
     let (mut uid, mut gid) = (0, 0);
-    let got = unsafe { libc::getpeereuid(s.as_raw_fd(), &mut uid, &mut gid) };
+    let got = unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) };
     if got == 0 { Ok(uid) } else { Err(io::Error::last_os_error()) }
 }
 

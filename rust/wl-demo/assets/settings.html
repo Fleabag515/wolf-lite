@@ -110,7 +110,7 @@
   </header>
 
   <h2 class="overline">Updates</h2>
-  <p class="page-note">Checking fetches one small signed file from GitHub, at most once a day. Nothing about you or your browsing is sent. Updates are verified against a built-in key before they are installed.</p>
+  <p class="page-note" id="upd-note">Checking fetches one small signed file from GitHub, at most once a day. Nothing about you or your browsing is sent. Updates are verified against a built-in key before they are installed.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -120,7 +120,7 @@
       <button class="btn secondary btn-sm" id="upd-check">Check now</button>
       <button class="btn btn-sm" id="upd-install" hidden>Install</button>
     </div>
-    <div class="list-row">
+    <div class="list-row" id="upd-auto-row">
       <div class="list-row-main">
         <div class="list-row-title">Check for updates automatically</div>
         <div class="list-row-meta">Turn off to only check when you press the button</div>
@@ -481,6 +481,7 @@ $('save').onclick = async () => {
     $('upd-title').textContent = 'WolfLite ' + d.current;
     $('upd-auto').checked = d.enabled;
     const inst = $('upd-install');
+    if (d.cannot) { $('upd-note').hidden = $('upd-check').hidden = $('upd-auto-row').hidden = true; $('upd-meta').textContent = d.cannot; return; }
     if (d.busy) { $('upd-meta').textContent = 'Installing the update, the app will restart'; inst.hidden = true; return; }
     if (d.available) { $('upd-meta').textContent = 'Version ' + d.available.version + ' is available' + (d.available.notes ? ': ' + d.available.notes : ''); inst.hidden = false; inst.textContent = 'Install ' + d.available.version; return; }
     inst.hidden = true;

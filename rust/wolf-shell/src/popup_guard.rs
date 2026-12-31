@@ -40,9 +40,12 @@ struct State {
     instead: Option<String>,
     /// A window that opens in a moment, unless ... : the page, and its address.
     waiting: Option<(String, String)>,
-    /// Linux: when WolfLite last ran a script in the page, which to WebKit is like a click.
-    #[cfg(target_os = "linux")]
+    /// Linux and macOS: when WolfLite last ran a script in the page, which to WebKit is like a click.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     ran: Option<Instant>,
+    /// macOS: the last real click, until it has opened another program.
+    #[cfg(target_os = "macos")]
+    unused: Option<Instant>,
     /// When something was last blocked.
     blocked: Option<Instant>,
 }
@@ -82,6 +85,10 @@ impl Guard {
         let (mut s, now) = (self.s.borrow_mut(), Instant::now());
         let down = s.click.as_ref().map(|c| c.down).filter(|_| phase == "C").unwrap_or(now);
         s.click = Some(Clicked { down, up: now, on });
+        #[cfg(target_os = "macos")]
+        if phase == "C" {
+            s.unused = Some(now);
+        }
         true
     }
 
@@ -97,15 +104,21 @@ impl Guard {
         verdict(&Ask { what, page, to, on, trusted: allowed || crate::own_page(page).is_some(), click: &click, so_far: s.so_far, both })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn ran(&self) {
         self.s.borrow_mut().ran = Some(Instant::now());
     }
     /// The engine takes something for a click. Can it only be a script of WolfLite's?
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn only_ours(&self) -> bool {
         let s = self.s.borrow();
         s.click.is_none() && s.ran.is_some_and(|t| t.elapsed() < COUNTS)
+    }
+
+    /// May a link open another program (a mail program, say)? One for each real click.
+    #[cfg(target_os = "macos")]
+    pub fn may_open_program(&self) -> bool {
+        self.s.borrow_mut().unused.take().is_some_and(|t| t.elapsed() < JUST_NOW)
     }
 
     /// Would a window be blocked in any case, whether it is small or not? (Linux only knows
@@ -202,5 +215,7 @@ impl Guard {
         let since = |t: Option<Instant>| s.click.as_ref().is_some_and(|c| t.is_some_and(|t| t >= c.down));
         self.server.popup_page(self.tab_id, since(s.went) && since(s.blocked));
         (s.click, s.so_far, s.opened, s.went, s.blocked) = (None, 0, None, None, None);
+        #[cfg(target_os = "macos")]
+        s.unused.take();
     }
 }

@@ -1064,11 +1064,15 @@ impl Components {
     fn update_state(&self) -> serde_json::Value {
         let enabled = self.settings.lock().unwrap().update_check;
         let st = self.update.lock().unwrap();
-        serde_json::json!({
+        let mut state = serde_json::json!({
             "current": APP_VERSION, "enabled": enabled, "checked_at": st.checked_at,
             "available": st.available, "error": st.error, "busy": st.busy,
             "progress": st.progress, "updated": self.updated, "password": update_kind() == wl_update::DEB,
-        })
+        });
+        if let Some(why) = CANT_UPDATE {
+            state["cannot"] = why.into();
+        }
+        state
     }
 
     /// Does the bookmarks bar show?
@@ -1285,6 +1289,10 @@ fn is_local_origin(o: &str) -> bool {
     o.split_once("://").map(|(_, rest)| is_local_host(rest.split('/').next().unwrap_or(rest))).unwrap_or(false)
 }
 
+fn is_key(k: &str) -> bool {
+    ct_eq(k.as_bytes(), own::key().as_bytes())
+}
+
 /// Who a request comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
@@ -1309,6 +1317,8 @@ pub struct Request {
     pub origin: Option<String>,
     /// Sec-Fetch-Site.
     pub site: Option<String>,
+    /// Over the port: did it bring [`own::key`]?
+    pub key: bool,
     /// Can the answer be compressed?
     pub gzip: bool,
     pub body: String,
@@ -1317,7 +1327,7 @@ pub struct Request {
 impl Request {
     /// One that says nothing about who asks, as WolfLite itself does.
     pub fn new(path: impl Into<String>) -> Self {
-        Request { via: Via::Port, path: path.into(), host: None, origin: None, site: None, gzip: false, body: String::new() }
+        Request { via: Via::Port, path: path.into(), host: None, origin: None, site: None, key: false, gzip: false, body: String::new() }
     }
 
     /// From a script of WolfLite's in the page at `origin` (see [`Via::Page`]).
@@ -1327,7 +1337,7 @@ impl Request {
 
     /// Over the scheme. `key`: what [`own::KEY_HEADER`] said.
     pub fn from_scheme(path: impl Into<String>, own: bool, key: Option<&str>, body: String) -> Self {
-        let key = key.is_some_and(|k| ct_eq(k.as_bytes(), own::key().as_bytes()));
+        let key = key.is_some_and(is_key);
         Request { via: Via::Scheme { own, key }, body, ..Self::new(path) }
     }
 
@@ -1335,11 +1345,20 @@ impl Request {
         self.path.split('?').next().unwrap_or("")
     }
 
+    /// Where the port asks for the key (see [`own::ask_for_key_on_port`]), nothing is done or
+    /// told without it. An add-on's picture is the exception, as in [`gate`].
+    fn lacks_key(&self, asked: bool) -> bool {
+        asked && self.via == Via::Port && !self.key && self.route().starts_with("/api/") && self.route() != "/api/addons/icon"
+    }
+
     /// May it be answered, with a body of this size? `Ok(cors)` as in [`gate`].
     fn check(&self, body: usize) -> Result<bool, Response> {
         const BODY_CAP: usize = 1024 * 1024;
         const TEXT: &str = "text/plain; charset=utf-8";
         let cors = gate(self.via, PAGES_USE_HTTP, self.route(), self.host.as_deref(), self.origin.as_deref(), self.site.as_deref()).map_err(|why| Response::text(403, TEXT, why))?;
+        if self.lacks_key(own::key_on_port()) {
+            return Err(Response::text(403, TEXT, "only for WolfLite's own pages"));
+        }
         if body > BODY_CAP {
             return Err(Response::text(413, TEXT, "body too large").readable_by_all(cors));
         }
@@ -1424,10 +1443,10 @@ impl Response {
     }
 }
 
-/// Do WolfLite's scripts in web pages ask over the port? On Linux they go through the shell
+/// Do WolfLite's scripts in web pages ask over the port? On Linux and macOS they go through the shell
 /// (`with_bridge` there), so nothing in a web page has any business with the port. Elsewhere
 /// they use fetch(), and a website that isn't local has to be let in for that.
-const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
+const PAGES_USE_HTTP: bool = !cfg!(any(target_os = "linux", target_os = "macos"));
 
 /// Decide whether a request may be served. `Ok(cors)` = serve it (and, if
 /// `cors`, let any origin read the reply); `Err` = reject with 403.
@@ -1739,9 +1758,20 @@ fn update_kind() -> &'static str {
     K.get_or_init(|| wl_update::running_binary().map_or(wl_update::current_os(), |b| wl_update::kind(&b)))
 }
 
+/// Why this WolfLite never updates itself, where it doesn't.
+// (No release has a WolfLite for Macs yet. "Up to date" would be a guess.)
+const CANT_UPDATE: Option<&str> = if cfg!(target_os = "macos") && !cfg!(test) {
+    Some("WolfLite for macOS is experimental and can't update itself yet. Newer builds are on github.com/Fleabag515/wolf-lite.")
+} else {
+    None
+};
+
 /// Run one update check and record the outcome.
 fn run_update_check(comps: &Components) {
-    let r = wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, update_kind(), wl_update::PUBLIC_KEY_HEX);
+    let r = match CANT_UPDATE {
+        Some(why) => Err(why.into()),
+        None => wl_update::check(&manifest_url(), "wolf-shell", APP_VERSION, update_kind(), wl_update::PUBLIC_KEY_HEX),
+    };
     let mut st = comps.update.lock().unwrap();
     st.checked_at = now_secs();
     match r {
@@ -1898,6 +1928,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(Result<Request, Re
                 "host" => req.host = Some(v),
                 "origin" => req.origin = Some(v),
                 "sec-fetch-site" => req.site = Some(v),
+                own::KEY_HEADER => req.key = is_key(&v),
                 _ => {}
             }
         }
@@ -1930,7 +1961,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
     if let Some((kind, page)) = page(route) {
-        if matches!(req.via, Via::Scheme { .. }) && kind.starts_with("text/html") {
+        if (matches!(req.via, Via::Scheme { .. }) || own::key_on_port()) && kind.starts_with("text/html") {
             return Response::text(200, kind, &own::with_key(&page.text()));
         }
         return Response::packed(kind, page, req.gzip);
@@ -3162,6 +3193,17 @@ pub(crate) mod tests {
             let d = std::env::temp_dir().join(format!("wolflite-test-data-{}", std::process::id()));
             std::env::set_var("WOLFLITE_DATA_DIR", d);
         });
+    }
+
+    #[test]
+    fn a_port_that_asks_for_the_key_does_nothing_without_it() {
+        let with = |key: bool, path: &str| Request { key, ..Request::new(path) };
+        for route in ["/api/history", "/api/tabs/new?url=x", "/api/report-title", "/api/update"] {
+            assert!(with(false, route).lacks_key(true) && !with(true, route).lacks_key(true) && !with(false, route).lacks_key(false), "{route}");
+        }
+        assert!(!with(false, "/settings").lacks_key(true) && !with(false, "/api/addons/icon?key=a").lacks_key(true));
+        assert!(is_key(own::key()) && !is_key("") && !is_key(&own::key()[1..]));
+        assert!(!Request::from_page("/api/sb/decision", "https://a.test").lacks_key(true), "the shell vouches for these");
     }
 
     #[test]

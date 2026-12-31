@@ -45,6 +45,14 @@ mod downloads_linux;
 mod drag_linux;
 #[cfg(target_os = "linux")]
 mod scheme_linux;
+#[cfg(target_os = "macos")]
+mod app_macos;
+#[cfg(target_os = "macos")]
+mod blocking_macos;
+#[cfg(target_os = "macos")]
+mod tab_macos;
+#[cfg(not(windows))]
+mod downloads;
 mod popup_guard;
 mod shortcuts;
 mod toolbar;
@@ -67,7 +75,7 @@ use wry::WebViewBuilder;
 /// (Linux: there is no port. See scheme_linux.rs.)
 const PORT: port::Port = port::Port;
 /// For Tor.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("no free port").port()
 }
@@ -123,10 +131,28 @@ fn make_container(window: &tao::window::Window) -> Container {
 #[cfg(not(target_os = "linux"))]
 fn make_container(_window: &tao::window::Window) -> Container {}
 
-/// Linux page-to-app bridge. WebKit blocks http://127.0.0.1 calls from https pages,
-/// so injected scripts post {i, p} over wry's IPC channel instead. The server answers them
+/// Linux and macOS page-to-app bridge. WebKit blocks http://127.0.0.1 calls from https pages,
+/// so injected scripts post {i, p} over the IPC channel instead (macOS: tab_macos.rs). The server answers them
 /// right here, without a port, and only the page-facing endpoints; the reply goes back by
 /// evaluating `window.__wlReply(i, text)` in the page. What it refuses gets `null`.
+///
+/// Takes a message and the origin of the page that sent it.
+#[cfg(not(windows))]
+fn bridge(tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>, server: wl_demo::ServerHandle) -> impl Fn(&str, String) + 'static {
+    move |message, origin| {
+        if guard.heard(message) {
+            return;
+        }
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(message) else { return };
+        let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str()) else { return };
+        let proxy = proxy.clone();
+        server.answer_later(wl_demo::Request::from_page(path, origin), move |r| {
+            let body = if r.status == 200 { String::from_utf8_lossy(&r.body) } else { "null".into() };
+            let js = format!("window.__wlReply({i},{})", js_str(&body));
+            let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
+        });
+    }
+}
 #[cfg(target_os = "linux")]
 fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
@@ -135,27 +161,16 @@ fn with_bridge<'a>(
     guard: std::rc::Rc<popup_guard::Guard>,
     server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
+    let hear = bridge(tab_id, proxy, guard, server);
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
-        if guard.heard(req.body()) {
-            return;
-        }
-        let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
-        let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str()) else { return };
-        let proxy = proxy.clone();
         // The webview reports the real URL of the page that sent this message; the
         // page cannot forge it. It is the origin the server checks.
-        let origin = {
-            let u = req.uri().to_string();
-            u.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default()
-        };
-        server.answer_later(wl_demo::Request::from_page(path, origin), move |r| {
-            let body = if r.status == 200 { String::from_utf8_lossy(&r.body) } else { "null".into() };
-            let js = format!("window.__wlReply({i},{})", js_str(&body));
-            let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
-        });
+        let u = req.uri().to_string();
+        let origin = u.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default();
+        hear(req.body(), origin);
     })
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     _tab_id: u64,
@@ -168,7 +183,7 @@ fn with_bridge<'a>(
 
 /// Init-script flag telling defense.js to use the bridge.
 fn ipc_flag() -> &'static str {
-    if cfg!(target_os = "linux") { "window.WL_IPC=true;" } else { "" }
+    if cfg!(windows) { "" } else { "window.WL_IPC=true;" }
 }
 
 /// Where the web engine keeps its files. A private window's holds nothing about you (its
@@ -252,9 +267,21 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     let addons = PRIVATE_ADDONS.load(std::sync::atomic::Ordering::Relaxed);
     builder.with_browser_extensions_enabled(!private || addons).with_incognito(private && !addons).with_additional_browser_args(args)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     builder
+}
+/// macOS: the system decides where the engine keeps its files: in memory for a private window
+/// (each tab has its own cookies then). A copy with a data folder of its own gets a store of
+/// its own too (from macOS 14 on; before, they share one).
+#[cfg(target_os = "macos")]
+fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    use wry::WebViewBuilderExtDarwin;
+    let builder = builder.with_incognito(wl_demo::is_private());
+    match std::env::var_os("WOLFLITE_DATA_DIR").filter(|d| !d.is_empty()) {
+        Some(_) => builder.with_data_store_identifier(app_macos::store_id(&wl_demo::data_dir())),
+        None => builder,
+    }
 }
 
 fn attach<'a>(
@@ -306,7 +333,7 @@ impl TabEntry {
                 return;
             }
         }
-        #[cfg(target_os = "linux")] // (there is no other way there)
+        #[cfg(not(windows))] // (there is no other way there)
         self.guard.ran();
         let _ = self.webview.evaluate_script(js);
     }
@@ -441,6 +468,14 @@ fn main() {
     if private {
         wl_demo::go_private(opened_from, opener_channel);
         if args.iter().any(|a| a == "--tor") {
+            // (The engine can't be sent through it here yet. Better no window than one that
+            // only says so.)
+            #[cfg(target_os = "macos")]
+            {
+                eprintln!("WolfLite: there are no Tor windows on macOS yet");
+                std::process::exit(1);
+            }
+            #[cfg(not(target_os = "macos"))]
             wl_demo::tor::use_port(free_port());
         }
     }
@@ -573,6 +608,12 @@ fn main() {
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
 
+    #[cfg(target_os = "macos")]
+    {
+        app_macos::menu();
+        blocking_macos::set(wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
+    }
+
     toolbar::keep_checking(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
     let instead_channel = named("--instead-channel");
@@ -592,6 +633,8 @@ fn main() {
             }
             Event::UserEvent(C::ToolbarCheck) => {
                 for w in &mut wins {
+                    #[cfg(target_os = "macos")]
+                    w.tabs.values().for_each(|e| tab_macos::look(&e.webview));
                     let there = w.check_toolbar(false);
                     if !there {
                         continue;
@@ -644,6 +687,16 @@ fn main() {
                         server.window_closed(win);
                     }
                 }
+            }
+            // macOS: a link in another program, if WolfLite is the default browser.
+            #[cfg(target_os = "macos")]
+            Event::Opened { urls } => {
+                let Some(w) = wins.iter().max_by_key(|w| w.used) else { return };
+                for url in urls.iter().filter_map(|u| launch::asked(&[u.to_string()]).url) {
+                    server.open_in_new_tab(w.id, url);
+                }
+                w.window.set_minimized(false);
+                w.window.set_focus();
             }
             Event::UserEvent(C::Quit) => *control_flow = ControlFlow::Exit,
             Event::UserEvent(C::In { win, cmd }) => {
@@ -711,8 +764,8 @@ fn mouse_held() -> bool {
         // (a hidden copy is not what the mouse is used for)
         return !is_hidden() && [VK_LBUTTON, VK_RBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(b.0 as i32) } < 0);
     }
-    #[cfg(not(windows))]
-    false
+    #[cfg(target_os = "macos")]
+    app_macos::mouse_held()
 }
 
 /// The last one is what WolfLite ends with; what is open in it is there the next time.
@@ -872,6 +925,8 @@ impl Win {
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
             ONCE.call_once(|| downloads_linux::install(&chrome));
         }
+        #[cfg(target_os = "macos")]
+        app_macos::watch_keys(&chrome, state.proxy.clone());
         let made = open_tab(first, &url, &token, true, &window, &mut state).map_err(|e| e.to_string())?;
         let tabs = HashMap::from([(first, TabEntry::new(first, made))]);
         #[cfg(windows)]
@@ -924,8 +979,11 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     let (context, url) = (state.web_context.clone(), port::own_base() + "/chrome");
     let mut context = context.borrow_mut();
     let builder = engine(WebViewBuilder::with_web_context(&mut context));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     let builder = builder.with_url(&url);
+    // As the title bar of any other window: one press takes hold of it, also from behind.
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_accept_first_mouse(true);
     let chrome = attach(
         builder
             .with_focused(false)
@@ -935,6 +993,11 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         &state.container,
     )?;
     set_theme(wl_demo::Settings::load().theme, window, &chrome);
+    #[cfg(target_os = "macos")]
+    {
+        tab_macos::protect(&chrome);
+        chrome.load_url(&url)?;
+    }
     #[cfg(target_os = "linux")]
     {
         drag_linux::install(&chrome);
@@ -959,9 +1022,14 @@ fn page_script(unblocked: &[String]) -> String {
     packed!("defense.js").text().replace("/*OFF*/", &sites.join(","))
 }
 
-/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `with_bridge`.)
+/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `bridge`. macOS:
+/// only its own pages are told, for the same reason.)
 fn port_for_scripts() -> String {
-    if cfg!(target_os = "linux") { String::new() } else { format!("window.WL_PORT={PORT};") }
+    match std::env::consts::OS {
+        "linux" => String::new(),
+        "macos" => format!("if(location.origin===\"http://127.0.0.1:{PORT}\")window.WL_PORT={PORT};"),
+        _ => format!("window.WL_PORT={PORT};"),
+    }
 }
 
 /// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
@@ -975,17 +1043,20 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
-    #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
+    let builder = engine(WebViewBuilder::with_web_context(&mut context));
+    #[cfg(not(target_os = "macos"))] // (there it is loaded once tab_macos.rs is in place)
+    let builder = with_bridge(builder, id, state.proxy.clone(), guard.clone(), server.clone()).with_url(url);
+    #[cfg(windows)] // (elsewhere it is one of the things tab_events_linux.rs and tab_macos.rs look at)
     let builder = builder.with_navigation_handler(allowed);
+    #[cfg(target_os = "macos")]
+    let builder = tab_macos::with_downloads(builder);
     let webview = attach(
         builder
-            .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
             .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
-            .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs)
+            .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs, macOS: tab_macos.rs)
             .with_initialization_script(&page_script(&state.server.unblocked_sites()))
             .with_initialization_script(&packed!("dim.js").text())
             .with_initialization_script(&packed!("youtube.js").text())
@@ -1009,6 +1080,19 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         scheme_linux::install(&webview, url, &state.server);
         tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
+        tab_macos::install(&webview, tab_macos::Tab {
+            guard: guard.clone(),
+            hear: Box::new(bridge(id, state.proxy.clone(), guard.clone(), state.server.clone())),
+            open_tab: Box::new(move |url| opens.open_in_new_tab(win, url)),
+            moved: Box::new(move |url, visit| moves.page_loads(id, url, !visit)),
+            allowed: Box::new(allowed),
+        });
+        blocking_macos::install(&webview);
+        webview.load_url(url)?;
     }
     Ok((webview, guard))
 }
@@ -1089,7 +1173,9 @@ fn room_to_spare() -> bool {
         let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() && m.dwMemoryLoad < 75
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return app_macos::room_to_spare();
+    #[cfg(target_os = "linux")]
     {
         let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
         let kb = |name: &str| info.lines().find_map(|l| l.strip_prefix(name)?.trim().split(' ').next()?.parse::<u64>().ok()).unwrap_or(0);
@@ -1139,6 +1225,12 @@ fn set_theme(theme: wl_demo::Theme, window: &tao::window::Window, chrome: &wry::
         use wry::WebViewExtWindows;
         // All tabs share the engine's profile, and this is a setting of the profile.
         let _ = chrome.set_theme(match theme { System => wry::Theme::Auto, Light => wry::Theme::Light, Dark => wry::Theme::Dark });
+        window.set_theme(match theme { System => None, Light => Some(tao::window::Theme::Light), Dark => Some(tao::window::Theme::Dark) });
+    }
+    // The pages follow the window they are in.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = chrome;
         window.set_theme(match theme { System => None, Light => Some(tao::window::Theme::Light), Dark => Some(tao::window::Theme::Dark) });
     }
     #[cfg(target_os = "linux")]
@@ -1455,6 +1547,12 @@ fn handle_command(
                 },
             }
         }
+        #[cfg(target_os = "macos")]
+        C::Shortcut { key } if key.starts_with("page:") => {
+            if let Some(e) = tabs.get(&state.active) {
+                tab_macos::act(&e.webview, &e.guard, &key[5..]);
+            }
+        }
         wl_demo::ShellCommand::Shortcut { key } => {
             // Ctrl+L puts the cursor in the address bar, which is in the toolbar's webview.
             if key == "l" {
@@ -1615,6 +1713,8 @@ fn handle_command(
             // (Windows asks for each request anyway.)
             #[cfg(target_os = "linux")]
             blocking_linux::set(&engine_dir(wl_demo::is_private()), wl_demo::blocking::webkit_rules(&state.server.unblocked_sites()));
+            #[cfg(target_os = "macos")]
+            blocking_macos::set(wl_demo::blocking::webkit_rules(&state.server.unblocked_sites()));
         }
 
         C::PrivateWindow { url, tor, instead } => {
@@ -1655,6 +1755,9 @@ fn handle_command(
         }
 
         wl_demo::ShellCommand::WindowDrag => {
+            #[cfg(target_os = "macos")]
+            app_macos::drag(chrome);
+            #[cfg(not(target_os = "macos"))]
             let _ = window.drag_window();
         }
 
