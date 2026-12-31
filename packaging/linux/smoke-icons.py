@@ -63,6 +63,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         code, more, kind = 200, {}, "text/html; charset=utf-8"
         if u.path == "/redirect":
             out, code, more = b"", 302, {"Location": dict(parse_qsl(u.query))["to"]}
+        elif u.path == "/favicon.ico" and ".hop." in host:
+            out, kind = FILES["/bomb.svg"], "image/svg+xml"
         elif u.path == "/favicon.ico" and host.startswith("none."):
             out, code = b"", 404
         elif u.path in FILES or u.path.startswith("/flip/"):
@@ -103,7 +105,11 @@ P |= {
     "/png": link("/green.png"), "/shortcut": '<link rel="Shortcut Icon" href="/green.png">',
     "/several": link("/red16.png", 'sizes="16x16"') + link("/blue.svg", 'type="image/svg+xml" sizes="any"') + link("/yellow256.png", 'sizes="256x256"'),
     "/sizes": link("/red16.png", 'sizes="16x16"') + link("/cyan32.png", 'sizes="32x32"') + link("/yellow256.png", 'sizes="256x256"') + '<link rel="apple-touch-icon" href="/red16.png" sizes="32x32">',
-    "/none": "<p>none", "/gone": link("/not-there.png"), "/huge": link("/huge.png"),
+    "/none": "<p>none", "/gone": link("/not-there.png"), "/next": link("/red16.png", 'sizes="16x16"') + link("/cyan32.png", 'sizes="32x32"') + link("/not-there.svg"), "/next-kind": link("data:image/avif;base64,AAAA", 'sizes="32x32"') + link("/yellow256.png"),
+    "/body": link("/green.png") + "<p>x<script>setTimeout(()=>{const l=document.createElement('link');l.rel='icon';l.href='/blue.svg';document.body.append(l);setTimeout(()=>{l.href='/x.svg';l.href='/cyan32.png';document.querySelector('link').remove()},4000)},6000)</script>",
+    "/head": link("/green.png") + "<script>setTimeout(()=>{const h=document.createElement('head');h.innerHTML='<link rel=icon href=/yellow256.png>';document.head.replaceWith(h)},4000)</script>",
+    "/soon": link("/green.png", "id=i") + "<script>addEventListener('DOMContentLoaded',()=>setTimeout(()=>{i.href='/cyan32.png'},50))</script>",
+    "/hop": "<script>setTimeout(()=>{const n=+location.hostname.match(/^h(\\d+)/)[1];location.href=location.href.replace(/h\\d+/,'h'+(n+1))},6000)</script>", "/huge": link("/huge.png"),
     "/swap": link("/green.png", "id=i") + "<script>setTimeout(()=>{i.href='/cyan32.png'},4000)</script>",
     "/app": link("/green.png", "id=i") + "<script>setTimeout(()=>{history.pushState(0,'','/app/next');i.remove();document.head.insertAdjacentHTML('beforeend','<link rel=icon href=/yellow256.png>')},4000)</script>",
     "/data": link("data:image/svg+xml," + quote(SVG), "id=i"),
@@ -139,7 +145,7 @@ json.dump({"remember_tabs": True, "restore_tabs": True, "update_check": False}, 
 env = {k: v for k, v in os.environ.items() if k not in ("WOLFLITE_PORT", "WOLFLITE_HIDDEN") and "proxy" not in k.lower()}
 env |= {"HOME": T + "/home", "XDG_CACHE_HOME": T + "/cache", "XDG_RUNTIME_DIR": T + "/run", "TMPDIR": T + "/tmp", "WOLFLITE_DATA_DIR": DATA, "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
         "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
-env.pop("XDG_DATA_HOME", None)
+env["XDG_DATA_HOME"] = T + "/home/share"
 
 
 def free_port():
@@ -214,6 +220,11 @@ def shown():
         tuple(int(c > (max(r, g, b) + min(r, g, b)) / 2) for c in (r, g, b)), "") if max(r, g, b) - min(r, g, b) > 90 else ""
 
 
+def sites_list():
+    """Where WebKit writes down which sites want encryption (HSTS), for all windows."""
+    return [os.path.join(d, f) for d, _, fs in os.walk(T + "/home") for f in fs if f.startswith("hsts")]
+
+
 def left_behind(*where):
     r = subprocess.run(["grep", "-rlaE", f"{MARK}|marked-onion|/declared-in-private", *(f"{T}/{d}" for d in where)], capture_output=True, text=True)
     return r.stdout.split()
@@ -227,8 +238,12 @@ try:
     for f in [*old, kept]:
         os.makedirs(os.path.dirname(f), exist_ok=True)
         open(f, "w").write("x")
+    hsts = f"{T}/home/share/{NAME}/hsts-storage.sqlite"
+    os.makedirs(os.path.dirname(hsts))
+    open(hsts, "w").write(MARK)
     app = App()
     check("WolfLite starts", app.up)
+    check("... and so is the list of sites they shared, and there is a new one", until(lambda: os.path.exists(hsts), 5) and not left_behind("home"), sites_list())
     check("the cache that private windows once shared is removed", not any(map(os.path.exists, old)) and os.path.exists(kept))
 
     # ------------------------------------------------------------ the declared icon is shown
@@ -239,7 +254,8 @@ try:
     shot("favicon")
     showing = lambda url, color, seconds=12: (app.go(t, url), until(lambda: app.tab(t).get("url") == url, 5), until(lambda: shown() == color, seconds))[-1]
     for path, color, what in [("/png", "green", "a declared PNG"), ("/several", "blue", "of several, the SVG (with a viewBox only)"), ("/shortcut", "green", '"shortcut icon"'), ("/sizes", "cyan", "without an SVG the one of 32 px"),
-                              ("/data", "blue", "a data: address"), ("/gone", "magenta", "a declared one that isn't there: /favicon.ico"), ("/huge", "magenta", "one that is too big: the same")]:
+                              ("/data", "blue", "a data: address"), ("/gone", "magenta", "a declared one that isn't there: /favicon.ico"),
+                              ("/next", "cyan", "the best isn't there: the next best"), ("/next-kind", "yellow", "one of a kind that isn't accepted: the next best"), ("/huge", "magenta", "one that is too big: the same")]:
         check(what, showing(W + path, color), (shown(), app.icons(t)))
         shot(path[1:])
     showing(W + "/png", "green")
@@ -250,6 +266,17 @@ try:
     check("a page's icon before it changes", showing(W + "/swap", "green", 3.5), shown())
     check("... and after", until(lambda: shown() == "cyan", 12), (shown(), app.icons(t)))
     check("an app that goes to another view", showing(W + "/app", "green", 3.5) and until(lambda: app.tab(t).get("url") == W + "/app/next" and shown() == "yellow", 12), (shown(), app.tab(t)))
+    check("one that is added to the body later", showing(named("body") + "/body", "green", 5) and until(lambda: shown() == "blue", 10), (shown(), app.icons(t)))
+    check("... and then changed", until(lambda: shown() == "cyan", 10), (shown(), app.icons(t)))
+    check("one in a head that is put in place of the first", showing(named("head") + "/head", "green", 3.5) and until(lambda: shown() == "yellow", 10), (shown(), app.icons(t)))
+    late = []
+    for n in range(4):
+        app.go(t, named(f"soon{n}") + "/soon")
+        until(lambda: app.tab(t).get("url") == named(f"soon{n}") + "/soon", 8)
+        late.append(bool(until(lambda: shown() == "cyan", 3)))
+    check("an icon that a script swaps right after loading is there within 3 s", all(late), late)
+    showing(W + "/app", "green")
+    until(lambda: shown() == "yellow", 12)
     showing(W + "/png", "green")
     app.api("/api/tabs/action?action=back")
     check("going back to it", until(lambda: shown() == "yellow", 12), (shown(), app.icons(t)))
@@ -349,6 +376,21 @@ try:
     check("... without that icon", app.icons(n) == [] or not lost, (app.icons(n), lost))
     print(f"      (the toolbar was replaced {lost} times)")
     shot("bomb")
+    # ... and again under ever new names: at most one more time, then there are no icons for a while
+    app.close(n)
+    n = app.open(f"http://h0.hop.localhost:{PORT}/hop")
+    until(lambda: any(h.startswith("h0.hop") and p == "/favicon.ico" for h, p in asked), 15)
+    time.sleep(45)
+    lost = app.said().count("toolbar was gone")
+    works = []
+    for _ in range(8):
+        app.api(f"/api/tabs/activate?id={n}")
+        time.sleep(4)
+        works.append(bool(click_works()))
+    check("a page that goes from name to name with such an icon: the toolbar keeps working", all(works) and app.said().count("toolbar was gone") == lost, (works, lost, app.said()[-500:]))
+    hops = {h for h, p in asked if ".hop." in h and p == "/hop"}
+    check("... while it does", len(hops) >= 8 and app.icons(n) == [], (len(hops), app.icons(n)))
+    print(f"      (the toolbar was replaced {lost} times in all)")
     app.end()
 
     # ------------------------------------------------------------ private windows leave nothing behind
@@ -360,10 +402,11 @@ try:
             left = left_behind("home", "cache", "data", "run", "tmp")
             if left: break
         check(what + ": nothing is left after it closed", not left, left)
+        check("... and it wrote no list of sites where other windows have theirs", not sites_list(), sites_list())
 
     for f in (DATA + "/tabs.json", DATA + "/history.json"):
         if os.path.exists(f): os.remove(f)
-    for d in (f"{T}/cache/{NAME}", DATA + "/webview"):
+    for d in (f"{T}/cache/{NAME}", f"{T}/home/share/{NAME}", DATA + "/webview"):
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(T + "/run/wolflite-private-4194999/cache")  # (of one that crashed: no process has that number)
     P["/declared-in-private"] = link("/green.png?/declared-in-private")

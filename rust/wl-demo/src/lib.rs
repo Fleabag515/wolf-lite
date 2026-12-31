@@ -635,10 +635,7 @@ pub struct Components {
     ready_tab: Mutex<std::collections::HashMap<u64, u64>>,
     /// What was blocked on the page in each tab (popups.rs).
     blocked: Mutex<std::collections::HashMap<u64, popups::Blocked>>,
-    /// The sites whose icons the toolbar was given lately, and when; and those whose icons it
-    /// gets no more.
-    icons_given: Mutex<Vec<(Instant, String)>>,
-    icons_barred: Mutex<std::collections::HashSet<String>>,
+    icon_watch: Mutex<tab_icon::Watch>,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -740,8 +737,7 @@ impl Components {
             addons: if is_private() && cfg!(windows) && tor::port().is_none() { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             blocked: Default::default(),
-            icons_given: Default::default(),
-            icons_barred: Default::default(),
+            icon_watch: Default::default(),
             news: Default::default(),
             start_url: start_url.to_string(),
             old_ports,
@@ -1181,31 +1177,29 @@ impl Components {
         }
     }
 
-    /// The page at `page`, in this tab, declares this icon (empty: none). Is that news for the
-    /// toolbar? Both come from the web engine: `page` can be relied on, `icon` can't at all.
+    /// The page at `page`, in this tab, declares this icon (empty: none; or, on a second line, also
+    /// the next best). Is that news for the toolbar? Both come from the web engine: `page` can be relied on, `icon` can't at all.
     fn page_icon(&self, tab_id: u64, page: &str, icon: &str) -> bool {
         let Some(site) = tab_icon::origin_of(page).filter(|s| Some(s) != tab_icon::origin_of(&self.start_url).as_ref()) else { return false };
         // The toolbar has no blocker of its own: this must not become a way around it.
         let stopped = |i: &str| !i.starts_with("data:") && blocking::stops(i, page, false) && !self.blocking_disabled_for(page);
-        let icon = Some(icon).filter(|i| i.len() <= tab_icon::PICTURE_MAX).and_then(|i| tab_icon::icon_address(page, i, tor::port().is_some())).filter(|i| !stopped(i));
+        let icon = tab_icon::icon_addresses(page, icon, tor::port().is_some(), |i| !stopped(i));
         let mut tabs = self.tabs.lock().unwrap();
         // (a page that is gone may still be heard)
         let tab = tabs.iter_mut().find(|t| t.id == tab_id).filter(|t| tab_icon::origin_of(&t.url).as_ref() == Some(&site));
-        tab.is_some_and(|t| t.site_icon.set(site, icon, Instant::now()))
+        tab.is_some_and(|t| t.site_icon.set(site, icon.as_deref(), Instant::now()))
     }
 
-    /// The site in a tab, and the addresses to try for its icon, the best first.
-    fn icons_for(&self, tab_id: u64) -> (String, Vec<String>) {
+    /// The site in a tab, the addresses to try for its icon, the best first, and in how many
+    /// seconds to ask again (0: not needed).
+    fn icons_for(&self, tab_id: u64) -> (String, Vec<String>, u64) {
         let known = self.tabs.lock().unwrap().iter().find(|t| t.id == tab_id).and_then(|t| Some((tab_icon::origin_of(&t.url)?, t.site_icon.clone())));
         let Some((site, icon)) = known.filter(|(s, _)| Some(s) != tab_icon::origin_of(&self.start_url).as_ref()) else { return Default::default() };
-        if self.icons_barred.lock().unwrap().contains(&site) {
-            return (site, Vec::new());
+        if let Some(wait) = self.icon_watch.lock().unwrap().ask(&site, Instant::now()) {
+            return (site, Vec::new(), wait.as_secs() + 1);
         }
-        let mut given = self.icons_given.lock().unwrap();
-        given.retain(|(t, s)| *s != site && t.elapsed() < ICON_SUSPECT);
-        given.push((Instant::now(), site.clone()));
         let icons = icon.candidates(&site, tor::port().is_some());
-        (site, icons)
+        (site, icons, 0)
     }
 
     /// Record a visit. `title` is the page's title when it is already known, else the address.
@@ -1723,10 +1717,6 @@ fn quarantine(path: &std::path::Path, why: &str) {
     }
 }
 
-/// How long after it was given a site's icon the toolbar may have been lost because of that:
-/// a small picture can take minutes to draw.
-const ICON_SUSPECT: Duration = Duration::from_secs(120);
-
 /// The port of the WolfLite that a private window was opened from; 0 in any other window.
 /// A private window is a process of its own. It has your settings and bookmarks, starts
 /// without your history, tabs and add-ons, and writes nothing down.
@@ -2221,8 +2211,8 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // ?id=TAB: what the toolbar loads as its icon. The addresses are the website's choice, only
         // looked through by tab_icon.rs: they may be the src of an <img> and nothing else.
         "/api/tabs/icon" => {
-            let (site, icons) = comps.icons_for(query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0));
-            json_ok(serde_json::json!({ "site": site, "icons": icons }))
+            let (site, icons, wait) = comps.icons_for(query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0));
+            json_ok(serde_json::json!({ "site": site, "icons": icons, "wait": wait }))
         }
 
         // Tabs you can get back: closed ones, and the ones from last time.
@@ -3085,17 +3075,15 @@ impl ServerHandle {
         self.comps.touch();
     }
     /// The page in a tab says what its icon is (icon.js). `page`: an address of the site it is
-    /// from, which only the shell can say. `icon`: empty if it declares none.
+    /// from, which only the shell can say. `icon`: empty if it declares none; one a line.
     pub fn page_icon(&self, tab_id: u64, page: &str, icon: &str) {
         if self.comps.page_icon(tab_id, page, icon) {
             self.comps.touch();
         }
     }
-    /// The toolbar hung or crashed and gets replaced. If an icon was the reason, the new one
-    /// would go the same way: those it was given lately are not loaded again.
+    /// The toolbar hung or crashed and gets replaced.
     pub fn toolbar_lost(&self) {
-        let given = std::mem::take(&mut *self.comps.icons_given.lock().unwrap());
-        self.comps.icons_barred.lock().unwrap().extend(given.into_iter().filter(|(t, _)| t.elapsed() < ICON_SUSPECT).map(|(_, s)| s));
+        self.comps.icon_watch.lock().unwrap().toolbar_lost(Instant::now());
     }
     /// A link that opens a new window.
     /// (The shell only passes on one to WolfLite's own pages if it is in one of them.)
@@ -3404,7 +3392,7 @@ pub(crate) mod tests {
         let icons = || ask(&format!("/api/tabs/icon?id={id}"));
         let news = || *server.comps.news.0.lock().unwrap();
         let usual = "https://a.test/favicon.ico";
-        assert_eq!((number(), icons()), (None, serde_json::json!({ "site": "https://a.test", "icons": [usual] })));
+        assert_eq!((number(), icons()), (None, serde_json::json!({ "site": "https://a.test", "icons": [usual], "wait": 0 })));
 
         // Only for the tab it is in, and only from the page that is there now.
         let before = news();
@@ -3423,7 +3411,7 @@ pub(crate) mod tests {
         server.page_loads(id, "https://a.test/other#x", true);
         assert_eq!(number(), first);
         server.page_loads(id, "https://b.test/", true);
-        assert_eq!((number(), icons()), (None, serde_json::json!({ "site": "https://b.test", "icons": ["https://b.test/favicon.ico"] })));
+        assert_eq!((number(), icons()), (None, serde_json::json!({ "site": "https://b.test", "icons": ["https://b.test/favicon.ico"], "wait": 0 })));
         server.page_loads(id, "https://a.test/", true);
         assert_eq!(number(), first);
 
@@ -3438,6 +3426,10 @@ pub(crate) mod tests {
         server.page_icon(id, "https://a.test", ad);
         assert_eq!(icons()["icons"], serde_json::json!([ad, usual]));
 
+        // The next best is there too, if it may be.
+        server.page_icon(id, "https://a.test", "https://cdn.test/gone.svg\nhttps://cdn.test/32.png");
+        assert_eq!(icons()["icons"], serde_json::json!(["https://cdn.test/gone.svg", "https://cdn.test/32.png", usual]));
+
         // The state stays small.
         let id2 = ask("/api/tabs/new?url=https%3A%2F%2Fc.test%2F")["tab_id"].as_u64().unwrap();
         server.page_icon(id2, "https://c.test", "data:image/png,PICTURE");
@@ -3446,12 +3438,12 @@ pub(crate) mod tests {
 
         // After the toolbar was lost, a site whose icon it had just been given gets none.
         server.toolbar_lost();
-        assert_eq!(icons(), serde_json::json!({ "site": "https://a.test", "icons": [] }));
+        assert_eq!(icons(), serde_json::json!({ "site": "https://a.test", "icons": [], "wait": 600 }));
         assert_eq!(ask(&format!("/api/tabs/icon?id={id2}"))["icons"], serde_json::json!(["data:image/png,PICTURE", "https://c.test/favicon.ico"]));
 
         // (no website: none)
-        assert_eq!(ask("/api/tabs/icon?id=1"), serde_json::json!({ "site": "", "icons": [] }));
-        assert_eq!(ask("/api/tabs/icon"), serde_json::json!({ "site": "", "icons": [] }));
+        assert_eq!(ask("/api/tabs/icon?id=1"), serde_json::json!({ "site": "", "icons": [], "wait": 0 }));
+        assert_eq!(ask("/api/tabs/icon"), serde_json::json!({ "site": "", "icons": [], "wait": 0 }));
     }
 
     #[test]

@@ -342,7 +342,7 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
 | `smoke-icons.py` | Tabs show the icon their page declares; no page can misuse that; nothing of private windows is left on disk or goes around Tor |
 
-**Icons in tabs** (all systems): `wolf-shell/assets/icon.js` in the page says which one it declares, `wl-demo/src/tab_icon.rs` decides whether that address may be loaded, and `setFav` in `chrome.html` asks `/api/tabs/icon` for it and draws it; a site whose icon made the toolbar hang gets none until WolfLite ends.
+**Icons in tabs** (all systems): `wolf-shell/assets/icon.js` in the page says which one it declares, `wl-demo/src/tab_icon.rs` decides whether that address may be loaded, and `setFav` in `chrome.html` asks `/api/tabs/icon` for it and draws it; icons that hold up the toolbar for more than a moment are not loaded again for ten minutes, or, if it had to be replaced twice, those of all sites for an hour (`lookAtClock` there, `Watch` in `tab_icon.rs`). Linux: running `icon.js` as the page begins to load makes the page count as clicked from then on (`navigator.userActivation.hasBeenActive`; before, once it had loaded). WebKit does that for every script a browser runs in a page; there is no way to say otherwise, and adding the script to the page's own would have pop-up windows speak for the tab.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

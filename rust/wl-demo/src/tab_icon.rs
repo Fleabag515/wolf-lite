@@ -2,14 +2,15 @@
 //!
 //! What a page declares is not to be trusted. The toolbar loads the picture, and the toolbar
 //! may do what no page may, so only addresses that the page could be expected to use get that
-//! far ([`icon_address`]), and only so many of them ([`TabIcon::set`]).
+//! far ([`icon_address`]), and only so many of them ([`TabIcon::set`]). A picture that holds up the
+//! toolbar isn't loaded again soon ([`Watch`]).
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-/// The longest addresses accepted, in bytes. (icon.js knows them too.)
+/// The longest addresses accepted, in bytes. (icon.js knows them too, and the kinds of pictures.)
 pub const PICTURE_MAX: usize = 100 * 1024;
 const ADDRESS_MAX: usize = 2048;
 
@@ -123,13 +124,68 @@ pub fn icon_address<'a>(page: &str, icon: &'a str, tor: bool) -> Option<&'a str>
     (ok && secret).then_some(icon)
 }
 
+/// Those of `icons`, one a line, the best first, that the page at `page` may have and that are
+/// `fine`, in the same form. (Two: if one isn't there, the next best may be.)
+pub fn icon_addresses(page: &str, icons: &str, tor: bool, fine: impl Fn(&str) -> bool) -> Option<String> {
+    let all: Vec<&str> = icons.split('\n').take(2).filter_map(|i| icon_address(page, i, tor)).filter(|i| fine(i)).collect();
+    (!all.is_empty()).then(|| all.join("\n"))
+}
+
+/// How long after it was given a site's icon the toolbar may have been lost because of that:
+/// a small picture can take minutes to draw.
+const SUSPECT: Duration = Duration::from_secs(120);
+/// So long there are no icons for the sites that may have been the reason. (One of them was, at
+/// most. The others get theirs back.)
+const BARRED: Duration = Duration::from_secs(10 * 60);
+/// If it is lost again within the first time, a site may be hiding behind ever new names: then
+/// no website has an icon for the second.
+const AGAIN: Duration = Duration::from_secs(2 * 60 * 60);
+const NONE_AT_ALL: Duration = Duration::from_secs(60 * 60);
+
+/// Keeps icons from making the toolbar unusable again and again.
+#[derive(Default)]
+pub struct Watch {
+    /// The sites whose icons the toolbar was given lately.
+    given: Vec<(Instant, String)>,
+    /// The sites that have none, and until when; and until when none has one.
+    barred: Vec<(Instant, String)>,
+    all_barred: Option<Instant>,
+    lost: Option<Instant>,
+}
+
+impl Watch {
+    /// The toolbar wants the icon of this site. Some: not before so long.
+    pub fn ask(&mut self, site: &str, now: Instant) -> Option<Duration> {
+        self.barred.retain(|(until, _)| *until > now);
+        let until = self.barred.iter().filter(|(_, s)| s == site).map(|(until, _)| *until).chain(self.all_barred).max();
+        let wait = until.map(|u| u.saturating_duration_since(now)).filter(|w| !w.is_zero());
+        if wait.is_none() {
+            self.given.retain(|(t, s)| s != site && now.saturating_duration_since(*t) < SUSPECT);
+            self.given.push((now, site.to_string()));
+        }
+        wait
+    }
+
+    /// The toolbar hung or crashed. If an icon was the reason, the next one would go the same way.
+    pub fn toolbar_lost(&mut self, now: Instant) {
+        let suspects: Vec<_> = std::mem::take(&mut self.given).into_iter().filter(|(t, _)| now.saturating_duration_since(*t) < SUSPECT).collect();
+        if suspects.is_empty() {
+            return;
+        }
+        if self.lost.replace(now).is_some_and(|t| now.saturating_duration_since(t) < AGAIN) {
+            self.all_barred = Some(now + NONE_AT_ALL);
+        }
+        self.barred.extend(suspects.into_iter().map(|(_, s)| (now + BARRED, s)));
+    }
+}
+
 /// The icon of the site in a tab. It goes with the site: for any other, there is none.
 #[derive(Clone, Debug, Default)]
 pub struct TabIcon {
     /// As [`origin_of`] says.
     site: String,
-    /// What the page declares, if that may be used. (The tabs are copied all the time, and
-    /// this can be long.)
+    /// What the page declares, if that may be used, as [`icon_addresses`] says. (The tabs are
+    /// copied all the time, and this can be long.)
     address: Option<Arc<str>>,
     /// Another number for each change.
     mark: u64,
@@ -160,7 +216,7 @@ impl TabIcon {
     /// For a tab that comes back, with what was written down for it (which can be anything).
     pub fn remembered(url: &str, icon: &str) -> Self {
         let Some(site) = origin_of(url) else { return Self::default() };
-        let address = icon_address(url, icon, crate::tor::port().is_some()).map(Into::into);
+        let address = icon_addresses(url, icon, crate::tor::port().is_some(), |_| true).map(Into::into);
         TabIcon { site, address, mark: next_mark(), left: None }
     }
 
@@ -169,15 +225,15 @@ impl TabIcon {
         (self.mark != 0 && origin_of(url).as_ref() == Some(&self.site)).then_some(self.mark)
     }
 
-    /// What to write down for the page at `url`: an address, never a whole picture.
+    /// What to write down for the page at `url`: addresses, never a whole picture.
     pub fn to_remember(&self, url: &str) -> String {
-        let address = self.address.as_deref().filter(|a| a.starts_with("http") && self.mark_at(url).is_some());
-        address.unwrap_or_default().to_string()
+        let all = self.address.as_deref().filter(|_| self.mark_at(url).is_some()).unwrap_or_default();
+        all.split('\n').filter(|a| a.starts_with("http")).collect::<Vec<_>>().join("\n")
     }
 
     /// The addresses to try for the page of `site`, the best first.
     pub fn candidates(&self, site: &str, tor: bool) -> Vec<String> {
-        let mut all: Vec<String> = self.address.iter().filter(|_| self.site == site).map(|a| a.to_string()).collect();
+        let mut all: Vec<String> = self.address.iter().filter(|_| self.site == site).flat_map(|a| a.split('\n')).map(Into::into).collect();
         let usual = format!("{site}/favicon.ico");
         if icon_address(site, &usual, tor).is_some() && !all.contains(&usual) {
             all.push(usual);
@@ -309,6 +365,45 @@ mod tests {
         // That there is none is news too, the first time.
         let mut none = TabIcon::default();
         assert!(none.mark_at("https://a.test/").is_none() && none.set(site(), None, t) && !none.set(site(), None, t));
+    }
+
+    #[test]
+    fn a_page_can_have_a_next_best_icon() {
+        let good = |icons: &str| icon_addresses(SITE, icons, false, |i| !i.contains("ads"));
+        assert_eq!(good("https://a.test/1\nhttps://a.test/2\nhttps://a.test/3").as_deref(), Some("https://a.test/1\nhttps://a.test/2"));
+        assert_eq!(good("javascript:x\nhttps://a.test/2").as_deref(), Some("https://a.test/2"));
+        assert_eq!(good("https://ads.test/1\nhttps://a.test/2").as_deref(), Some("https://a.test/2"));
+        assert_eq!((good(""), good("\n"), good("x\nhttps://127.0.0.1/")), (None, None, None));
+        let mut i = TabIcon::default();
+        i.set("https://a.test".into(), Some("https://a.test/1\nhttps://a.test/favicon.ico"), Instant::now());
+        assert_eq!(i.candidates("https://a.test", false), ["https://a.test/1", "https://a.test/favicon.ico"], "none of them twice");
+        i.set("https://a.test".into(), Some("data:image/png,x\nhttps://a.test/2"), Instant::now());
+        assert_eq!(i.to_remember("https://a.test/"), "https://a.test/2");
+        assert_eq!(TabIcon::remembered("https://a.test/", "https://a.test/1\nfile:///x").candidates("https://a.test", false), ["https://a.test/1", "https://a.test/favicon.ico"]);
+    }
+
+    #[test]
+    fn an_icon_that_costs_the_toolbar_is_not_loaded_again_soon() {
+        let (mut w, t) = (Watch::default(), Instant::now());
+        let after = |s: u64| t + Duration::from_secs(s);
+        w.toolbar_lost(t);
+        assert!(w.lost.is_none(), "no icon was the reason");
+        assert!(w.ask("https://long-ago.test", t).is_none() && w.ask("https://bad.test", after(100)).is_none() && w.ask("https://calm.test", after(101)).is_none());
+        w.toolbar_lost(after(130));
+        assert_eq!(w.ask("https://bad.test", after(131)), Some(Duration::from_secs(599)));
+        assert!(w.ask("https://long-ago.test", after(131)).is_none() && w.ask("https://calm.test", after(131)).is_some());
+        // One that had nothing to do with it gets its icon back.
+        assert!(w.ask("https://calm.test", after(731)).is_none());
+        // Lost again: under a new name, perhaps. Now there are none for an hour ...
+        assert!(w.ask("https://h2.bad.test", after(740)).is_none());
+        w.toolbar_lost(after(750));
+        assert_eq!(w.ask("https://h3.bad.test", after(750)), Some(Duration::from_secs(3600)));
+        w.toolbar_lost(after(760));
+        assert_eq!(w.ask("https://h3.bad.test", after(760)), Some(Duration::from_secs(3590)), "that was no icon");
+        assert!(w.ask("https://h3.bad.test", after(4351)).is_none());
+        // ... and each further time costs another hour, at once.
+        w.toolbar_lost(after(4360));
+        assert!(w.ask("https://calm.test", after(4361)).is_some());
     }
 
     #[test]

@@ -945,6 +945,9 @@ impl Win {
         if if crashed { self.watch.crashed() } else { self.watch.is_gone() } {
             eprintln!("WolfLite: the toolbar was gone; making another one");
             self.state.server.toolbar_lost();
+            // (By itself a process that hangs goes on for minutes after its page is closed.)
+            #[cfg(target_os = "linux")]
+            webkit2gtk::WebViewExt::terminate_web_process(&wry::WebViewExtUnix::webview(&self.chrome));
             (self.state.overlay, self.state.overlay_h) = (None, 0);
             match make_toolbar(&self.window, &mut self.state) {
                 Ok(new) => self.chrome = new,

@@ -10,17 +10,17 @@ const src = fs.readFileSync(path.join(__dirname, "..", "assets", "icon.js"), "ut
 function page(links, { href = "https://a.test/x", frame = false, windows = false, readyState = "complete" } = {}) {
   const said = [], events = {}, timers = [], u = new URL(href);
   const on = (name, f) => (events[name] ||= []).push(f);
-  const p = { said, links, now: 1000, changed: null };
+  const p = { said, links, now: 1000, changed: null, observed: new Map() };
   // What the DOM gives for <link rel sizes type media href>
-  const dom = (l) => ({ rel: "icon", type: "", media: "", ...l, href: new URL(l.href, href).href, getAttribute: (n) => l[n] ?? null });
+  const dom = (l) => l.dom ||= ({ rel: "icon", type: "", media: "", ...l, href: new URL(l.href, href).href, getAttribute: (n) => l[n] ?? null });
   const to = { postMessage: (m) => said.push(m) };
   const ctx = {
     document: {
-      readyState, head: {}, addEventListener: on,
+      readyState, head: { is: "head" }, body: { is: "body" }, documentElement: { is: "html" }, addEventListener: on,
       querySelectorAll: (q) => (assert.strictEqual(q, "link[rel][href]"), p.links.map(dom)),
     },
     location: { protocol: u.protocol, origin: u.origin }, performance: { now: () => p.now },
-    MutationObserver: class { constructor(f) { p.changed = f; } observe(_, o) { p.observed = o; } },
+    MutationObserver: class { constructor(f) { p.changed = f; } observe(e, o) { p.observed.set(e, o); } },
     matchMedia: (m) => ({ matches: m === "(prefers-color-scheme: light)" }),
     addEventListener: on,
     setTimeout: (f, ms, ...a) => timers.push({ at: p.now + ms, f: () => f(...a) }),
@@ -67,7 +67,8 @@ test("what is an icon and what isn't", () => {
 });
 
 test("one that would be refused is passed over", () => {
-  for (const href of ["http://a.test/i.svg", "javascript:x", "blob:https://a.test/1", "file:///i.svg", "data:text/html,x", "data:image/svg+xml," + "x".repeat(102400), "/" + "x".repeat(2048) + ".svg"]) {
+  for (const kind of ["png", "jpeg", "gif", "webp", "x-icon", "svg+xml"]) assert.strictEqual(picks([{ href: `data:image/${kind},x` }]), `data:image/${kind},x`);
+  for (const href of ["data:image/avif;base64,x", "data:image/svg+xmlx,x", "data:image/png", "http://a.test/i.svg", "javascript:x", "blob:https://a.test/1", "file:///i.svg", "data:text/html,x", "data:image/svg+xml," + "x".repeat(102400), "/" + "x".repeat(2048) + ".svg"]) {
     assert.strictEqual(picks([{ href: "/ok.png" }, { href, type: "image/svg+xml" }]), A + "/ok.png", href.slice(0, 30));
     assert.strictEqual(picks([{ href }]), "");
   }
@@ -91,7 +92,10 @@ test("at the beginning, at the end, and when the page is back", () => {
   p.fire("load");
   p.fire("pageshow");
   assert.strictEqual(p.said.length, 3);
-  assert.deepStrictEqual([...p.observed.attributeFilter], ["href", "rel", "sizes", "type", "media"]);
+  const { document } = p.ctx, seen = (e) => p.observed.get(e);
+  assert.deepStrictEqual([...seen(document.head).attributeFilter], ["href", "rel", "sizes", "type", "media"]);
+  assert.ok(seen(document.head).subtree && seen(document.body).childList && !seen(document.body).subtree);
+  assert.ok(seen(p.links[0].dom).attributes, "the icon itself, wherever it is");
   p.run();   // (the shell runs it again after going back)
   assert.strictEqual(p.said.length, 4, "it says it once more, and isn't there twice");
   p.fire("pageshow");
@@ -113,11 +117,44 @@ test("a page that changes its icon all the time", () => {
   let n = 0;
   const change = () => { p.links = [{ href: `/${++n}.png` }]; p.changed(); };
   for (let i = 0; i < 100; i++) p.wait(10, i % 10 ? change : null);   // for one second
-  assert.strictEqual(p.said.length, 1, "after 300 ms");
+  assert.strictEqual(p.said.length, 3, "the first three, after 300 ms each");
   p.wait(20000);
-  assert.strictEqual(p.said.length, 2, "and the last one 5 s later");
-  assert.strictEqual(p.said[1], `wlicon${A}\n${A}/${n}.png`);
+  assert.strictEqual(p.said.length, 4, "and the last one some 5 s later");
+  assert.strictEqual(p.said[3], `wlicon${A}\n${A}/${n}.png`);
   p.changed();
   p.wait(20000);
-  assert.strictEqual(p.said.length, 2, "something else in the head changed");
+  assert.strictEqual(p.said.length, 4, "something else in the head changed");
+  for (let i = 0; i < 60000; i++) p.wait(1, i % 10 ? null : change);   // for a minute
+  assert.ok(p.said.length > 14 && p.said.length <= 4 + 3 + 12, `${p.said.length - 4} in a minute`);
+});
+
+test("an icon that a script swaps right after loading is not late", () => {
+  const p = page([{ href: "/1.png" }], { readyState: "loading" });
+  p.fire("DOMContentLoaded");
+  p.wait(50);
+  p.links = [{ href: "/2.png" }];
+  p.changed();
+  p.fire("load");
+  p.links = [{ href: "/3.png" }];
+  p.changed();
+  p.wait(301);
+  assert.strictEqual(p.said.at(-1), `wlicon${A}\n${A}/3.png`);
+});
+
+test("another head is looked at as well", () => {
+  const p = page([]);
+  p.ctx.document.head = { is: "another" };
+  p.links = [{ href: "/new.png" }];
+  p.changed();
+  p.wait(301);
+  assert.ok(p.observed.get(p.ctx.document.head).subtree);
+  assert.strictEqual(p.said.at(-1), `wlicon${A}\n${A}/new.png`);
+});
+
+test("the next best one is said too, in case the best isn't there", () => {
+  const both = (links) => page(links).said[0].split("\n").slice(1);
+  assert.deepStrictEqual(both([{ href: "/16.png", sizes: "16x16" }, { href: "/gone.svg" }, { href: "/32.png", sizes: "32x32" }]), [A + "/gone.svg", A + "/32.png"]);
+  assert.deepStrictEqual(both([{ href: "/i.png" }, { href: "/i.png" }]), [A + "/i.png"], "not the same one twice");
+  const big = (c) => ({ href: "data:image/png," + c.repeat(60000) });
+  assert.strictEqual(both([big("a"), big("b")]).length, 1, "both would be too much");
 });

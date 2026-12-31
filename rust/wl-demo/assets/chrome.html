@@ -361,7 +361,27 @@ function favOrigin(u) {
   if (isInternal(u)) return 'wl';
   try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; }
 }
-const tooHard = new Set();   // sites whose icon took this page seconds to draw
+/* Some pictures take very long to draw, and nothing else happens here meanwhile. So the time is
+   added up, for each site and (as '') for all: after 2 s of one, or 10 s of all, within ten
+   minutes there are no more of them for ten minutes. (If this page hangs for good it is replaced:
+   see Watch in tab_icon.rs.) */
+const REST = 600000, stalls = new Map(), drawing = new Set();
+let clock = 0, lastLook = 0;
+function lookAtClock() {
+  const now = performance.now(), late = now - lastLook - 200;
+  lastLook = now;
+  if (late < 200 || document.hidden) return;   // (hidden: all timers are late)
+  for (const site of new Set(['', ...[...drawing].map((d) => d.site)])) {
+    let s = stalls.get(site);
+    if (!s || now - s.since > REST) stalls.set(site, s = { since: now, ms: 0, until: 0 });
+    s.ms += late;
+    if (s.ms > (site ? 2000 : 10000)) s.until = now + REST;
+  }
+}
+// How long there is no picture of this site, in ms.
+function resting(site) {
+  return Math.max(0, ...['', site].map((s) => (stalls.get(s)?.until ?? 0) - performance.now()));
+}
 function setFav(el, t) {
   // (a new number: the page has another icon)
   const site = favOrigin(t.url), want = site + ' ' + (t.icon ?? '');
@@ -372,21 +392,28 @@ function setFav(el, t) {
   clearTimeout(el.favTimer);
   if (site === 'wl') { slot.innerHTML = '<img src="/wolf-mark.svg" alt="">'; return; }
   // Another site: the old icon goes at once. The same: it stays until the new one is there.
-  if (before !== site || tooHard.has(site)) slot.innerHTML = icon('globe');
-  if (!site || tooHard.has(site)) return;
+  if (before !== site) slot.innerHTML = icon('globe');
+  if (!site) return;
   // If the page has said nothing yet it is given time to. (Where no script runs, it never does.)
   el.favTimer = setTimeout(loadFav, t.icon == null ? 3000 : 0, el, t.id, site, want);
 }
 async function loadFav(el, id, site, want) {
   const still = () => el.isConnected && el.dataset.icon === want, slot = el.querySelector('.tab-fav');
+  const later = (ms) => {
+    slot.innerHTML = icon('globe');
+    el.favTimer = setTimeout(loadFav, ms, el, id, site, want);
+  };
+  if (!still()) return;
+  if (resting(site)) return later(resting(site) + 100);
   let d;
   try { d = await api('/api/tabs/icon?id=' + id); } catch { return; }
   if (!still() || d.site !== site) return;
+  if (d.wait) return later(d.wait * 1000);
   for (const address of d.icons) {
     const pic = await loadPicture(address, site);
     if (!still()) return;
-    if (tooHard.has(site)) break;
     if (pic) { slot.replaceChildren(pic); return; }
+    if (resting(site)) return later(resting(site) + 100);
   }
   slot.innerHTML = icon('globe');
 }
@@ -395,26 +422,21 @@ async function loadFav(el, id, site, want) {
    in a frame of its own, because one that goes on loading for ever only ends with that. */
 function loadPicture(address, site) {
   return new Promise((done) => {
-    const frame = document.createElement('iframe');
+    const frame = document.createElement('iframe'), it = { site };
     frame.hidden = true;
     document.body.append(frame);
     const img = frame.contentDocument.createElement('img');
-    // Does it hold up the toolbar? Then this comes late. (It may be drawn only after it is here.)
-    let last = performance.now();
-    const look = () => {
-      const now = performance.now();
-      if (now - last > 2000) tooHard.add(site);
-      last = now;
-    };
-    const watch = setInterval(look, 200);
+    drawing.add(it);
+    if (!clock) { lastLook = performance.now(); clock = setInterval(lookAtClock, 200); }
     const end = (pic) => {
-      look();
       clearTimeout(limit);
       frame.remove();
+      lookAtClock();
+      // (It may be drawn only after it is here.)
       setTimeout(() => {
-        look();
-        clearInterval(watch);
-        if (pic && tooHard.has(site) && pic.isConnected) pic.parentNode.innerHTML = icon('globe');
+        lookAtClock();
+        drawing.delete(it);
+        if (!drawing.size) { clearInterval(clock); clock = 0; }
       }, 1000);
       done(pic);
     };

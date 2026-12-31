@@ -11,7 +11,7 @@
   // (Linux, after going back to a page that was kept: this is running there already. An element
   // of the page can have the same name.)
   if (wk && typeof window.wlIconAgain === "function") return window.wlIconAgain();
-  var send = to.postMessage.bind(to), last = null, at = -1e9, timer = 0;
+  var send = to.postMessage.bind(to), last = null, timer = 0, left = 3, at = performance.now();
 
   // Smaller is better. A drawing fits any size, then what is nearest to 32 px.
   function score(l) {
@@ -21,37 +21,57 @@
   }
   // What would be refused anyway must not stand in the way of the next best.
   function usable(l) {
-    var u = l.href, data = /^data:image\//i.test(u);
+    var u = l.href, data = /^data:image\/(png|jpeg|gif|webp|x-icon|svg\+xml)[;,]/i.test(u);
     if (!data && !(/^https:/.test(u) || (/^http:/.test(u) && location.protocol === "http:"))) return false;
     return u.length <= (data ? 102400 : 2048) && (!l.media || window.matchMedia(l.media).matches);
   }
+  // The best one, and on a second line the next best, in case that one isn't there.
   function pick() {
-    var best = "", least = Infinity;
+    var found = [];
     document.querySelectorAll("link[rel][href]").forEach(function (l) {
-      if (l.rel.toLowerCase().split(/\s+/).indexOf("icon") < 0 || !usable(l)) return;
-      var s = score(l);
-      if (s <= least) { least = s; best = l.href; }
+      if (l.rel.toLowerCase().split(/\s+/).indexOf("icon") < 0) return;
+      eyes.observe(l, LINK);   // (it may be anywhere)
+      if (usable(l)) found.unshift({ href: l.href, score: score(l) });   // (of equals, the last one)
     });
-    return best;
+    found.sort(function (a, b) { return a.score - b.score; });
+    var best = found.length ? found[0].href : "", next = found.filter(function (f) { return f.href !== best; })[0];
+    return next && best.length + next.href.length <= 102400 ? best + "\n" + next.href : best;
+  }
+  // How many changes may be reported at once: three, and one more every 5 s.
+  function refill() {
+    var t = performance.now();
+    left = Math.min(3, left + (t - at) / 5000);
+    at = t;
   }
   function say(changed) {
     clearTimeout(timer);
     timer = 0;
     var icon = pick();
     if (changed && icon === last) return;
+    if (changed) { refill(); left--; }
     last = icon;
-    at = performance.now();
     send("wlicon" + location.origin + "\n" + icon);
   }
   function now() { say(false); }
   // A page may change its icon as often as it likes. It is looked at now and then, and always
   // once more after the last change.
   function soon() {
-    if (!timer) timer = setTimeout(say, Math.max(300, at + 5000 - performance.now()), true);
+    if (timer) return;
+    refill();
+    timer = setTimeout(say, Math.max(300, (1 - left) * 5000), true);
+  }
+
+  var LINK = { attributes: true, attributeFilter: ["href", "rel", "sizes", "type", "media"] };
+  var eyes = new MutationObserver(function () { watch(); soon(); });
+  // All that is in the head, and what is put right into the body. (All of the body would be much
+  // to look at.) A page can also put another head or body in place of these.
+  function watch() {
+    if (document.head) eyes.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: LINK.attributeFilter });
+    [document.documentElement, document.body].forEach(function (e) { if (e) eyes.observe(e, { childList: true }); });
   }
   function begin() {
     now();
-    if (document.head) new MutationObserver(soon).observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ["href", "rel", "sizes", "type", "media"] });
+    watch();
   }
   if (wk) window.wlIconAgain = now;
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", begin); else begin();
