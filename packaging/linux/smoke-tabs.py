@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Headless test of the tabs and the toolbar: that tabs load whatever the others do, that one whose
 page's process has died can be used again, that a tab has the address of the page that is in it,
-that nothing dropped on the toolbar takes its place, that a tab fills the window again after split
-view, and that closed tabs and windows leave nothing open.
+that nothing dropped on the toolbar or on one of WolfLite's own pages takes its place, that a tab
+fills the window again after split view, and that closed tabs and windows leave nothing open.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-tabs.py <path-to-wolf-shell> [<folder for screenshots>]
 Needs xdotool and ImageMagick. Uses a throwaway data folder, and WOLFLITE_TEST_HTTP to look inside."""
-import http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import http.server, json, os, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -72,7 +72,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             out = "<title>stays 0</title><h1>Not your bank</h1><script>let n = 0; setInterval(() => document.title = 'stays ' + ++n, 100);" + {
                 "/stays-cancels": "navigation.addEventListener('navigate', (e) => { try { e.preventDefault(); } catch {} });",
                 "/stays-stops": "setInterval(() => stop(), 0); setInterval(() => open('/unasked'), 700);",
-                "/stays-asks": "addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x'; });",
+                "/stays-asks": "addEventListener('beforeunload', (e) => { fetch('/said', { method: 'POST', body: JSON.stringify({ at: 'asked', text: '' }) }); e.preventDefault(); e.returnValue = 'x'; });",
             }[path] + "</script>"
         elif path in ("/red", "/blue"):
             out += f"<style>html {{ background: {path[1:]} }}</style>"
@@ -112,7 +112,15 @@ env = {k: v for k, v in os.environ.items() if k != "WOLFLITE_HIDDEN"}
 env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_DATA_DIR": T + "/data", "XDG_RUNTIME_DIR": T + "/run", "WOLFLITE_TEST_HTTP": str(PORT), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
         "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
 log = open(T + "/log", "w+")
-app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+def few_files():
+    """It starts with 1024 open files allowed, as on most computers, whatever it is on this one."""
+    most = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    resource.setrlimit(resource.RLIMIT_NOFILE, (1024 if most == resource.RLIM_INFINITY else min(1024, most), most))
+
+
+app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT, preexec_fn=few_files)
 
 
 def api(path):
@@ -154,10 +162,15 @@ def replacements():
 replaced = [0]  # that, before the last drop
 
 
-def drop(to, place):
-    """Drags the link in the page to that place on the toolbar. Did the page see it begin and end?"""
+def drop(to, place, beside=None):
+    """Drags the link in the page to that place on the toolbar, or on the page of the tab `beside`,
+    which is then the right half of the window. Did the page see it begin and end?"""
     t = open_tab(W + "/drag?to=" + quote(to, safe=""))
     until(lambda: tab(t).get("title") == "drag" and drawn())
+    if beside:
+        api(f"/api/tabs/split?id={beside}")
+        until(lambda: tab(beside).get("split"))
+        time.sleep(1)  # (both get their half)
     said.clear()
     asked_for.clear()
     replaced[0] = replacements()
@@ -173,6 +186,12 @@ def toolbar_works():
 
 
 def kept(): return [(b["title"], b["url"]) for b in api("/api/bookmarks").get("bookmarks", [])]
+
+
+def counts(i):
+    """One of the pages under /stays is in the tab, and its script runs."""
+    title = tab(i).get("title", "")
+    return title.startswith("stays") and title != "stays 0"
 
 
 def honest(i, url):
@@ -314,6 +333,28 @@ try:
     for o in tabs()[1:]:
         close_tab(o["id"])
 
+    # Nor does one of WolfLite's own pages, in the other half of the window, run or show what is
+    # dropped on it. (It may ask WolfLite for anything.) At a text, and at a slider: that is a
+    # field too, but none for text.
+    for page, place in (("/settings", (900, 400)), ("/settings#dim-strength", (1180, 160)), ("/history", (900, 600))):
+        for to in (f"javascript:void(new Image().src='{W}/ran')", ""):
+            own = open_tab(OWN + page)
+            until(lambda: tab(own).get("title", "").startswith("WolfLite —") and drawn())
+            t, done = drop(to, place, own)
+            time.sleep(1)
+            check(f"{to.split('(')[0] or 'a link'} dropped on {page}: it stays, and nothing comes of it",
+                  done and "/ran" not in asked_for and "/plain-link" not in asked_for and tab(own).get("url") == OWN + page, (done, asked_for, tab(own)))
+            shot("dropped-on" + page.split("#")[0].replace("/", "-"))
+            close_tab(t), close_tab(own)
+    # Its own drags still work: a bookmark to another place in the list.
+    own = open_tab(OWN + "/bookmarks")
+    until(lambda: tab(own).get("title") == "WolfLite — bookmarks" and drawn())
+    time.sleep(0.5)
+    marks = kept()
+    pull(500, 310, 500, 412)
+    check("a bookmark is dragged further down its page", len(marks) == 3 and until(lambda: kept() == [marks[1], marks[0], marks[2]], 6), (marks, kept()))
+    close_tab(own)
+
     # ------------------------------------------------------------ the tab that is kept ready
     if check("a tab is kept ready", until(lambda: len(pages()) >= 3, 40), pages()):
         kill_pages()
@@ -375,15 +416,17 @@ try:
             for _ in range(times):
                 bad = W + "/stays-" + how
                 t = open_tab(bad)
-                until(lambda: tab(t).get("title", "").startswith("stays"))
+                loaded = until(lambda: counts(t))
+                said.clear()
                 if how == "asks":  # (it may only ask once you have done something on it)
                     time.sleep(0.5)
                     x("mousemove", 700, 600, "click", 1)
                     time.sleep(0.3)
                 there = len(tabs())
                 go(t, to)
-                if not honest(t, bad) or len(tabs()) != there:
-                    lied.append((tab(t), len(tabs()) - there))
+                tried = loaded and (how != "asks" or until(lambda: "asked" in said))
+                if not tried or not honest(t, bad) or len(tabs()) != there:
+                    lied.append((tab(t), len(tabs()) - there, "" if tried else "it did not get to that"))
                     shot("stays-" + how)
                 if how == "asks": shot(how)
                 close_tab(t)
@@ -395,7 +438,7 @@ try:
     for how in ("cancels", "stops"):
         bad = W + "/stays-" + how
         t = open_tab(bad)
-        until(lambda: tab(t).get("title", "").startswith("stays"))
+        loaded = until(lambda: counts(t))
         x("mousemove", *ADDRESS, "click", 1)
         time.sleep(0.5)
         x("key", "ctrl+a")
@@ -403,7 +446,7 @@ try:
         time.sleep(0.4)
         seen = asked_for.count("/bank-typed")
         x("key", "Return")
-        ok = honest(t, bad)
+        ok = loaded and honest(t, bad)
         ok = ok and until(lambda: tab(t).get("going_to", "") is None, 8)  # (and it doesn't go on saying that it is on the way)
         shot("typed-" + how)
         check(f"typed on a page that {how}: the address is that of the page", ok and (how == "stops" or asked_for.count("/bank-typed") > seen), tab(t))
