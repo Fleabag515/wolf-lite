@@ -43,8 +43,13 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
     let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
         Entered::Done(_) => return Ok(Start::HandedOver),
         Entered::First(lock, Ok(l)) => Some((lock, l)),
-        Entered::First(_, Err(e)) => {
+        Entered::First(lock, Err(e)) => {
             eprintln!("WolfLite: no channel for other windows: {e}");
+            // Others find it by its port. If that doesn't answer either, the lock says that it
+            // runs all the same, and no second one starts in this data folder.
+            if cfg!(not(target_os = "linux")) && !asked.private {
+                std::mem::forget(lock);
+            }
             None
         }
         // Two would get in each other's way in the same data folder, and on Windows the web

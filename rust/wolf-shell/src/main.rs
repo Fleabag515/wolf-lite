@@ -91,6 +91,13 @@ fn is_hidden() -> bool {
     is_test_copy() && std::env::var_os("WOLFLITE_HIDDEN").is_some()
 }
 
+/// FOR TESTS ONLY: WOLFLITE_SLOW_START=SECONDS puts off the first window, as a slow disk does.
+fn be_slow_for_a_test() {
+    if let Some(s) = std::env::var("WOLFLITE_SLOW_START").ok().and_then(|s| s.parse().ok()).filter(|_| is_test_copy()) {
+        std::thread::sleep(Duration::from_secs(s));
+    }
+}
+
 /// Default chrome webview height in logical px: tab strip (40) + toolbar (44).
 /// Must match --strip-h + --bar-h in assets/chrome.html. Scaled by the
 /// window DPI factor in apply_layout; the extensions shelf can grow it at
@@ -565,6 +572,7 @@ fn main() {
         [x, y, w, h] => Place { at: Some((x, y)), size: Some((w, h)), maximized: false },
         _ => Place { maximized: true, ..Place::default() },
     });
+    be_slow_for_a_test();
     let mut wins: Vec<Win> = Vec::new();
     for (win, id, url, token) in server.first_tabs() {
         let place = match wins.last() {
@@ -585,6 +593,7 @@ fn main() {
     event_loop.run(move |event, target, control_flow| {
         use wl_demo::ShellCommand as C;
         let ending = matches!(*control_flow, ControlFlow::ExitWithCode(_));
+        server.loop_runs();
         *control_flow = ControlFlow::Wait;
 
         match event {

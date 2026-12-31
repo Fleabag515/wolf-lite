@@ -351,11 +351,13 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 
 | `packaging/windows/` | What it tests |
 |---|---|
-| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; add-ons kept out of own pages; no process stays behind |
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
 | `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
 
 - Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
   message and waits for somebody to close it. An automatic test has to expect that.
+- `WOLFLITE_SLOW_START=SECONDS` puts off the first window, for tests. It only works together with
+  `WOLFLITE_PORT`.
 - `release-shell.yml` has a shorter start-up test of its own.
 - **One engine per folder.** WebView2 refuses to start (0x8007139F) in a folder in which it
   runs already if any of its switches differ. All private windows share a folder, so nothing in
@@ -364,7 +366,11 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
   the same on Windows. `on_all_addresses` (`port.rs`) looks first.
 - **One that hangs**: a second start says so and ends, as on Linux, whether all of it hangs or
   only its window. For the second, `/api/window/start` asks the window first, like the channel
-  does (`is_staying`): the port is still tried when the channel gave no answer.
+  does (`is_staying`): the port is still tried when the channel gave no answer. While the event
+  loop has never run, WolfLite is still starting: then what is asked for is accepted, and opens
+  when the window is there (Linux does the same).
+- **More than one Windows user** shares the ports of 127.0.0.1. A start hands over by the port only
+  to a program of the same user (`is_this_users` in `port.rs`), and else takes another port.
 - **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every
   process that is started from then on belongs to it, whatever its name and its parent.
 - Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,

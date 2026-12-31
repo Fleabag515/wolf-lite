@@ -62,7 +62,7 @@ jobs:
       - name: Start-up test
         shell: pwsh
         timeout-minutes: 20
-        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
+        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out -OtherUser
 
       - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
         if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
