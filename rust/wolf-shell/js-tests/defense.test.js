@@ -10,7 +10,7 @@ const src = fs.readFileSync(process.env.DEFENSE_JS || path.join(__dirname, "..",
 const NOTHING_TO_ASK = { action: "none", next_skip_in: null };
 const tick = () => new Promise((r) => setImmediate(() => setImmediate(r)));
 
-function page({ href, answer = () => null, muted = false, player = null, mini = false, frame = false, off = "", inside = [] }) {
+function page({ href, answer = () => null, muted = false, player = null, mini = false, frame = false, off = "", inside = [], posted = null }) {
   const timers = [], requests = [];
   const video = { currentTime: 12, duration: 600, muted };
   const u = new URL(href);
@@ -30,6 +30,7 @@ function page({ href, answer = () => null, muted = false, player = null, mini = 
     fetch: (url) => { requests.push(String(url)); return Promise.resolve({ json: () => Promise.resolve(answer(String(url))) }); },
     WL_PORT: 8090, WL_TAB_ID: 3, WL_TOKEN: "secret+token/1",
   };
+  if (posted) Object.assign(ctx, { WL_PORT: undefined, WL_IPC: true, ipc: { postMessage: (m) => posted.push(m) } });
   doc.adoptedStyleSheets = [];
   ctx.window = ctx;
   ctx.top = frame ? {} : ctx;
@@ -73,6 +74,20 @@ test("requests carry this tab's id and secret, properly encoded", async () => {
   assert.ok(req, "asked for a decision");
   assert.match(req, /tab_id=3/);
   assert.match(req, /tok=secret%2Btoken%2F1/);
+});
+
+test("over the message channel each message begins with the tab's secret, and is short", async () => {
+  const posted = [], long = "\u4e16".repeat(100);   // (YouTube allows 100 characters for each of them)
+  const player = { getVideoData: () => ({ video_id: "abcdefghijk", title: long, author: long }), querySelector: () => null };
+  const p = page({ href: YT, player, posted });
+  p.ctx.WL_TOKEN = "changed by the page";
+  await p.sbPoll();
+  assert.strictEqual(p.requests.length, 0);
+  assert.ok(posted.length > 0);
+  const sent = posted.map((m) => (assert.ok(m.startsWith("secret+token/1{"), m), JSON.parse(m.slice(14)).p));
+  assert.ok(sent.some((u) => u.startsWith("/api/sb/decision?") && u.includes("&title=%E4")), sent.join());
+  const longest = Math.max(...posted.map((m) => m.length));
+  assert.ok(longest < 3000, `${longest}: the shell takes no more than 16 KB`);
 });
 
 test("the pop-out player is covered too, and reports what is playing for the start page", async () => {

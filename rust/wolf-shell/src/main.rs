@@ -127,20 +127,22 @@ fn make_container(_window: &tao::window::Window) -> Container {}
 /// so injected scripts post {i, p} over wry's IPC channel instead. The server answers them
 /// right here, without a port, and only the page-facing endpoints; the reply goes back by
 /// evaluating `window.__wlReply(i, text)` in the page. What it refuses gets `null`.
+/// Pages can send messages of their own, and as many as they like: see [`from_script`].
 #[cfg(target_os = "linux")]
 fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     tab_id: u64,
+    token: &str,
     proxy: Teller,
     guard: std::rc::Rc<popup_guard::Guard>,
     server: wl_demo::ServerHandle,
 ) -> WebViewBuilder<'a> {
+    let (token, open) = (token.to_string(), std::sync::Arc::new(()));
     builder.with_ipc_handler(move |req: wry::http::Request<String>| {
         if guard.heard(req.body()) {
             return;
         }
-        let Ok(msg) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
-        let (Some(i), Some(path)) = (msg["i"].as_u64(), msg["p"].as_str()) else { return };
+        let Some((i, path, one)) = from_script(req.body(), &token, &open) else { return };
         let proxy = proxy.clone();
         // The webview reports the real URL of the page that sent this message; the
         // page cannot forge it. It is the origin the server checks.
@@ -152,13 +154,31 @@ fn with_bridge<'a>(
             let body = if r.status == 200 { String::from_utf8_lossy(&r.body) } else { "null".into() };
             let js = format!("window.__wlReply({i},{})", js_str(&body));
             let _ = proxy.send_event(wl_demo::ShellCommand::EvalScript { tab_id, js });
+            drop(one);
         });
     })
+}
+
+/// A message to the bridge: the tab's token, then {i, p}. Gives i, p, and one more of `open`, to
+/// be kept until the request is answered. Each takes a thread and memory of the process that
+/// all windows share, so there is no answer at all to one that is longer than any script of
+/// WolfLite's sends (their longest is under 3 KB; the port has the same limit), that lacks the
+/// token, or that comes while many others of this tab are still open.
+#[cfg(target_os = "linux")]
+fn from_script(message: &str, token: &str, open: &std::sync::Arc<()>) -> Option<(u64, String, std::sync::Arc<()>)> {
+    const LONGEST: usize = 16 * 1024;
+    const AT_ONCE: usize = 8;
+    if message.len() > LONGEST || std::sync::Arc::strong_count(open) > AT_ONCE {
+        return None;
+    }
+    let msg: serde_json::Value = serde_json::from_str(message.strip_prefix(token)?).ok()?;
+    Some((msg["i"].as_u64()?, msg["p"].as_str()?.to_string(), open.clone()))
 }
 #[cfg(not(target_os = "linux"))]
 fn with_bridge<'a>(
     builder: WebViewBuilder<'a>,
     _tab_id: u64,
+    _token: &str,
     _proxy: Teller,
     _guard: std::rc::Rc<popup_guard::Guard>, // (see tab_events.rs)
     _server: wl_demo::ServerHandle,
@@ -991,7 +1011,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
-    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
+    let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, token, state.proxy.clone(), guard.clone(), server.clone());
     #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
     let builder = builder.with_navigation_handler(allowed);
     let webview = attach(
@@ -1842,6 +1862,27 @@ fn leave_fullscreen(window: &tao::window::Window, chrome: &wry::WebView, tabs: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_can_not_flood_the_bridge() {
+        let open = std::sync::Arc::new(());
+        let hear = |m: &str| from_script(m, "tok", &open);
+        let (i, path, one) = hear(r#"tok{"i":3,"p":"/api/youtube"}"#).unwrap();
+        assert_eq!((i, path.as_str()), (3, "/api/youtube"));
+        for bad in [r#"{"i":3,"p":"/api/youtube"}"#, r#"tak{"i":3,"p":"/api/youtube"}"#, "tok", "to", "", r#"tok{"i":-1,"p":"/"}"#, r#"tok{"i":3}"#] {
+            assert!(hear(bad).is_none(), "{bad}");
+        }
+        let long = |n: usize| hear(&format!(r#"tok{{"i":3,"p":"/api/youtube?{}"}}"#, "a&".repeat(n / 2))).is_some();
+        assert!(long(16_000) && !long(16_384));
+        // This many at once, and more when one has been answered.
+        let mut kept: Vec<_> = (0..20).filter_map(|_| hear(r#"tok{"i":3,"p":"/"}"#)).collect();
+        assert_eq!(kept.len(), 7, "and the first");
+        drop(one);
+        kept.extend(hear(r#"tok{"i":3,"p":"/"}"#));
+        assert_eq!(kept.len(), 8);
+        assert!(hear(r#"tok{"i":3,"p":"/"}"#).is_none());
+    }
 
     #[test]
     fn a_window_for_a_dropped_tab_is_where_it_can_be_moved_again() {
