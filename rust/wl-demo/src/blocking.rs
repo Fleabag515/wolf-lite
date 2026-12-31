@@ -5,11 +5,15 @@
 //! Not on YouTube: it looks for blockers, and its ads are the YouTube script's job. There
 //! only what the page fetches behind the scenes is stopped, not the scripts it asks for.
 
+use std::sync::LazyLock;
+
 const LIST: &str = include_str!("../assets/ad-networks.txt");
 
-/// The networks: a site, or a site and a path with * in it.
+/// The networks: a site, or a site and a path with * in it. (The list is read once: on
+/// Windows this is asked at every request.)
 pub fn networks() -> impl Iterator<Item = &'static str> {
-    LIST.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
+    static NETWORKS: LazyLock<Vec<&str>> = LazyLock::new(|| LIST.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect());
+    NETWORKS.iter().copied()
 }
 
 /// The host of an address, in small letters.

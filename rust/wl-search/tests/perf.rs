@@ -2,6 +2,7 @@
 //! at 10k docs. Expect microseconds; the assert guards regressions.
 
 use std::time::Instant;
+use wl_search::suggest::{self, Visit};
 use wl_search::{DocKind, SearchDoc, SearchIndex, SearchOptions};
 
 #[test]
@@ -39,4 +40,37 @@ fn p95_under_50ms_at_10k_docs() {
         "search p95 regressed past budget: {p95:?}"
     );
     assert!(hits > 990, "expected hits, got {hits}/1000");
+}
+
+/// At every key, with as long a history as WolfLite keeps.
+#[test]
+fn suggestions_from_a_full_history_are_quick() {
+    let pages: Vec<_> = (0..20_000)
+        .map(|i| (format!("Some page title number {i}"), format!("https://www.site{}.example/path/to/article-{i}", i % 400)))
+        .collect();
+    let mut took = Vec::new();
+    // (A build for debugging is many times slower: there it only has to find the right pages.)
+    let rounds = if cfg!(debug_assertions) { 1 } else { 10 };
+    for q in ["s", "site12", "page title 77", "zzqq"].repeat(rounds) {
+        let mut visits = pages.iter().map(|(title, url)| Visit { title, url, ts: 1_700_000_000 });
+        let start = Instant::now();
+        let found = suggest::local(q, &mut visits, &[], &[], 1_700_000_000);
+        took.push(start.elapsed());
+        assert_eq!(found.pages.is_empty(), q == "zzqq", "{q}");
+    }
+    took.sort();
+    let median = took[took.len() / 2];
+    println!("suggestions from 20,000 pages: median {median:?}");
+    assert!(cfg!(debug_assertions) || median.as_millis() < 50, "too slow to run at every key: {median:?}");
+}
+
+/// Built like the rest ("z"), suggestions are slower than the budget above can tell on a
+/// busy machine; see the comment there.
+#[test]
+fn what_runs_at_every_key_is_not_built_for_size_only() {
+    let workspace = include_str!("../../Cargo.toml").replace("\r\n", "\n");
+    for name in ["wl-search", "serde_json", "serde_core", "miniz_oxide", "wl-adblock", "adblock"] {
+        let level = workspace.lines().find_map(|l| l.strip_prefix(&format!("{name}.opt-level = ")));
+        assert!(level.is_some_and(|l| l != "\"z\""), "{name}: {level:?}");
+    }
 }

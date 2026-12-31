@@ -2785,7 +2785,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100);
             let history = comps.history.lock().unwrap();
-            let items: Vec<_> = history.iter().take(limit.min(2_000)).cloned().collect();
+            let items: Vec<_> = history.iter().take(limit.min(2_000)).collect();
             json_ok(serde_json::json!({ "items": items, "total": history.len() }),
             )
         }
