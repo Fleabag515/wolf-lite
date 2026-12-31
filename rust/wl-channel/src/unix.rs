@@ -65,7 +65,12 @@ pub fn connect(name: &Name, place: Option<&Path>) -> io::Result<Stream> {
 pub struct Stream(UnixStream);
 impl Stream {
     pub fn read(&mut self, into: &mut [u8], patience: Duration) -> io::Result<usize> {
-        self.0.set_read_timeout(Some(patience))?;
+        match self.0.set_read_timeout(Some(patience)) {
+            // (macOS, once the other end has closed. What it said is still there to be read, and
+            // nothing has to be waited for.)
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {}
+            set => set?,
+        }
         loop {
             match self.0.read(into) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
