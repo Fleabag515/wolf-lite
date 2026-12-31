@@ -2,9 +2,11 @@
 //! A page sees nothing of it, and can't tell it what to do. WolfLite gives each frame the
 //! setting itself: the script asks with the setting it has, and is answered once that is not
 //! (or no longer) the one the user chose. So a frame in a frame, one that another site made
-//! and one inside a web component all hear of a change at once.
+//! and one inside a web component all hear of a change at once. A question that waits keeps the
+//! whole frame in memory, so none may wait for a frame that is gone: see `Tab::add`.
 
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use gtk::glib::{self, gobject_ffi, prelude::*, translate::*};
 use javascriptcore::{Value, ValueExt};
@@ -19,7 +21,7 @@ const NAME: &str = "wlDim";
 type Setting = (u8, bool);
 
 /// A question of a frame that has no answer yet. (WebKit lets go of what asked if this is dropped.)
-struct Question(*mut webkit::WebKitScriptMessageReply, Value);
+struct Question(*mut webkit::WebKitScriptMessageReply, Value, /* which frame */ String);
 impl Question {
     fn answer(&self, (level, media): Setting) {
         let Some(context) = self.1.context() else { return };
@@ -37,6 +39,29 @@ struct Tab {
     manager: glib::WeakRef<UserContentManager>,
     script: UserScript,
     asked: Vec<Question>,
+    most: usize,
+}
+
+/// So many may wait before those of frames that are gone are looked for.
+const MANY: usize = 20;
+
+impl Tab {
+    /// A frame says when it goes, but one that may run no script of its own can't. So when there are
+    /// twice as many as there were, all are to be answered: those that are still there ask again.
+    fn add(&mut self, question: Question) -> Vec<Question> {
+        self.asked.push(question);
+        if self.asked.len() <= self.most {
+            return Vec::new();
+        }
+        self.most = usize::MAX; // (until they have asked again)
+        let manager = self.manager.clone();
+        glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            if let Some(m) = manager.upgrade() {
+                of(&m, |t| t.most = MANY.max(2 * t.asked.len()));
+            }
+        });
+        std::mem::take(&mut self.asked)
+    }
 }
 
 thread_local! {
@@ -45,8 +70,8 @@ thread_local! {
     static TABS: RefCell<Vec<Tab>> = const { RefCell::new(Vec::new()) };
 }
 
-fn of(manager: &UserContentManager, does: impl FnOnce(&mut Tab)) {
-    TABS.with_borrow_mut(|tabs| tabs.iter_mut().find(|t| t.manager.upgrade().as_ref() == Some(manager)).map(does));
+fn of<T>(manager: &UserContentManager, does: impl FnOnce(&mut Tab) -> T) -> Option<T> {
+    TABS.with_borrow_mut(|tabs| tabs.iter_mut().find(|t| t.manager.upgrade().as_ref() == Some(manager)).map(does))
 }
 
 /// (A new page or frame starts with the setting, so that it is dimmed from the beginning.)
@@ -67,13 +92,18 @@ pub fn install(webview: &wry::WebView, level: u8, media: bool) {
         let said = v[1].get::<Value>().ok()?;
         let reply = unsafe { gobject_ffi::g_value_dup_boxed(v[2].to_glib_none().0) } as *mut webkit::WebKitScriptMessageReply;
         let now = NOW.get();
-        let has_it = said.to_str() == format!("{},{}", now.0, now.1 as u8);
-        let question = Question(reply, said);
-        if !has_it {
+        // "level,media,frame", or "bye,frame".
+        let text = said.to_str().to_string();
+        let (what, frame) = text.rsplit_once(',').unwrap_or((&text, ""));
+        let question = Question(reply, said, frame.to_string());
+        // (answered outside of of(): it may come back here)
+        let done = if what != format!("{},{}", now.0, now.1 as u8) {
             question.answer(now);
-        } else if let Some(me) = me.upgrade() {
-            of(&me, |t| t.asked.push(question));
-        }
+            me.upgrade().and_then(|m| of(&m, |t| if what == "bye" { t.asked.extract_if(.., |q| q.2 == frame).collect() } else { Vec::new() }))
+        } else {
+            me.upgrade().and_then(|m| of(&m, |t| t.add(question)))
+        };
+        done.iter().flatten().for_each(|q| q.answer(now));
         Some(true.to_value())
     });
     manager.register_script_message_handler_with_reply(NAME, WORLD);
@@ -82,13 +112,13 @@ pub fn install(webview: &wry::WebView, level: u8, media: bool) {
     page.connect_load_changed(move |_, event| {
         if event == LoadEvent::Committed {
             if let Some(me) = me.upgrade() {
-                of(&me, |t| t.asked.clear());
+                of(&me, |t| std::mem::take(&mut t.asked));
             }
         }
     });
     TABS.with_borrow_mut(|tabs| {
         tabs.retain(|t| t.manager.upgrade().is_some());
-        tabs.push(Tab { manager: manager.downgrade(), script, asked: Vec::new() });
+        tabs.push(Tab { manager: manager.downgrade(), script, asked: Vec::new(), most: MANY });
     });
 }
 

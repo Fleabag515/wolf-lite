@@ -87,10 +87,21 @@
     pruning = 0;
     roots.forEach(function (r) { if (r.host && (!r.host.isConnected || r.host.ownerDocument !== document)) roots.delete(r); });
   }
+  // querySelectorAll, as an array. WebKitGTK never lets go of a document in which that found
+  // something, not even when its frame is gone, so frames there are searched without it.
+  function find(root, q) {
+    if (!shell || !framed) return [].slice.call(root.querySelectorAll(q));
+    var tops = root.host ? [].slice.call(root.children) : [root], found = [];
+    tops.forEach(function (t) {
+      if (root.host) found.push(t);
+      [].forEach.call(t.getElementsByTagName("*"), function (e) { found.push(e); });
+    });
+    return q === "*" ? found : found.filter(function (e) { return window.Element.prototype.matches.call(e, q); });
+  }
   // Everything that matches, in shadow roots too.
   function all(q) {
     var found = [];
-    roots.forEach(function (r) { found.push.apply(found, [].slice.call(r.querySelectorAll(q))); });
+    roots.forEach(function (r) { find(r, q).forEach(function (e) { found.push(e); }); });
     return found;
   }
   // Calls fn for `root` and everything in it. A component that isn't defined yet is looked at
@@ -108,7 +119,7 @@
       }).catch(function () {});
     }
     if (root.nodeType === 1) visit(root);
-    if (root.querySelectorAll) [].forEach.call(root.querySelectorAll("*"), visit);
+    if (root.querySelectorAll) find(root, "*").forEach(visit);
   }
   function up(el) {
     if (!parentElementIs) return el.parentElement;
@@ -435,7 +446,7 @@
   function planSvg(svg, jobs) {
     var box = svg.getBoundingClientRect(), area = box.width * box.height;
     if (box.width < 160 || box.height < 100 || area < 40000) return;
-    var shapes = svg.querySelectorAll("rect,path,polygon,circle,ellipse");
+    var shapes = find(svg, "rect,path,polygon,circle,ellipse");
     for (var i = 0; i < shapes.length && i < 400; i++) {
       var b = shapes[i].getBoundingClientRect();
       if (b.width * b.height * 4 >= area && !shapes[i].closest("defs,mask,clipPath,symbol,marker,pattern")) planPaint(shapes[i], ["fill", "stroke"], jobs);
@@ -457,11 +468,11 @@
   function planPaintServer(def, jobs, depth) {
     if (!def || depth > 3) return;
     if (def.tagName === "pattern") {
-      [].slice.call(def.querySelectorAll("rect,path,polygon,circle,ellipse"), 0, 50).forEach(function (el) { planPaint(el, ["fill", "stroke"], jobs); });
+      find(def, "rect,path,polygon,circle,ellipse").slice(0, 50).forEach(function (el) { planPaint(el, ["fill", "stroke"], jobs); });
       return;
     }
-    var stops = def.querySelectorAll("stop"), from = def.getAttribute("href") || def.getAttribute("xlink:href") || "";
-    [].forEach.call(stops, function (el) {
+    var stops = find(def, "stop"), from = def.getAttribute("href") || def.getAttribute("xlink:href") || "";
+    stops.forEach(function (el) {
       var c = !on(el, "stop-color") && dimLight(settled(el, getComputedStyle(el), "stop-color"));
       if (c) jobs.push({ el: el, set: { "stop-color": c } });
     });
@@ -599,7 +610,7 @@
   function gather(el) {
     function add(d) { stale.add(d); if (d.shadowRoot) gather(d.shadowRoot); }
     if (el.nodeType === 1 && el.hasAttribute(WATCH)) add(el);
-    if (el.querySelectorAll) [].forEach.call(el.querySelectorAll("[" + WATCH + "]"), add);
+    if (el.querySelectorAll) find(el, WATCHED).forEach(add);
   }
   // For one that changes all the time: a part of it, spread over the page. If nothing got
   // another color there, nothing did; else the whole page is checked.
@@ -620,7 +631,7 @@
   // While the page is still coming, its stylesheets may be on their way: nothing is shown
   // yet, and what a color will be isn't known.
   function waitsForStyle() {
-    return document.readyState === "loading" && [].some.call(document.querySelectorAll('head link[rel~="stylesheet"]'), function (l) {
+    return document.readyState === "loading" && find(document, 'head link[rel~="stylesheet"]').some(function (l) {
       return !l.sheet && !l.disabled && !failed.has(l) && !!l.href && (!l.media || matchMedia(l.media).matches);
     });
   }
@@ -1112,13 +1123,25 @@
     toldDark = dark;
     if (l !== level || !!d[1] !== media) setTo(l, !!d[1]); else if (other) recheckSoon();
   }
+  // A question that waits keeps all that the frame has in memory, so a frame that goes away says
+  // so, and doesn't ask again. (One that has no script of its own can't say it: every now and
+  // then the shell answers all, and those that are still there ask again.)
+  var ID = Math.random().toString(36).slice(2), question = 0;
   function askShell() {
-    shell.postMessage(level + "," + (media ? 1 : 0)).then(function (now) {
-      if (!/^\d+,[01]$/.test(now)) return setTimeout(askShell, 1000);
+    if (!document.defaultView) return;
+    var n = ++question;
+    function again() { if (n === question) askShell(); }
+    shell.postMessage([level, media ? 1 : 0, ID].join()).then(function (now) {
+      if (n !== question) return;
+      if (!/^\d+,[01]$/.test(now)) return setTimeout(again, 1000);
       now = now.split(",");
       setTo(+now[0], now[1] === "1");
       askShell();
-    }, function () { setTimeout(askShell, 1000); });
+    }, function () { setTimeout(again, 1000); });
+  }
+  if (shell) {
+    window.addEventListener("pagehide", function () { question++; shell.postMessage("bye," + ID).catch(function () {}); });
+    window.addEventListener("pageshow", function (e) { if (e.persisted) askShell(); }); // (gone back to)
   }
 
   // Paper stays as white as the page is.

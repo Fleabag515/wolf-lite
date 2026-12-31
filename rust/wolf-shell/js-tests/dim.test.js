@@ -63,6 +63,7 @@ function page(opts = {}) {
     querySelectorAll: (q) => matching(els.filter((e) => e.isConnected), q),
     getElementById: (id) => extra.find((x) => x.id === id) || null,
     createElementNS: () => ({}), // (what tests if the page is drawn on something dark)
+    defaultView: {},
     addEventListener: (type, fn, capture) => docListeners.push({ type, fn, capture }),
   };
   const sheetText = () => document.adoptedStyleSheets.map((s) => s.text).join("\n");
@@ -107,7 +108,7 @@ function page(opts = {}) {
     nextFrame() { const f = frames.splice(0); f.forEach((fn) => fn()); },
     runAll() { while (timers.length || frames.length) { timers.splice(0).forEach((fn) => fn()); frames.splice(0).forEach((fn) => fn()); } },
     dimmedCount: () => blocks.filter((b) => b.hasAttribute("data-wl-dim")).length,
-    mediaCss: () => (/[^}]*\{ filter[^}]*\}/.exec(sheetText()) || [])[0],
+    mediaCss: () => (/:where\([^}]*\{ filter[^}]*\}/.exec(sheetText()) || [])[0],
   };
 }
 
@@ -411,13 +412,34 @@ test("a page can't do much to a frame with such a message", () => {
 test("on Linux the shell answers when the setting is another one, and no message counts", async () => {
   const asked = [], port = { postMessage: (has) => new Promise((r) => asked.push([has, r])) };
   const p = page({ level: 20, blocks: 2, port }), rest = () => new Promise((r) => setImmediate(r));
-  assert.strictEqual(asked[0][0], "20,0");
+  assert.match(asked[0][0], /^20,0,\w+$/);
   assert.strictEqual(p.winListeners.message, undefined);
   asked[0][1]("40,1");
   await rest();
   assert.strictEqual(p.blocks[1].inlineBg(), "rgba(153,153,153,1)");
   assert.match(p.mediaCss(), /brightness\(0\.6\)/);
-  assert.strictEqual(asked[1][0], "40,1", "and asks again with what it has now");
+  assert.match(asked[1][0], /^40,1,\w+$/, "and asks again with what it has now");
+  p.log.length = 0;
+  asked[1][1]("40,1");
+  await rest();
+  assert.strictEqual(asked.length, 3, "one that is answered only to see if it is still there asks again");
+  assert.strictEqual(p.log.length, 0, "and changes nothing");
+});
+
+test("a frame that goes away tells the shell, and doesn't ask again until it is back", async () => {
+  const asked = [], port = { postMessage: (has) => new Promise((r) => asked.push([has, r])) };
+  const p = page({ level: 20, blocks: 2, port }), rest = () => new Promise((r) => setImmediate(r)), id = asked[0][0].split(",")[2];
+  p.winListeners.pagehide();
+  assert.strictEqual(asked[1][0], "bye," + id);
+  asked[0][1]("20,0"); asked[1][1]("20,0");
+  await rest();
+  assert.strictEqual(asked.length, 2);
+  p.winListeners.pageshow({ persisted: true });
+  assert.strictEqual(asked[2][0], "20,0," + id);
+  p.ctx.document.defaultView = null; // removed, and no script may say so
+  asked[2][1]("20,0");
+  await rest();
+  assert.strictEqual(asked.length, 3);
 });
 
 test("a color with !important that the page sets stays, and one it puts back is known as ours", () => {
