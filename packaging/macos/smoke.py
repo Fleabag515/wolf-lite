@@ -136,8 +136,15 @@ if a[1] == "click" {
   let p = CGPoint(x: Double(a[2])!, y: Double(a[3])!)
   for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] { post(CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)) }
 } else if a[1] == "drag" {
+  let flick = a.contains("flick")  // so quick that the button is up before WolfLite can act on it
   var p = CGPoint(x: Double(a[2])!, y: Double(a[3])!)
   func mouse(_ t: CGEventType) { post(CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)) }
+  if flick {
+    func now(_ t: CGEventType) { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap) }
+    mouse(.mouseMoved); now(.leftMouseDown)
+    p.x += Double(a[4])!; p.y += Double(a[5])!
+    now(.leftMouseDragged); now(.leftMouseUp); exit(0)
+  }
   mouse(.mouseMoved); mouse(.leftMouseDown); usleep(400000)
   for _ in 1...20 { p.x += Double(a[4])! / 20; p.y += Double(a[5])! / 20; mouse(.leftMouseDragged) }
   usleep(200000); mouse(.leftMouseUp)
@@ -315,8 +322,13 @@ const t=u=>new Promise(r=>{{const s=document.createElement('script');s.onload=()
         print("      in front:", front().strip(), "at", place())
         hand("drag", 500, 103, 0, 40)
         check("the mouse moves the window", until(lambda: place() == "20 100", 5), place())
+        time.sleep(1)
+        hand("drag", 500, int(place().split()[1]) + 43, 0, 30, "flick")
+        check("a quick flick moves it as far", until(lambda: place() == "20 130", 5), place())
         subprocess.run(["open", "-a", "Finder"])
         until(lambda: str(app.pid) not in front(), 5)
+        time.sleep(1)
+        hand("key", 13, "cmd")  # (closes the window it may have opened, over ours)
         time.sleep(1)
         print("      in front:", front().strip(), "at", place())
         y = int(place().split()[1])

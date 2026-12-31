@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::sel;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem};
-use objc2_foundation::{MainThreadMarker, NSString};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 use wry::WebViewExtMacOS;
 
 use wl_demo::ShellCommand;
@@ -59,7 +59,14 @@ thread_local! {
     /// WolfLite's windows, by the number the system gives them.
     static WINDOWS: RefCell<Vec<(isize, crate::Teller)>> = const { RefCell::new(Vec::new()) };
     /// The last press of the left mouse button.
-    static PRESSED: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
+    static PRESSED: RefCell<Option<Press>> = const { RefCell::new(None) };
+}
+
+struct Press {
+    event: Retained<NSEvent>,
+    /// Where on the screen that was, and where the button was let go of, if it has been.
+    at: NSPoint,
+    let_go: Option<NSPoint>,
 }
 
 /// Sees each key before the page does, for the window that `any` is in. (Windows in
@@ -74,9 +81,16 @@ pub fn watch_keys(any: &wry::WebView, proxy: crate::Teller) {
     }
     let seen = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let e = unsafe { event.as_ref() };
-        if unsafe { e.r#type() } == NSEventType::LeftMouseDown {
-            PRESSED.set(unsafe { Retained::retain(event.as_ptr()) });
-            return event.as_ptr();
+        match unsafe { e.r#type() } {
+            NSEventType::LeftMouseDown => {
+                PRESSED.set(unsafe { Retained::retain(event.as_ptr()) }.map(|event| Press { event, at: spot(e), let_go: None }));
+                return event.as_ptr();
+            }
+            NSEventType::LeftMouseUp => {
+                PRESSED.with_borrow_mut(|p| p.iter_mut().for_each(|p| p.let_go = Some(spot(e))));
+                return event.as_ptr();
+            }
+            _ => {}
         }
         let (typed, flags, again, number) = unsafe { (e.charactersIgnoringModifiers(), e.modifierFlags(), e.isARepeat(), e.windowNumber()) };
         let has = |f| flags.contains(f);
@@ -92,7 +106,7 @@ pub fn watch_keys(any: &wry::WebView, proxy: crate::Teller) {
         null_mut()
     });
     // (It is there until WolfLite ends.)
-    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask(NSEventMask::KeyDown.0 | NSEventMask::LeftMouseDown.0), &seen) });
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask(NSEventMask::KeyDown.0 | NSEventMask::LeftMouseDown.0 | NSEventMask::LeftMouseUp.0), &seen) });
 }
 
 /// What a key press stands for: a toolbar shortcut, or "page:" and what to do with the page.
@@ -117,13 +131,29 @@ fn key(typed: char, cmd: bool, ctrl: bool, shift: bool, option: bool) -> Option<
 }
 
 /// Has the window that `any` is in follow the mouse until its button is let go of. The toolbar
-/// asks for it a moment after the press. tao would tell the system of whatever event came last,
-/// and if the mouse has moved by then, that isn't the press and the window stays where it is.
+/// asks for it, and that takes a moment: what the mouse did since the press is made up for, also
+/// if the button is up again by now. (tao's own way takes whatever event came last for the press,
+/// and then the window stays behind, or where it is.)
 pub fn drag(any: &wry::WebView) {
-    let (window, held) = (any.ns_window(), unsafe { NSEvent::pressedMouseButtons() } & 1 != 0);
-    let press = PRESSED.with_borrow(|p| p.clone()).filter(|p| held && unsafe { p.windowNumber() == window.windowNumber() });
-    if let Some(press) = press {
-        window.performWindowDragWithEvent(&press);
+    let window = any.ns_window();
+    let Some(press) = PRESSED.take().filter(|p| unsafe { p.event.windowNumber() == window.windowNumber() }) else { return };
+    let now = press.let_go.unwrap_or_else(|| unsafe { NSEvent::mouseLocation() });
+    let (dx, dy, at) = (now.x - press.at.x, now.y - press.at.y, window.frame().origin);
+    // (a click that shakes a little is still a click)
+    if dx.abs().max(dy.abs()) >= 3.0 {
+        unsafe { window.setFrameOrigin(NSPoint::new(at.x + dx, at.y + dy)) };
+    }
+    if press.let_go.is_none() {
+        window.performWindowDragWithEvent(&press.event);
+    }
+}
+
+/// Where on the screen a mouse event was.
+fn spot(e: &NSEvent) -> NSPoint {
+    let at = unsafe { e.locationInWindow() };
+    match MainThreadMarker::new().and_then(|m| unsafe { e.window(m) }) {
+        Some(w) => unsafe { w.convertPointToScreen(at) },
+        None => at,
     }
 }
 
@@ -161,7 +191,7 @@ pub fn open_elsewhere(url: &objc2_foundation::NSURL) {
 /// pressed, and what was typed.
 pub fn ask(page: &objc2_web_kit::WKWebView, title: &str, text: &str, field: Option<String>, can_refuse: bool, done: impl Fn(bool, String) + 'static) {
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_foundation::{NSRect, NSSize};
     let (Some(mtm), Some(window)) = (MainThreadMarker::new(), page.window()) else { return done(false, String::new()) };
     let s = |t: &str| NSString::from_str(&t.chars().take(4000).collect::<String>());
     unsafe {
