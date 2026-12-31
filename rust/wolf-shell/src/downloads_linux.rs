@@ -1,6 +1,7 @@
 //! Linux: where downloads go. Left to itself, WebKitGTK deletes a file that is there already
 //! under the same name, and says nothing about any of it.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use gtk::glib;
@@ -8,10 +9,20 @@ use gtk::prelude::*;
 use webkit2gtk::{Download, DownloadExt, WebContextExt, WebViewExt};
 use wry::WebViewExtUnix;
 
+thread_local! {
+    static RUNNING: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Is anything being downloaded?
+pub fn any() -> bool {
+    RUNNING.with(Cell::get) > 0
+}
+
 /// For all pages that share the web context of this one.
 pub fn install(any: &wry::WebView) {
     let Some(context) = any.webview().context() else { return };
     context.connect_download_started(|_, download| {
+        RUNNING.with(|n| n.set(n.get() + 1));
         // (asked once the server has told the name)
         download.connect_decide_destination(|d, name| {
             let folder = glib::user_special_dir(glib::UserDirectory::Downloads)
@@ -23,7 +34,9 @@ pub fn install(any: &wry::WebView) {
             true
         });
         download.connect_failed(|d, _| say(d, "The download didn't work", None));
+        // (comes after `failed` too)
         download.connect_finished(|d| {
+            RUNNING.with(|n| n.set(n.get().saturating_sub(1)));
             let Some((path, _)) = d.destination().and_then(|u| glib::filename_from_uri(&u).ok()) else { return };
             if path.is_file() {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();

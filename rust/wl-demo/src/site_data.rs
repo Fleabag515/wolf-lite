@@ -83,7 +83,7 @@ impl Components {
         staying.recv_timeout(Duration::from_secs(8)).map_err(|_| CLOSING)?;
         std::thread::sleep(Duration::from_millis(300));
         let (reply, cleared) = mpsc::channel();
-        tx.send(ShellCommand::ClearSiteData { reply }).map_err(|_| CLOSING)?;
+        tx.send(ShellCommand::ClearSiteData { reply, again: false }).map_err(|_| CLOSING)?;
         cleared.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|e| {
             Err(match e {
                 RecvTimeoutError::Timeout => "it took too long",

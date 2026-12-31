@@ -448,7 +448,8 @@ pub enum ShellCommand {
     /// Close the small windows that websites opened. (Linux; on Windows they are the engine's own.)
     CloseSitePopups,
     /// Clear what websites have stored in the engine's profile; the outcome goes to `reply`.
-    ClearSiteData { reply: Sender<Result<(), String>> },
+    /// (`again`: for the second time, sent by the shell itself.)
+    ClearSiteData { reply: Sender<Result<(), String>>, again: bool },
     /// WolfLite is closing and its pages are gone: clear it now. Sent by the shell itself.
     ClearAndEnd,
     /// That is done, or failed, or took too long. Sent by the shell itself.
@@ -4175,7 +4176,7 @@ pub(crate) mod tests {
                 all.lock().unwrap().push(text);
                 match c {
                     ShellCommand::Staying { reply } => drop(staying().map(|a| reply.send(a))),
-                    ShellCommand::ClearSiteData { reply } => drop(cleared().map(|a| reply.send(a))),
+                    ShellCommand::ClearSiteData { reply, .. } => drop(cleared().map(|a| reply.send(a))),
                     _ => {}
                 }
             }

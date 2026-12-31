@@ -193,6 +193,24 @@ fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
     memory.unwrap_or_else(wl_demo::data_dir).join(format!("wolflite-private-{window}"))
 }
 
+/// Linux: where the engine keeps cached files, which wry doesn't let one choose. Without this, those
+/// of private windows would be on the disk among all others, and stay there. GLib asks only once
+/// where that is, so this comes before anything else asks. The programs WolfLite starts are not to
+/// use the folder, so the variable is put back.
+#[cfg(target_os = "linux")]
+fn cache_in(folder: &std::path::Path) {
+    const NAME: &str = "XDG_CACHE_HOME";
+    let before = std::env::var_os(NAME);
+    std::env::set_var(NAME, folder);
+    if gtk::glib::user_cache_dir() != folder {
+        eprintln!("WolfLite: this private window's cached files are kept on the disk");
+    }
+    match before {
+        Some(v) => std::env::set_var(NAME, v),
+        None => std::env::remove_var(NAME),
+    }
+}
+
 /// Lies in a private window's folder if add-ons run there.
 const WITH_ADDONS: &str = "with-addons";
 
@@ -450,6 +468,8 @@ fn main() {
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
         }
+        #[cfg(target_os = "linux")]
+        cache_in(&engine_dir(true).join("cache"));
     }
     // Tidy up after a previous update, and if we were just relaunched by one,
     // wait for the old instance to end before starting our server.
@@ -593,7 +613,7 @@ fn main() {
     #[cfg(windows)]
     let mut addons_due = true;
 
-    let (mut leaving, ender) = (false, event_loop.create_proxy());
+    let (mut leaving, mut cleared_once, ender) = (false, false, event_loop.create_proxy());
 
     event_loop.run(move |event, target, control_flow| {
         use wl_demo::ShellCommand as C;
@@ -608,7 +628,15 @@ fn main() {
         match event {
             Event::UserEvent(C::ClearAndEnd) if leaving => {
                 let ender = ender.clone();
-                site_data::clear(&wins[0].chrome, move |result| drop(ender.send_event(C::Cleared { result })));
+                site_data::clear(&wins[0].chrome, true, move |result| drop(ender.send_event(C::Cleared { result })));
+            }
+            Event::UserEvent(C::Cleared { result: Ok(()) }) if leaving && site_data::TWICE && !cleared_once => {
+                cleared_once = true;
+                let ender = ender.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let _ = ender.send_event(C::ClearAndEnd);
+                });
             }
             Event::UserEvent(C::Cleared { result }) if leaving => {
                 match result {
@@ -935,7 +963,7 @@ impl Win {
             #[cfg(windows)]
             addon_closed: None,
         };
-        let chrome = make_toolbar(&window, &mut state).map_err(|e| e.to_string())?;
+        let chrome = make_toolbar(&window, &mut state, !clear_first).map_err(|e| e.to_string())?;
         #[cfg(target_os = "linux")]
         {
             use tao::platform::unix::WindowExtUnix;
@@ -948,10 +976,13 @@ impl Win {
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
             ONCE.call_once(|| downloads_linux::install(&chrome));
         }
-        // Before there is any website. (The toolbar is WolfLite's own page.)
-        if let Some(Err(e)) = clear_first.then(|| site_data::clear_and_wait(&chrome, Duration::from_secs(10))) {
-            eprintln!("WolfLite: cookies and site data were not cleared: {e}");
-            state.server.clearing_at_start_failed(e);
+        // Before anything is loaded, the toolbar too: it would often come out empty.
+        if clear_first {
+            if let Err(e) = site_data::clear_and_wait(&chrome, Duration::from_secs(10)) {
+                eprintln!("WolfLite: cookies and site data were not cleared: {e}");
+                state.server.clearing_at_start_failed(e);
+            }
+            chrome.load_url(&toolbar_url()).map_err(|e| e.to_string())?;
         }
         let made = open_tab(first, &url, &token, true, &window, &mut state).map_err(|e| e.to_string())?;
         let tabs = HashMap::from([(first, TabEntry::new(first, made))]);
@@ -976,7 +1007,7 @@ impl Win {
         if if crashed { self.watch.crashed() } else { self.watch.is_gone() } {
             eprintln!("WolfLite: the toolbar was gone; making another one");
             (self.state.overlay, self.state.overlay_h) = (None, 0);
-            match make_toolbar(&self.window, &mut self.state) {
+            match make_toolbar(&self.window, &mut self.state, true) {
                 Ok(new) => self.chrome = new,
                 Err(e) => eprintln!("WolfLite: no toolbar: {e}"),
             }
@@ -999,14 +1030,18 @@ impl Win {
     }
 }
 
-/// The toolbar: a page like any other, in a webview above the tabs.
-fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Result<wry::WebView> {
+fn toolbar_url() -> String {
+    port::own_base() + "/chrome"
+}
+
+/// The toolbar: a page like any other, in a webview above the tabs. `load`: at once.
+fn make_toolbar(window: &tao::window::Window, state: &mut ShellState, load: bool) -> wry::Result<wry::WebView> {
     let (private, tor) = (wl_demo::is_private(), wl_demo::tor::port().is_some());
-    let (context, url) = (state.web_context.clone(), port::own_base() + "/chrome");
+    let (context, url) = (state.web_context.clone(), toolbar_url());
     let mut context = context.borrow_mut();
     let builder = engine(WebViewBuilder::with_web_context(&mut context));
     #[cfg(not(target_os = "linux"))]
-    let builder = builder.with_url(&url);
+    let builder = if load { builder.with_url(&url) } else { builder };
     let chrome = attach(
         builder
             .with_focused(false)
@@ -1022,7 +1057,9 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         // (The scheme can only be registered once there is a webview, and has to be before
         // the first one loads anything.)
         scheme_linux::install(&chrome, &url, &state.server);
-        chrome.load_url(&url)?;
+        if load {
+            chrome.load_url(&url)?;
+        }
     }
     #[cfg(windows)]
     {
@@ -1704,7 +1741,19 @@ fn handle_command(
         C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
         #[cfg(not(windows))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
-        C::ClearSiteData { reply } => site_data::clear(chrome, move |r| drop(reply.send(r))),
+        C::ClearSiteData { reply, again } => {
+            let proxy = state.proxy.clone();
+            site_data::clear(chrome, false, move |r| {
+                if site_data::TWICE && !again && r.is_ok() {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(site_data::LATE_ANSWERS);
+                        let _ = proxy.send_event(C::ClearSiteData { reply, again: true });
+                    });
+                } else {
+                    let _ = reply.send(r);
+                }
+            });
+        }
         C::CloseSitePopups => {
             #[cfg(target_os = "linux")]
             tab_events_linux::close_script_windows();
