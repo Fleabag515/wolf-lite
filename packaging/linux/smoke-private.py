@@ -293,6 +293,16 @@ def click(w, until_this):
     return until(try_it)
 
 
+def click_label(w, until_this):
+    """Clicks on the words about Tor, left of the window's three buttons."""
+    x = lambda *a: subprocess.run(["xdotool", *a], capture_output=True, text=True).stdout
+    for i in x("search", "--onlyvisible", "--pid", str(w.pid)).split():
+        g = dict(l.split("=") for l in x("getwindowgeometry", "--shell", i).split())
+        if int(g.get("WIDTH", 0)) > 600:
+            x("mousemove", str(int(g["X"]) + int(g["WIDTH"]) - 200), str(int(g["Y"]) + 20), "click", "1")
+    return until(until_this, 5)
+
+
 def only_through_tor():
     normal = Window()
     until(lambda: normal.api("/api/tabs").get("tabs"))
@@ -330,7 +340,11 @@ def only_through_tor():
 
     # It is started again, and isn't connected at first.
     open(T + "/hold", "w").close()
-    w.api("/api/tor/start")
+    while 0 < len(urls(w)) < 9:
+        w.tab(f"http://{here}/{name}")
+    error = lambda: (w.api("/api/state").get("tor") or {}).get("error")
+    if not check("a click on the words that say so starts it again, also with many tabs", until(lambda: click_label(w, lambda: not error()), 30), error()):
+        w.api("/api/tor/start")
     until(lambda: len([l for l in tor_log()[was:] if l[0] == "runs"]) == 1)
     name = new()
     w.tab(f"http://{here}/{name}")
@@ -359,7 +373,8 @@ def only_through_tor():
     page = f"http://{here}/with/frame/{host}/{name}"
     w.tab(page)
     until(lambda: name in stored or plainly(host, name) or page not in urls(w) and through_tor(host))
-    check("a frame without encryption doesn't take the tab away", name in stored and page in urls(w), urls(w))
+    left_it = until(lambda: page not in urls(w), 3)  # (it would only leave a moment after the page has loaded)
+    check("a frame without encryption doesn't take the tab away", name in stored and not left_it, urls(w))
     check("and isn't loaded", not plain(host), plain(host))
 
     for what, address in (("a site", "http://{}/{}"), ("an address with a name in it", "http://localhost:x@{}/{}"), ("one on another port", "http://{}:8080/{}"), ("one that another site leads on to", f"http://{here}/leads/{{}}/{{}}")):
