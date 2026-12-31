@@ -374,6 +374,19 @@ it the toolbar offers nothing). **Windows has only been compiled.** To check the
 survives going to another site, a reload and a crash (if not, call `sound::mute` again from the
 page-load handler), that a video the page muted shows no speaker, and Ctrl+M in both split panes.
 
+## 8c. The search engine
+
+`wl-demo/src/search.rs` has the engines, their addresses and the check of an address of your own;
+`Settings.search_engine` and `.search_custom` the choice. Pages never build a search address: they
+ask `/api/search?q=` (with `&id=` the tab goes there), so a new engine is one more line in each
+`match` there. A window that hides your address always uses DuckDuckGo (`tor` in `search::engine`).
+Predictions: `suggest::web::ask` and `parse`. Bing's come from an address without documentation
+(`qsonhs.aspx`); if they stop, that is why. **Windows has only been compiled.** To check there: the
+choice in light and dark and with the keyboard, each engine with `c++ & c# 100% é オオカミ` from the
+toolbar, the start page and a private window, predictions, Back after a search on the start page,
+Enter in an input method, and whether WebView2's menu for selected text has a "search the web" item:
+that one would ignore the choice.
+
 ## 9. Honest limitations (say these out loud, don't hide them)
 
 - wolf-shell uses the OS WebView2, not Gecko. Network/request interception

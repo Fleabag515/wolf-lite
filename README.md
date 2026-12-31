@@ -58,14 +58,14 @@ Every new tab opens on a night sky with the time, one search box and a row of sh
 
 After a restart you find all of that again. It stays on your computer, clearing your history clears it, and websites can't read it. If you'd rather have WolfLite forget it all when it closes, there's a switch in Settings → Tabs and history.
 
-Type an address to go there, or type anything else and press Enter to search the web with DuckDuckGo. There's nothing special to learn. As you type, in the address bar or on the start page, WolfLite suggests:
+Type an address to go there, or type anything else and press Enter to search the web with DuckDuckGo, or with the search engine you choose in Settings → Search (Brave Search, Startpage, Google, Bing or one of your own). A window that hides your address always uses DuckDuckGo. There's nothing special to learn. As you type, in the address bar or on the start page, WolfLite suggests:
 
 - **The site you're typing, completed for you.** Type "git" and it fills in "github.com/" if that's where you go. Keep typing to ignore it, or press Backspace to remove it.
 - **Open tabs** to switch to.
-- **Search predictions** from DuckDuckGo.
+- **Search predictions** from your search engine.
 - **Pages from your history and bookmarks.** The ones you visit most, and most recently, come first.
 
-Use the arrow keys to move through the list. Everything except the search predictions is worked out on your computer. For the predictions, what you type is sent to DuckDuckGo, but never a web address. You can turn them off in Settings → Search.
+Use the arrow keys to move through the list. Everything except the search predictions is worked out on your computer. For the predictions, what you type is sent to your search engine, but never a web address. There are none with Startpage or a search engine of your own. You can turn them off in Settings → Search.
 
 ### Light or dark
 
@@ -204,7 +204,7 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 | In a private window on Windows: the names of the sites you open, to Cloudflare or Quad9, encrypted | When you open them there | Use a normal window |
 | In a private window that hides your address: everything, to the Tor network. The first time, one download from the Tor Project | Once you switch it on | Leave it off |
 | Whatever your add-ons send | Up to each add-on | Switch it off or remove it on the Add-ons page |
-| What you type in the address bar or the start page's search box, except web addresses, for search predictions from DuckDuckGo | As you type | Settings → Search |
+| What you type in the address bar or the start page's search box, except web addresses, for search predictions from your search engine | As you type | Settings → Search |
 
 That's all. There's no telemetry, crash reporting or account. Websites can't read your history or bookmarks, and they can't change your settings: only the app itself can. The one exception is that YouTube's own pages can read the YouTube settings, which they need in order to apply them.
 
