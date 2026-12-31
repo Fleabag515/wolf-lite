@@ -364,7 +364,9 @@ impl InTheWay {
         InTheWay(os::folders().into_iter().map(|d| {
             let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
             let there = d.join(format!("{name}.sock"));
-            std::fs::create_dir(&there).unwrap();
+            // (XDG_RUNTIME_DIR usually is /run/user/UID: then that folder is listed twice)
+            let made = std::fs::create_dir(&there);
+            assert!(there.is_dir(), "{made:?}");
             there
         }).collect())
     }
