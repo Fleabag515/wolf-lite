@@ -318,7 +318,7 @@ fn forget(window: u32, tor: bool, beside: bool) {
         std::thread::sleep(std::time::Duration::from_millis(250));
         // (a private window that is just opening puts something in there before its engine runs)
         #[cfg(windows)]
-        let Some(_nobody_opens) = hold(FOLDERS_LOCK) else { continue };
+        let Some(_nobody_opens) = hold(&wl_demo::data_dir().join(FOLDERS_LOCK)) else { continue };
         if !in_use() && dir.join(wl_demo::addons::MARKER).exists() {
             wl_demo::addons::keep_private_data(&dir);
             let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
@@ -1355,15 +1355,15 @@ fn close_when_told(proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>
 /// Windows: something that only one process at a time can have, until it closes the file. The
 /// system deletes that then, also after a crash.
 #[cfg(windows)]
-fn hold(name: &str) -> Option<std::fs::File> {
+fn hold(file: &std::path::Path) -> Option<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(wl_demo::data_dir().join(name)).ok()
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(file).ok()
 }
 /// Only one private window at a time has add-ons. It holds this as long as it runs.
 #[cfg(windows)]
 fn claim_addons() -> Option<std::fs::File> {
-    hold("private-addons.lock")
+    hold(&wl_demo::data_dir().join("private-addons.lock"))
 }
 /// Held while a private window opens, until its engine uses its folder, and while such a folder
 /// is deleted (see [`forget`]): else one that opens just when another has closed could lose what
@@ -1388,7 +1388,7 @@ fn prepare_private(server: &wl_demo::ServerHandle) -> Option<std::fs::File> {
         fn patiently<T>(f: impl Fn() -> Option<T>) -> Option<T> {
             (0..40).find_map(|i| f().or_else(|| { std::thread::sleep(Duration::from_millis(if i < 39 { 250 } else { 0 })); None }))
         }
-        let opening = patiently(|| hold(FOLDERS_LOCK));
+        let opening = patiently(|| hold(&wl_demo::data_dir().join(FOLDERS_LOCK)));
         let in_use = |dir: &std::path::Path| dir.join("EBWebView").join("lockfile").exists();
         let has_addons = || in_use(&dir) && dir.join(wl_demo::addons::MARKER).exists();
         let claim = claim_addons();
@@ -2098,12 +2098,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn one_private_window_at_a_time_can_have_add_ons() {
-        std::env::set_var("WOLFLITE_DATA_DIR", std::env::temp_dir().join(format!("wolflite-shell-test-{}", std::process::id())));
-        let first = claim_addons();
-        assert!(first.is_some() && claim_addons().is_none());
+        let file = std::env::temp_dir().join(format!("wolflite-hold-test-{}.lock", std::process::id()));
+        let first = hold(&file);
+        assert!(first.is_some() && hold(&file).is_none());
         drop(first);
-        assert!(!wl_demo::data_dir().join("private-addons.lock").exists(), "nothing is left of it");
-        assert!(claim_addons().is_some());
+        assert!(!file.exists(), "nothing is left of it");
+        assert!(hold(&file).is_some());
     }
 
     #[cfg(target_os = "linux")]

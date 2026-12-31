@@ -55,6 +55,8 @@ class Site(http.server.BaseHTTPRequestHandler):
             document.head.append(Object.assign(document.createElement("link"), {{rel: "dns-prefetch", href: "//c.{ahead}"}}))</script>
             <img src="/pic-{ours}.png"><img src="http://{AD}/x.gif"><img src="http://{CONTROL}/x.gif">""".encode()
         self.send_response(200)
+        if "/save/" in self.path:
+            self.send_header("Content-Disposition", f'attachment; filename="{ours}.txt"')
         if not picture:
             self.send_header("Link", f"<http://d.{ahead}>; rel=dns-prefetch")
         for k, v in {"Content-Type": "image/png" if picture else "text/html", "Content-Length": str(len(out)), "Cache-Control": "max-age=86400"}.items():
@@ -168,6 +170,23 @@ class Window:
         check("nothing of it runs any more", until(lambda: not ours(), 20), ours())
 
 
+def notes(path):
+    """What is kept along with a file, such as the address it came from."""
+    try:
+        return {n: os.getxattr(path, n) for n in os.listxattr(path)}
+    except OSError:
+        return {}
+
+
+def save(w, address, home=HOME):
+    """Saves a file. Its name says nothing, its address does."""
+    name = "file" + uuid.uuid4().hex[:8]
+    w.api(f"/api/tabs/new?url={address}/save/{name}")
+    path = f"{home}/Downloads/{name}.txt"
+    until(lambda: os.path.isfile(path) and os.path.getsize(path), 20)
+    return path
+
+
 def shot():
     """How light the middle of the page is, from 0 to 1."""
     r = subprocess.run("import -window root png:- | convert png:- -crop 200x200+600+600 +repage -colorspace Gray -format '%[fx:maxima]' info:", shell=True, capture_output=True, text=True)
@@ -190,7 +209,7 @@ def left(token):
                     body = open(path, "rb").read() if os.path.isfile(path) else b""
                 except OSError:
                     continue
-                if token in path or token.encode() in body or token.encode("utf-16-le") in body or f == "hsts-storage.sqlite" and place != "/dev/shm":
+                if token in path or token.encode() in body or token in str(notes(path)) or token.encode("utf-16-le") in body or f == "hsts-storage.sqlite" and place != "/dev/shm":
                     out.append(path)
     return out
 
@@ -234,7 +253,9 @@ try:
         check("the page loads", w.loaded(), open(w.log.name).read()[-600:])
         check("the page is found where it should be, so this test can see it", until(lambda: left(token), 5))
         use(w, folder)
-        w.close()
+        file = save(w, f"http://127.0.0.1:{SITE}/{token}")
+        w.close()  # (at once: what the engine notes last has to go as well)
+        check("a file that was saved stays, and doesn't say where it came from", os.path.isfile(file) and not notes(file), notes(file))
         nothing_left(token, before, theirs=["running.lock"])  # (empty: only one WolfLite at a time)
         check("its folder is gone", not [f for f in folders() if f.startswith(folder) and not os.path.exists("/proc/" + f.rsplit("-", 1)[1])], folders())
 
@@ -251,6 +272,8 @@ try:
     w = Window(HOME=T + "/home-normal")
     check("the next start deletes it", until(lambda: not os.path.exists(mine), 10))
     until(lambda: w.api("/api/tabs"), 20)
+    file = save(w, f"http://127.0.0.1:{SITE}/not-private", T + "/home-normal")
+    check("a file saved in a normal window does say it, so this test can see it", until(lambda: b"/not-private/" in b"".join(notes(file).values()), 5), notes(file))
     w.close()
 
     print("-- one that is told to end, as at logout")
@@ -294,6 +317,7 @@ try:
         w.api(f"/api/tabs/new?url=http://{token}.onion/{token}-{n}")
     check("more tabs load", until(lambda: len([t for t in w.api("/api/tabs").get("tabs", []) if t["title"] == "loaded"]) == 4, 40))
     check("Tor is asked for a site to connect to ahead of time", until(lambda: any(n.startswith("b.dns-") for n in names()), 10), names())
+    file = save(w, f"http://{token}.onion/{token}")
     w.api("/api/update/check")
     w.api("/api/suggest/web?q=wolf")
     time.sleep(2)
@@ -305,6 +329,7 @@ try:
     check("connections are seen, so this test can see them", len(calls) > 0)
     check("none goes anywhere but to this computer, and none to a name server", not away, away[:6])
     os.remove(socks)
+    check("a file that was saved stays, and doesn't say where it came from", os.path.isfile(file) and not notes(file), notes(file))
     nothing_left(token, before)
 finally:
     for p in ours():

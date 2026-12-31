@@ -358,7 +358,8 @@ data folder it may change is a bookmark: everything else goes through `write_ato
 
 - **Allowing an add-on** is for one version (`private_for` in addons.json), so an update turns it
   off. Its own data waits in `private-addons` for the next private window. Those that need
-  downloads, nativeMessaging or debugger, or whose maker says no, can't be allowed.
+  downloads, nativeMessaging or debugger, also as a permission they can ask for later
+  (`optional_permissions`), or whose maker says no, can't be allowed.
 - **One private window at a time has add-ons.** Each window is a process of its own, and in a shared
   engine the add-ons would see the tabs of all of them, while only one looks after what may run and
   keeps their data. So `claim_addons` lets one window have them. The others have none, nor its cookies.
@@ -380,9 +381,16 @@ data folder it may change is a bookmark: everything else goes through `write_ato
   up to 0.4.2. `no_dns_prefetching` switches it off; `smoke-private.py` watches for it with strace.
 - **Bookmarks**: a private window of 0.4.2 that is still open after an update writes them to the file
   itself. `Bookmarks::catch_up` reads the file again before a change if it is another one.
-- `packaging/windows/smoke-private.py` tries all of this on Windows. To do by hand: whether an add-on
-  can get `downloads` or `nativeMessaging` while it runs (`permissions.request`). If the engine
-  grants that, `why_not_private` has to look at `optional_permissions` too.
+- **Files you save** stay, but the engine writes the address each came from next to it: into its
+  extended attributes (Linux), or into its `Zone.Identifier` stream (Windows), of which only the mark
+  that it is from the internet is kept. `downloads_private.rs`. Not reached on Windows: a file saved from
+  a pop-up window that a website opened at a size of its own, because that window is the engine's.
+- **One closes, another opens at once** (Windows): `private-folders.lock` keeps the process that
+  deletes the first one's folder (`forget`) away until the engine of the second runs in it.
+- **Without a channel** (`wl_channel`) a private window asks the ports of the others. It gets
+  their keys for that in its environment (`keys_for` in `launch.rs`).
+- `packaging/windows/smoke-private.py` tries all of this on Windows, in `shell-windows.yml`. Its website
+  has to be `localhost`: on 127.0.0.1 no add-on runs.
 
 ## 8c. Windows: tested by starting it
 
@@ -395,6 +403,7 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 | `packaging/windows/` | What it tests |
 |---|---|
 | `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; add-ons kept out of own pages; no process stays behind |
+| `smoke-private.py` | Add-ons in private windows (section 8b), with add-ons of its own; the ports of other windows; files saved there |
 | `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
 
 - Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a

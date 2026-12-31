@@ -126,7 +126,7 @@ The **Bookmarks page** has all of them, to search and tidy up. Bookmarks importe
 
 <img src="docs/media/private.jpg" width="900" alt="A private window, in violet, with the switch Hide my address turned on and the label Private, through Tor in its title bar">
 
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> (or <kbd>P</kbd>) opens a second window, in violet so that you can't mix the two up. It keeps nothing: no history, cookies, logins, searches or closed tabs, and it's all gone when you close it. Only the bookmarks you add and the files you download stay.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> (or <kbd>P</kbd>) opens a second window, in violet so that you can't mix the two up. It keeps nothing: no history, cookies, logins, searches or closed tabs, and it's all gone when you close it. Only the bookmarks you add and the files you download stay, and the files don't say where they came from.
 
 Ad blocking, dimming and the YouTube helpers work there as in any window. Sponsor segments are skipped too, but not in a window that hides your address: asking about them would go around Tor.
 
