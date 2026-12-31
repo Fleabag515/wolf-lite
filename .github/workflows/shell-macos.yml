@@ -30,7 +30,10 @@ jobs:
 
       - name: Test
         working-directory: rust
-        run: sw_vers && cargo test --workspace
+        run: sw_vers && cargo test --workspace -- --skip p95_under_50ms_at_10k_docs
+      - name: Search latency budget (release - the p95 assert is release-calibrated, see rust.yml)
+        working-directory: rust
+        run: cargo test --release -p wl-search --test perf
 
       - name: Build for both kinds of Mac
         working-directory: rust
