@@ -3427,8 +3427,9 @@ pub(crate) mod tests {
         assert_eq!(icons()["icons"], serde_json::json!([ad, usual]));
 
         // The next best is there too, if it may be.
-        server.page_icon(id, "https://a.test", "https://cdn.test/gone.svg\nhttps://cdn.test/32.png");
-        assert_eq!(icons()["icons"], serde_json::json!(["https://cdn.test/gone.svg", "https://cdn.test/32.png", usual]));
+        let id3 = ask("/api/tabs/new?url=https%3A%2F%2Fd.test%2F")["tab_id"].as_u64().unwrap();
+        server.page_icon(id3, "https://d.test", "https://cdn.test/gone.svg\nhttps://cdn.test/32.png");
+        assert_eq!(ask(&format!("/api/tabs/icon?id={id3}"))["icons"], serde_json::json!(["https://cdn.test/gone.svg", "https://cdn.test/32.png", "https://d.test/favicon.ico"]));
 
         // The state stays small.
         let id2 = ask("/api/tabs/new?url=https%3A%2F%2Fc.test%2F")["tab_id"].as_u64().unwrap();
