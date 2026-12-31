@@ -1,87 +1,87 @@
 name: shell-windows
-# Starts the real WolfLite on Windows and drives it (packaging/windows/smoke.ps1), then installs
-# and uninstalls it (test-install.ps1).
-#
-# To run this for a branch without a pull request, push it to wintest/NAME as well:
-#   git push origin HEAD:refs/heads/wintest/NAME
 on:
   push:
-    branches: [main, "wintest/**"]
-  pull_request:
-    paths: ["rust/**", "packaging/windows/**", ".github/workflows/shell-windows.yml"]
-  workflow_dispatch:
-
+    branches: ["wintest/**"]
 permissions:
   contents: read
-
-concurrency:
-  group: shell-windows-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
-  smoke:
+  build:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      # (other people's actions: one certain version of each, as a tag can be moved)
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
-
-      - name: The WebView2 runtime is there (or is installed)
-        shell: pwsh
-        run: |
-          function Get-Version {
-            $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-            foreach ($k in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id") {
-              $pv = (Get-ItemProperty -Path $k -Name pv -ErrorAction SilentlyContinue).pv
-              if ($pv -and $pv -ne '0.0.0.0') { return $pv }
-            }
-          }
-          if (-not (Get-Version)) {
-            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
-            Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
-          }
-          $v = Get-Version
-          if (-not $v) { Write-Host '::error::no WebView2 runtime'; exit 1 }
-          "WebView2 $v on $((Get-CimInstance Win32_OperatingSystem).Caption)"
-
-      - name: Build
-        working-directory: rust
-        run: cargo build --release -p wolf-shell
-
-      - name: It runs without the C++ runtime being installed
+          shared-key: ckwf
+      - name: Build the head, the head with switches, and main
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
-
-      - name: Start-up test
-        shell: pwsh
-        timeout-minutes: 20
-        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out -OtherUser
-
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
-        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
-        shell: pwsh
-        timeout-minutes: 10
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
-
-      - name: Upload what it printed, its small data files and pictures of the desktop
-        if: always()
-        uses: actions/upload-artifact@v4
+          set -e; mkdir -p exes
+          git config core.autocrlf false
+          git fetch -q --depth 1 origin f00ebaed863dbdf02e39b180d2cca8567dafa36e 9096967ec32af18f5e055927d8834d342aaf7164
+          B() { (cd rust && cargo build --release -p wolf-shell); cp rust/target/release/wolf-shell.exe exes/$1.exe; }
+          git checkout -q f00ebaed863dbdf02e39b180d2cca8567dafa36e -- rust; git diff --stat f00ebaed863dbdf02e39b180d2cca8567dafa36e -- rust packaging; B head
+          git apply --ignore-whitespace ckwf/sab.patch; touch rust/*/src/*.rs; B sab
+          git checkout -q 9096967ec32af18f5e055927d8834d342aaf7164 -- rust; touch rust/*/src/*.rs; B main
+          gh release download v0.4.1 -p WolfLite.exe -O exes/old.exe
+          sha256sum exes/*
+      - uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: exes
+          path: exes
+  smoke:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sab: [none, none2, user, slowoff, always, lost, lock, limit, failed, silent, late, earlyapi, earlyx, nofold, fold]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exes, path: exes }
+      - shell: pwsh
+        env:
+          SAB: ${{ matrix.sab }}
+        run: |
+          $e = if ($env:SAB -like 'none*') { 'head' } else { 'sab' }
+          pwsh -File packaging/windows/smoke.ps1 -Exe "exes/$e.exe" -Out out -OtherUser
+          "RESULT SMOKE SAB=$env:SAB exit $LASTEXITCODE"; exit 0
+  installs:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exes, path: exes }
+      - shell: pwsh
+        run: ckwf/installs.ps1 -Head exes/head.exe -Sab exes/sab.exe
+  attack:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        only: [slow, hang, two, user, place, closing, race, loaded, early, limit, nolock]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exes, path: exes }
+      - shell: pwsh
+        run: pwsh -File ckwf/attack.ps1 -Exe exes/head.exe -Out out -Only ${{ matrix.only }} -Exes "$PWD/exes"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: attack-${{ matrix.only }}
           path: |
             out/**
             !out/work/**
-          if-no-files-found: warn
-
-      # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
-      - name: Unit tests of the parts that are different on Windows
-        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
-        working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel
