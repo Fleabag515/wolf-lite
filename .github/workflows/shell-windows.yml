@@ -38,11 +38,11 @@ jobs:
   attack:
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        only: [slow]
+        only: [load0, load4, load8, load12]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

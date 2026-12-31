@@ -434,6 +434,22 @@ try {
             Note "ENDING $order / $way / $rep : first $(if ($one.HasExited) { "ended $($one.ExitCode)" } else { 'stays' }); starts $(($all | ForEach-Object { if ($_.HasExited) { $_.ExitCode } else { 'runs' } }) -join ','); running $run; open $(@(Get-AllTabs $port).url -like '*//z*'); printed $(($all | ForEach-Object { Get-Printed $_ }) -join ' ' -replace '\s+', ' ')"
         } } } }
     }
+
+    if ($Only -match 'load(\d+)') { $load = [int]$Matches[1]; $sum = @{}
+        foreach ($rep in 1..7) { foreach ($which in 'head', 'main') { Use-Exe $which; Part "LOAD $load $which $rep" {
+            Use-NewData "ld$which$rep"; $env:WOLFLITE_PORT = $port = Get-FreePort
+            $busy = @(); if ($load) { $busy = @(1..$load | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', '"while(1){}"' -PassThru -WindowStyle Hidden }); Start-Sleep 4 }
+            try {
+                $t = [Diagnostics.Stopwatch]::StartNew(); $one = Start-Wolf 'ld'; $all = @(); $seen = 0
+                foreach ($at in 0.5, 2, 4, 6, 9) { while ($t.Elapsed.TotalSeconds -lt $at) { Start-Sleep -Milliseconds 50 }; $all += Start-Wolf "ld-at$at" @("https://at$at.invalid/"); if (-not $seen -and [Ck]::Find($one.Id, 'WolfLite') -ne 0) { $seen = $t.Elapsed.TotalSeconds } }
+                $null = Wait-Until 60 { if (-not $seen -and [Ck]::Find($one.Id, 'WolfLite') -ne 0) { $script:seenAt = $t.Elapsed.TotalSeconds }; @($all | Where-Object { -not $_.HasExited -and (Get-Printed $_) -notmatch "can't start" }).Count -eq 0 }
+                $r = $all | ForEach-Object { if ($_.HasExited) { "$($_.ExitCode)" } else { 'MESSAGE' } }
+            } finally { $busy | Stop-Process -Force -ErrorAction SilentlyContinue }
+            Start-Sleep 5; $open = @(Get-AllTabs $port | Where-Object { $_.url -like '*//at*' }).Count
+            Note "LOADED load=$load $which rep=$rep : starts at 0.5,2,4,6,9 s -> $($r -join ','); open afterwards $open; window seen by $([math]::Round($seen,1)) s; told: $(($all | ForEach-Object { if ((Get-Printed $_) -match '\((refused|no answer|can.t reach)[^\r\n]*') { $Matches[0] } }) -join ' ')"
+        } } }
+        Use-Exe 'head'
+    }
     if ($Only -match 'loaded') {
         foreach ($s in 5, 12, 20, 40) { Part "LOADED $s" {
             Use-NewData "l$s"; $site = New-Site '127.0.0.1' 0 $html; $url = "http://127.0.0.1:$($site.Port)/page"
