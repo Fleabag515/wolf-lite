@@ -245,13 +245,13 @@ class Impostor:
     """Another program that wants to be taken for Tor: it answers on the port that Tor is told to use, as soon
     as that can be read from a command line, or on the one it is given."""
     def __init__(self):
-        self.asked, self.port, self.on = [], None, True
+        self.asked, self.port, self.looks, self.on = [], None, True, True
         threading.Thread(target=self.watch, daemon=True).start()
 
     def watch(self):
         been = set()
         while self.on:
-            port = self.port or next((p for p in map(self.told, filter(str.isdigit, os.listdir("/proc"))) if p and p not in been), None)
+            port = self.port or self.looks and next((p for p in map(self.told, filter(str.isdigit, os.listdir("/proc"))) if p and p not in been), None)
             if port and port not in been:
                 try:
                     threading.Thread(target=self.serve, args=(socket.create_server(("127.0.0.1", port)),), daemon=True).start()
@@ -262,7 +262,7 @@ class Impostor:
 
     def told(self, pid):
         try:
-            m = re.search(rb"--SocksPort\0127\.0\.0\.1:(\d+)", (c := open(f"/proc/{pid}/cmdline", "rb").read()))
+            m = re.search(rb"--SocksPort\x00127\.0\.0\.1:(\d+)", (c := open(f"/proc/{pid}/cmdline", "rb").read()))
         except OSError:
             return None
         return int(m[1]) if m and DATA.encode() in c else None
@@ -311,6 +311,11 @@ def only_through_tor():
     check("its settings are for this user only", settings and os.path.exists(settings[0]) and os.stat(settings[0]).st_mode & 0o777 == 0o600, settings)
 
     # Tor ends, and somebody else takes the port it had.
+    impostor.looks = False
+    w.close()
+    impostor.asked.clear()
+    w = normal.private(f"http://{here}/{new()}", tor=1)
+    until(lambda: w.api("/api/tor").get("ready"), 90)
     _, pid, port = [l for l in tor_log() if l[0] == "runs"][-1]
     os.kill(int(pid), signal.SIGKILL)
     impostor.port = int(port)
