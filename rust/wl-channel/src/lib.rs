@@ -41,6 +41,8 @@ const AT_ONCE: usize = 16;
 const TO_ASK: Duration = Duration::from_secs(5);
 /// A WolfLite that runs may be starting or closing: it gets this long to be reached and to answer.
 const TO_ANSWER: Duration = Duration::from_secs(10);
+/// Another program that has the lock's file open for itself alone lets go of it soon.
+const TO_LET_GO: Duration = Duration::from_secs(2);
 /// ... and if it ends just then, its lock comes free a moment after its connections are gone.
 const TO_END: Duration = Duration::from_secs(1);
 
@@ -156,6 +158,16 @@ impl Which {
         os::connect(&self.name, Some(&self.place())).is_ok()
     }
 
+    /// For one that runs already without the lock ([`Held::has_lock`]): the lock, if it can be had
+    /// now, and a channel if it has none yet.
+    pub fn be_first(&self, has_channel: bool) -> Option<(Held, Option<String>)> {
+        let lock = self.lock().ok()??;
+        if has_channel {
+            return Some((Held { listener: None, lock: Some(lock) }, None));
+        }
+        Some(self.with_lock(lock))
+    }
+
     /// Starting WolfLite: be the one that runs, or have the one that does so do this.
     pub fn enter(&self, wanted: &Command) -> Entered {
         self.enter_within(wanted, TO_ANSWER)
@@ -166,17 +178,26 @@ impl Which {
     /// Not every file system has locks. Without one, somebody who listens is the sign that one
     /// runs, and this one runs only if there is nobody, twice in a row.
     fn enter_within(&self, wanted: &Command, patience: Duration) -> Entered {
-        let until = Instant::now() + patience;
+        let since = Instant::now();
+        let until = since + patience;
         let mut why = Failed::NotTold(io::ErrorKind::TimedOut.into());
         let mut nobody = false;
         loop {
             match self.lock() {
                 Ok(Some(lock)) => {
-                    let l = Listener::open(&self.name);
-                    let missing = l.as_ref().err().map(|e| format!("no channel for other windows: {e}"));
-                    return self.run(Some(lock), l.ok(), missing);
+                    let (held, missing) = self.with_lock(lock);
+                    return Entered::First(held, missing);
                 }
                 Ok(None) => {}
+                // Windows: 32 is that another program has it open and shares it with nobody. That
+                // passes, and then this one gets the lock and the channel together (`be_first`).
+                Err(e) if cfg!(windows) && e.raw_os_error() == Some(32) => {
+                    if since.elapsed() >= TO_LET_GO {
+                        return self.run(None, None, Some(format!("is one running already? {}: {e}", self.lock.display())));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
                 Err(_) if self.is_there() => nobody = false,
                 Err(_) if !nobody => nobody = true,
                 Err(e) => {
@@ -204,11 +225,20 @@ impl Which {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+    fn with_lock(&self, lock: Lock) -> (Held, Option<String>) {
+        let l = Listener::open(&self.name);
+        let missing = l.as_ref().err().map(|e| format!("no channel for other windows: {e}"));
+        self.held(Some(lock), l.ok(), missing)
+    }
     fn run(&self, lock: Option<Lock>, listener: Option<Listener>, missing: Option<String>) -> Entered {
+        let (held, missing) = self.held(lock, listener, missing);
+        Entered::First(held, missing)
+    }
+    fn held(&self, lock: Option<Lock>, listener: Option<Listener>, missing: Option<String>) -> (Held, Option<String>) {
         if let Some(l) = &listener {
             l.0.write_down(&self.place());
         }
-        Entered::First(Held { listener, lock }, missing)
+        (Held { listener, lock }, missing)
     }
     /// Where the one that runs writes down where it listens (see unix.rs), next to its lock.
     fn place(&self) -> PathBuf {
@@ -229,6 +259,9 @@ pub struct Held {
     lock: Option<Lock>,
 }
 impl Held {
+    pub fn has_lock(&self) -> bool {
+        self.lock.is_some()
+    }
     /// This WolfLite runs from here on. The system lets go of the lock when the process has ended.
     pub fn until_the_end(self) -> Option<Listener> {
         std::mem::forget(self.lock);

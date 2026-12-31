@@ -383,7 +383,9 @@ pub enum ShellCommand {
     /// Was the drag that just ended cancelled with Escape? (Windows: a mouse button is still down.)
     MouseHeld { reply: Sender<bool> },
     /// Has the shell got this far? If the last window was closed before, there is no reply.
-    Staying { reply: Sender<()> },
+    Staying { reply: Sender<Promise> },
+    /// All that a [`Promise`] was about has been sent to the window (see [`ServerHandle::kept`]).
+    Kept,
     /// Bring the window to the front.
     WindowFront,
     WindowMinimize,
@@ -634,8 +636,35 @@ pub struct Components {
     pub update: Mutex<UpdateState>,
     /// Channel to the native shell — None in the standalone demo server.
     pub shell_tx: Option<Sender<ShellCommand>>,
+    stay: Mutex<Stay>,
+}
+
+/// Whether what WolfLite is asked to open will be there.
+struct Stay {
+    since: std::time::Instant,
+    /// The window's event loop has run. Until then it is still starting.
+    loop_ran: bool,
+    /// There will be no window.
+    failed: bool,
+    /// How many were told that it stays, and what they asked for isn't open yet.
+    promised: usize,
     /// The last window was closed: nothing opens here any more.
-    ending: std::sync::atomic::AtomicBool,
+    ending: bool,
+}
+
+/// Longer than this no start takes: one that has no window then hangs.
+const TO_START: Duration = Duration::from_secs(60);
+
+/// WolfLite has said that it stays, and doesn't close before this is kept: when it is dropped,
+/// what was asked for has been sent to the window.
+#[derive(Debug)]
+pub struct Promise(Option<Sender<ShellCommand>>);
+impl Drop for Promise {
+    fn drop(&mut self) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.send(ShellCommand::Kept);
+        }
+    }
 }
 
 /// Something nobody can guess.
@@ -737,7 +766,7 @@ impl Components {
             ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
-            ending: Default::default(),
+            stay: Mutex::new(Stay { since: std::time::Instant::now(), loop_ran: false, failed: false, promised: 0, ending: false }),
         });
         // (Not in tests, where these would save and fetch in the middle of another one.)
         if comps.shell_tx.is_some() && !cfg!(test) {
@@ -803,15 +832,28 @@ impl Components {
 
     /// Does the window answer, and is it not about to close? What opens in a WolfLite that is about
     /// to end is lost. Who asked is told nothing until that has happened, and then runs itself.
-    fn is_staying(&self, patience: Duration) -> bool {
-        let Some(tx) = &self.shell_tx else { return true };
+    ///
+    /// While it is still starting nobody can answer. It is about to stay then, and what is opened
+    /// waits until the window is there.
+    fn is_staying(&self, patience: Duration) -> Result<Promise, &'static str> {
+        let Some(tx) = &self.shell_tx else { return Ok(Promise(None)) };
+        {
+            let mut stay = self.stay.lock().unwrap();
+            if stay.failed {
+                return Err("it could not open its window");
+            }
+            if !stay.loop_ran && stay.since.elapsed() < TO_START {
+                stay.promised += 1;
+                return Ok(Promise(Some(tx.clone())));
+            }
+        }
         let (reply, staying) = mpsc::channel();
         let _ = tx.send(ShellCommand::Staying { reply });
         let said = staying.recv_timeout(patience);
-        if said == Err(mpsc::RecvTimeoutError::Disconnected) {
+        if matches!(said, Err(mpsc::RecvTimeoutError::Disconnected)) {
             std::thread::sleep(patience);
         }
-        said.is_ok()
+        said.map_err(|_| "the window does not answer")
     }
 
     /// WolfLite was started once more: with an address, that opens in a tab of the window
@@ -2376,8 +2418,10 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // WolfLite was started once more. (That uses the channel, see `told`; an older version this.)
         // (Who asks waits 5 seconds. What is said no to must not open later all the same. On Linux
         // only tests ask here: there is no port.)
-        "/api/window/start" if !comps.is_staying(Duration::from_secs(4)) => json_ok(serde_json::json!({ "error": "the window does not answer" })),
-        "/api/window/start" => json_ok(comps.started_again(win, query_get(&params, "url"), query_get(&params, "private") == Some("1"))),
+        "/api/window/start" => match comps.is_staying(Duration::from_secs(4)) {
+            Ok(_promise) => json_ok(comps.started_again(win, query_get(&params, "url"), query_get(&params, "private") == Some("1"))),
+            Err(why) => json_ok(serde_json::json!({ "error": why })),
+        },
 
         // Another window that keeps nothing (?url= opens there).
         "/api/window/private" => {
@@ -2957,39 +3001,37 @@ impl ServerHandle {
         // open later all the same. On Linux it mostly means that the window is busy: the print
         // dialog, which any page can open, keeps its thread for as long as it is open. So there
         // the address waits, and only a WolfLite that is closing does not take it.
-        if cfg!(not(target_os = "linux")) {
-            if !self.comps.is_staying(Duration::from_secs(8)) {
-                return Err("the window does not answer".into());
-            }
+        //
+        // That is once the event loop has run. Until then all systems are alike: it is starting,
+        // and takes everything (see `is_staying`).
+        if cfg!(not(target_os = "linux")) || !self.comps.stay.lock().unwrap().loop_ran {
+            let _promise = self.comps.is_staying(Duration::from_secs(8))?;
             return self.told_as(is_private(), command);
         }
         // What opens in a WolfLite that is about to end is lost. Who asked is told nothing until
         // that has happened (it doesn't wait longer than this), and then runs itself.
-        let ending = || {
-            let ending = self.comps.ending.load(std::sync::atomic::Ordering::SeqCst);
-            if ending {
-                std::thread::sleep(if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(15) });
-            }
-            ending
+        let is_closing = || {
+            std::thread::sleep(if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(15) });
+            Err("it is closing".into())
         };
-        if ending() {
-            return Err("it is closing".into());
-        }
+        // What is said yes to here is still to be opened if the window is closed before it gets to
+        // it. So the window waits for that, from now on.
+        let Some(_promise) = self.promise_unless_ending() else { return is_closing() };
         let answer = self.told_as(is_private(), command)?;
-        // The window may be closing at this moment, and not get to it. No word is no reason to
-        // worry: the window is busy, and opens it later.
+        // The window may have been closing at this very moment, and not get to it. No word is no
+        // reason to worry: the window is busy, and opens it later.
         if let Some(tx) = &self.comps.shell_tx {
             let (reply, there) = mpsc::channel();
             let _ = tx.send(ShellCommand::Staying { reply });
-            if there.recv_timeout(Duration::from_secs(1)).is_err() && ending() {
-                return Err("it is closing".into());
+            if there.recv_timeout(Duration::from_secs(1)).is_err() && self.comps.stay.lock().unwrap().ending {
+                return is_closing();
             }
         }
         Ok(answer)
     }
     /// The last window was closed, WolfLite is about to end.
     pub fn ending(&self) {
-        self.comps.ending.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.comps.stay.lock().unwrap().ending = true;
     }
     fn told_as(&self, private: bool, command: wl_channel::Command) -> Result<serde_json::Value, String> {
         use wl_channel::Command as C;
@@ -3011,6 +3053,48 @@ impl ServerHandle {
     /// window is told about that one separately, and would load it twice.
     pub fn first_tabs(&self) -> Vec<(u64, u64, String, String)> {
         self.first.iter().map(|(win, id, url)| (*win, *id, url.clone(), self.comps.token_for(*id))).collect()
+    }
+
+    /// The window's event loop runs: from now on no answer means that it hangs.
+    pub fn loop_runs(&self) {
+        self.comps.stay.lock().unwrap().loop_ran = true;
+    }
+    /// There will be no window: from now on nothing is accepted.
+    pub fn no_window(&self) {
+        self.comps.stay.lock().unwrap().failed = true;
+    }
+    /// WolfLite stays until what is asked for now is open.
+    pub fn promise(&self) -> Promise {
+        self.comps.stay.lock().unwrap().promised += 1;
+        Promise(self.comps.shell_tx.clone())
+    }
+    fn promise_unless_ending(&self) -> Option<Promise> {
+        let mut stay = self.comps.stay.lock().unwrap();
+        if stay.ending {
+            return None;
+        }
+        stay.promised += 1;
+        Some(Promise(self.comps.shell_tx.clone()))
+    }
+    /// The window has heard of one of them ([`ShellCommand::Kept`]).
+    pub fn kept(&self) {
+        let mut stay = self.comps.stay.lock().unwrap();
+        stay.promised = stay.promised.saturating_sub(1);
+    }
+    /// Is something still to be opened that WolfLite has said yes to?
+    pub fn has_promised(&self) -> bool {
+        self.comps.stay.lock().unwrap().promised > 0
+    }
+    /// Takes back a new window that isn't made yet, if it only has the start page. Not if
+    /// something else is still to be opened: that may be meant for this window.
+    pub fn take_back(&self, win: u64) -> bool {
+        let stay = self.comps.stay.lock().unwrap(); // (nothing new is accepted meanwhile)
+        let empty = matches!(&self.comps.tabs_in(win)[..], [t] if t.url == self.comps.start_url);
+        let may = stay.promised == 1 && empty;
+        if may {
+            self.comps.window_closed(win);
+        }
+        may
     }
 
     /// You are using this window now.
@@ -3374,17 +3458,19 @@ pub(crate) mod tests {
         let (tx, rx) = mpsc::channel();
         let server = no_port(Some(tx));
         let opened = |s: &ServerHandle| String::from_utf8_lossy(&s.answer(&Request::new("/api/tabs")).body).contains("late.test");
+        server.loop_runs();
         // it hangs: nobody takes what is sent to the window
         let r = json_of(&server.answer(&Request::new(start)));
         assert!(r["wolflite"].is_null() && r["error"].is_string() && !opened(&server), "{r}");
         // it closes: the question is dropped (that is what the loop does then); after that it answers
+        let mut promise = Some(server.promise());
         let window = std::thread::spawn(move || {
             let mut asked = 0;
             for c in rx {
                 if let ShellCommand::Staying { reply } = c {
                     asked += 1;
                     if asked == 3 {
-                        let _ = reply.send(());
+                        let _ = reply.send(promise.take().unwrap());
                         return;
                     }
                 }
@@ -3395,6 +3481,63 @@ pub(crate) mod tests {
         let r = json_of(&server.answer(&Request::new(start)));
         assert!(r["wolflite"].is_string() && opened(&server), "{r}");
         window.join().unwrap();
+    }
+
+    #[test]
+    fn a_window_that_is_still_starting_opens_it_later() {
+        use wl_channel::Command::Open;
+        let _turn = tabs::tests::turn();
+        let (tx, rx) = mpsc::channel();
+        let server = no_port(Some(tx));
+        let early = |n: u8| Some(format!("https://early.test/{n}"));
+        // Nobody takes what is sent to the window yet: that is not a window that hangs.
+        let asked = std::time::Instant::now();
+        assert!(server.told(Open { url: early(1), private: false }).is_ok());
+        let r = json_of(&server.answer(&Request::new("/api/window/start?private=0&url=https%3A%2F%2Fearly.test%2F2")));
+        assert!(r["wolflite"].is_string(), "{r}");
+        assert!(server.told(Open { url: early(3), private: true }).is_ok());
+        assert!(asked.elapsed() < Duration::from_secs(2), "at once: {:?}", asked.elapsed());
+        // All of it is there for the window, in that order, and nothing was asked.
+        let sent = rx.try_iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join("\n");
+        let at = |n| sent.find(&early(n).unwrap());
+        assert!(at(1).is_some() && at(1) < at(2) && at(2) < at(3) && !sent.contains("Staying"), "{sent}");
+        // It doesn't close before the window has heard of all three.
+        assert_eq!(sent.lines().filter(|l| *l == "Kept").count(), 3, "{sent}");
+        server.loop_runs();
+        for _ in 0..3 {
+            assert!(server.has_promised());
+            server.kept();
+        }
+        assert!(!server.has_promised());
+        // A window that is asked for is only taken back if nothing else can be meant for it.
+        let ask = |url| server.told(Open { url, private: false }).unwrap();
+        server.comps.stay.lock().unwrap().loop_ran = false;
+        ask(None);
+        let win = server.comps.window_of(&[]);
+        ask(early(7));
+        assert!(!server.take_back(win) && server.comps.tabs_in(win).len() == 2);
+        server.kept();
+        assert!(!server.take_back(win), "there is a page in it");
+        ask(None);
+        let win = server.comps.window_of(&[]);
+        server.kept();
+        assert!(server.take_back(win) && server.comps.tabs_in(win).is_empty() && server.comps.window_of(&[]) != win);
+        server.kept();
+        server.loop_runs();
+        // Once it has run, silence does mean that. (Not on Linux: there it is busy, see `told`.)
+        assert_eq!(server.told(Open { url: early(4), private: false }).is_ok(), cfg!(target_os = "linux"));
+        rx.try_iter().filter(|c| matches!(c, ShellCommand::Kept)).for_each(|_| server.kept());
+        // Nor does a start take forever.
+        {
+            let mut stay = server.comps.stay.lock().unwrap();
+            stay.loop_ran = false;
+            stay.since = std::time::Instant::now().checked_sub(TO_START).unwrap();
+        }
+        assert!(server.told(Open { url: early(5), private: false }).is_err());
+        assert!(!server.has_promised());
+        // And if there will be no window, that is said at once.
+        server.no_window();
+        assert!(server.told(Open { url: early(6), private: false }).unwrap_err().contains("could not open"));
     }
 
     /// Without a port at all.
@@ -3502,6 +3645,7 @@ pub(crate) mod tests {
         assert!(sent().contains("WindowClose"));
 
         // Not on Linux: it opens once the window has said that it stays (see `told`).
+        server.loop_runs();
         if cfg!(not(target_os = "linux")) {
             let asker = std::thread::spawn({
                 let s = server.clone();
@@ -3509,16 +3653,45 @@ pub(crate) mod tests {
             });
             let Ok(ShellCommand::Staying { reply }) = rx.recv_timeout(Duration::from_secs(5)) else { panic!("it does not ask") };
             assert!(!server.comps.tabs.lock().unwrap().iter().any(|t| t.url.contains("late.test")));
-            reply.send(()).unwrap();
+            reply.send(server.promise()).unwrap();
             asker.join().unwrap().unwrap();
-            assert!(sent().contains("https://late.test/"));
+            assert!(server.has_promised(), "it doesn't close before that is open");
+            let s = sent();
+            assert!(s.contains("https://late.test/") && s.ends_with("Kept"), "{s}");
+            server.kept();
+            assert!(!server.has_promised());
             return;
         }
         // Linux: the thread of the window is busy (it is while the print dialog is open) and says
         // nothing: the address waits for it.
         let told = |url: &str| server.told(C::Open { url: Some(url.into()), private: false });
         assert_eq!(told("https://late.test/").unwrap()["wolflite"], APP_VERSION);
-        assert!(sent().contains("https://late.test/"));
+        // It was said yes to, so the window doesn't close before it has got to that ...
+        assert!(server.has_promised());
+        let s = sent();
+        assert!(s.contains("https://late.test/") && s.ends_with("Kept"), "{s}");
+        server.kept();
+        assert!(!server.has_promised());
+        // ... also if it answers at once.
+        std::thread::scope(|s| {
+            let asker = s.spawn(|| told("https://prompt.test/"));
+            let mut before = String::new();
+            let reply = loop {
+                match rx.recv_timeout(Duration::from_secs(5)).expect("it does not ask") {
+                    ShellCommand::Staying { reply } => break reply,
+                    other => before += &format!("{other:?}\n"),
+                }
+            };
+            assert!(before.contains("https://prompt.test/") && !before.contains("Kept"), "{before}");
+            assert!(server.has_promised(), "closed now, it waits for this one");
+            reply.send(server.promise()).unwrap();
+            assert!(asker.join().unwrap().is_ok());
+            for _ in 0..2 {
+                assert!(server.has_promised() && matches!(rx.try_recv(), Ok(ShellCommand::Kept)));
+                server.kept();
+            }
+            assert!(!server.has_promised());
+        });
         // The last window was closed before it got to that: who asked hears that it wasn't done.
         std::thread::scope(|s| {
             let asker = s.spawn(|| told("https://between.test/"));
@@ -3532,8 +3705,11 @@ pub(crate) mod tests {
             assert!(asker.join().unwrap().is_err());
         });
         // From then on nothing opens here.
+        assert_eq!(sent(), "Kept");
+        server.kept();
         assert!(told("https://lost.test/").is_err());
         assert_eq!(sent(), "");
+        assert!(!server.has_promised(), "nothing was promised to that one");
     }
 
     #[test]

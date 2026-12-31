@@ -91,6 +91,13 @@ fn is_hidden() -> bool {
     is_test_copy() && std::env::var_os("WOLFLITE_HIDDEN").is_some()
 }
 
+/// FOR TESTS ONLY: WOLFLITE_SLOW_START=SECONDS puts off the first window, as a slow disk does.
+fn be_slow_for_a_test() {
+    if let Some(s) = std::env::var("WOLFLITE_SLOW_START").ok().and_then(|s| s.parse().ok()).filter(|_| is_test_copy()) {
+        std::thread::sleep(Duration::from_secs(s));
+    }
+}
+
 /// Default chrome webview height in logical px: tab strip (40) + toolbar (44).
 /// Must match --strip-h + --bar-h in assets/chrome.html. Scaled by the
 /// window DPI factor in apply_layout; the extensions shelf can grow it at
@@ -504,7 +511,9 @@ fn main() {
             }
         }
     } else {
-        channel.and_then(wl_channel::Held::until_the_end).map(|l| launch::serve(launch::which().name, l, server.clone()))
+        let listener = channel.and_then(wl_channel::Held::until_the_end);
+        launch::get_the_lock_later(server.clone(), listener.is_some());
+        listener.map(|l| launch::serve(launch::which().name, l, server.clone()))
     };
     if !private {
         sync_start_menu(wl_demo::Settings::load().start_menu);
@@ -555,13 +564,17 @@ fn main() {
         [x, y, w, h] => Place { at: Some((x, y)), size: Some((w, h)), maximized: false },
         _ => Place { maximized: true, ..Place::default() },
     });
+    be_slow_for_a_test();
     let mut wins: Vec<Win> = Vec::new();
     for (win, id, url, token) in server.first_tabs() {
         let place = match wins.last() {
             Some(before) => before.place().beside(),
             None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
         };
-        wins.push(make(&event_loop, win, place, (id, url, token)).expect("window"));
+        wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| {
+            server.no_window(); // (who asks for something while the message is up is told so)
+            port::give_up(&std::io::Error::new(port::NO_WINDOW, e))
+        }));
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
@@ -573,16 +586,38 @@ fn main() {
     let instead_channel = named("--instead-channel");
     #[cfg(windows)]
     let mut addons_due = true;
+    // Those that are to close, and wait for what WolfLite has said it will open.
+    let mut closing: Vec<u64> = Vec::new();
 
     event_loop.run(move |event, target, control_flow| {
         use wl_demo::ShellCommand as C;
         let ending = matches!(*control_flow, ControlFlow::ExitWithCode(_));
+        server.loop_runs();
         *control_flow = ControlFlow::Wait;
 
         match event {
             Event::UserEvent(C::Staying { reply }) => {
                 if !ending {
-                    let _ = reply.send(());
+                    let _ = reply.send(server.promise());
+                }
+            }
+            Event::UserEvent(C::Kept) => {
+                server.kept();
+                if !server.has_promised() {
+                    for id in std::mem::take(&mut closing) {
+                        if let Some(i) = wins.iter().position(|w| w.id == id) {
+                            close_window(&mut wins, i, &server, control_flow);
+                        }
+                    }
+                }
+            }
+            // It was closed and started again in the same moment. That is the window it had, with
+            // the tabs that are in it.
+            Event::UserEvent(C::NewWindow { win, at: None, .. }) if !closing.is_empty() && server.take_back(win) => {
+                let again = closing.pop();
+                if let Some(w) = wins.iter_mut().find(|w| Some(w.id) == again) {
+                    server.in_front(w.id);
+                    w.run(C::WindowFront);
                 }
             }
             Event::UserEvent(C::ToolbarCheck) => {
@@ -654,9 +689,16 @@ fn main() {
             Event::UserEvent(C::In { win, cmd }) => {
                 let Some(i) = wins.iter().position(|w| w.id == win) else { return };
                 match *cmd {
+                    C::WindowClose if server.has_promised() => closing.push(win),
                     C::WindowClose => close_window(&mut wins, i, &server, control_flow),
                     C::ToolbarGone => drop(wins[i].check_toolbar(true)),
-                    cmd => wins[i].run(cmd),
+                    cmd => {
+                        // (what WolfLite was started again for is in it now)
+                        if matches!(cmd, C::WindowFront) {
+                            closing.retain(|w| *w != win);
+                        }
+                        wins[i].run(cmd)
+                    }
                 }
             }
             // The settings hold for all windows ...
@@ -683,6 +725,7 @@ fn main() {
                         wins[i].used = Instant::now();
                         server.in_front(wins[i].id);
                     }
+                    WindowEvent::CloseRequested if server.has_promised() => closing.push(wins[i].id),
                     WindowEvent::CloseRequested => close_window(&mut wins, i, &server, control_flow),
                     _ => {}
                 }
@@ -823,13 +866,40 @@ impl Place {
     fn last_time<T>(screens: &tao::event_loop::EventLoopWindowTarget<T>) -> Place {
         let p: Place = wl_demo::load_json(&Self::file());
         let there = screens.available_monitors().any(|m| p.fits(m.position().into(), m.size().into()));
-        Place { at: p.at.filter(|_| there), size: p.size.filter(|(w, h)| *w >= 400 && *h >= 300), maximized: p.maximized }
+        let p = Place { at: p.at.filter(|_| there), size: p.size.filter(|(w, h)| *w >= 400 && *h >= 300), maximized: p.maximized };
+        #[cfg(windows)]
+        if let (Some(at), Some(size)) = (p.at, p.size) {
+            let (at, size) = inside(at, size, work_area(at, size));
+            return Place { at: Some(at), size: Some(size), ..p };
+        }
+        p
     }
     /// Enough of its top is on this screen to take hold of it.
     fn fits(&self, (sx, sy): (i32, i32), (sw, sh): (i32, i32)) -> bool {
         let (Some((x, y)), Some((w, _))) = (self.at, self.size) else { return false };
         y >= sy - 10 && y + 40 <= sy + sh && (x + w).min(sx + sw) - x.max(sx) >= 200
     }
+}
+
+/// A window that lies in this area with all of it: moved as little as that takes, and made
+/// smaller only if it doesn't fit. Both are a corner and a size.
+#[cfg(any(windows, test))]
+fn inside((x, y): (i32, i32), (w, h): (i32, i32), ((ax, ay), (aw, ah)): ((i32, i32), (i32, i32))) -> ((i32, i32), (i32, i32)) {
+    let (w, h) = (w.min(aw), h.min(ah));
+    ((x.min(ax + aw - w).max(ax), y.min(ay + ah - h).max(ay)), (w, h))
+}
+
+/// The screen that a window is on (or nearest to), without the taskbar.
+#[cfg(windows)]
+fn work_area(at: (i32, i32), size: (i32, i32)) -> ((i32, i32), (i32, i32)) {
+    use windows::Win32::{Foundation::RECT, Graphics::Gdi::*};
+    let r = RECT { left: at.0, top: at.1, right: at.0 + size.0, bottom: at.1 + size.1 };
+    let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m) }.as_bool() {
+        return (at, size);
+    }
+    let a = m.rcWork;
+    ((a.left, a.top), (a.right - a.left, a.bottom - a.top))
 }
 
 /// A window with its toolbar and tabs.
@@ -882,11 +952,17 @@ impl Win {
             window.set_visible(true);
         }
         #[cfg(windows)]
-        if let (Some((w, h)), false) = (place.size, place.maximized) {
-            // (tao adds the frame of a window with a title bar, which this one doesn't have)
+        if !place.maximized {
             use tao::platform::windows::WindowExtWindows;
             use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
-            let _ = unsafe { SetWindowPos(HWND(window.hwnd() as _), None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+            let (at, now) = (window.outer_position().unwrap_or_default(), window.outer_size());
+            // (tao adds the frame of a window with a title bar, which this one doesn't have)
+            let (mut at, mut size) = ((at.x, at.y), place.size.unwrap_or((now.width as i32, now.height as i32)));
+            if place.at.is_none() {
+                // Windows chose the corner, and doesn't look whether the rest is on the screen.
+                (at, size) = inside(at, size, work_area(at, size));
+            }
+            let _ = unsafe { SetWindowPos(HWND(window.hwnd() as _), None, at.0, at.1, size.0, size.1, SWP_NOZORDER | SWP_NOACTIVATE) };
         }
         let backdrop = Backdrop::of(wl_demo::Settings::load().theme, &window);
         window.set_background_color(Some(backdrop.toolbar()));
@@ -1647,7 +1723,7 @@ fn handle_command(
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
-        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
+        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::Kept | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {
@@ -1919,6 +1995,17 @@ mod tests {
         assert_eq!(at(-60, -15), Some((0, 0)));
         assert_eq!(at(1800, 1050), Some((1720, 980)));
         assert_eq!(at(-900, 300), None);
+    }
+
+    #[test]
+    fn a_window_is_put_on_the_screen_with_all_of_it() {
+        let screen = ((0, 0), (1024, 728));
+        assert_eq!(inside((104, 104), (1280, 840), screen), ((0, 0), (1024, 728)), "the usual size on a small screen");
+        assert_eq!(inside((600, 500), (900, 600), screen), ((124, 128), (900, 600)));
+        assert_eq!(inside((-300, -8), (900, 600), screen), ((0, 0), (900, 600)));
+        assert_eq!(inside((50, 40), (800, 600), screen), ((50, 40), (800, 600)), "it was all there");
+        // A second screen on the left, with a taskbar at the top
+        assert_eq!(inside((-2000, 0), (1280, 840), ((-1920, 40), (1920, 1040))), ((-1920, 40), (1280, 840)));
     }
 
     #[test]

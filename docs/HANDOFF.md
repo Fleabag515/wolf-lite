@@ -332,7 +332,8 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   one would not be noticed.
 - **One that is busy**: a second start needs no word from the thread of the window (the print
   dialog keeps it busy); the address waits for it. Only a WolfLite that is closing says nothing,
-  and the second start then waits for the lock and runs itself. (Not on Windows: there the window
+  and the second start then waits for the lock and runs itself; what it had said yes to before,
+  it still opens, and stays for it. (Not on Windows: there the window
   has to answer within 8 seconds, or the second start says that WolfLite does not answer. See
   `told` in wl-demo, and 8b.)
 - **Where the socket is** depends on XDG_RUNTIME_DIR, so the one that runs writes it into
@@ -359,27 +360,40 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 ## 8b. Windows: tested by starting it
 
 `.github/workflows/shell-windows.yml` builds the release program on `windows-latest`, starts it
-and drives it, then installs and uninstalls it. It runs for pull requests, for main, and for any
-branch that is pushed to `wintest/NAME` (`git push origin HEAD:refs/heads/wintest/NAME`), which
+and drives it, then installs and uninstalls it. It runs for pull requests that change `rust/`,
+`packaging/windows/` or the workflow, for main, and for any branch that is pushed to `wintest/NAME` (`git push origin HEAD:refs/heads/wintest/NAME`), which
 is the way to get a Windows run without having Windows. What the program printed, its small data
 files and pictures of the desktop are the artifact `windows-smoke`, also when a check fails.
 
 | `packaging/windows/` | What it tests |
 |---|---|
-| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; add-ons kept out of own pages; no process stays behind |
-| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); the first window lies on the screen with all of it; no web engine; a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly, never gets done with that, or is closed meanwhile and started again; a lock that can not be opened; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
+| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing a newer one over an open WolfLite, also in 32-bit PowerShell and with a WolfLite that has another file name open; uninstalling. Port 8090 is taken meanwhile |
 
 - Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
   message and waits for somebody to close it. An automatic test has to expect that.
-- `release-shell.yml` has a shorter start-up test of its own.
+- `WOLFLITE_SLOW_START=SECONDS` puts off the first window, for tests. It only works together with
+  `WOLFLITE_PORT`.
+- `release-shell.yml` runs both scripts too, before it makes a draft release.
 - **One engine per folder.** WebView2 refuses to start (0x8007139F) in a folder in which it
   runs already if any of its switches differ. All private windows share a folder, so nothing in
   `engine()` (`main.rs`) may depend on the window or its port.
 - **A port that another program has on all addresses** (0.0.0.0) can be taken on 127.0.0.1 all
   the same on Windows. `on_all_addresses` (`port.rs`) looks first.
 - **One that hangs**: a second start says so and ends, whether all of it hangs (as on Linux) or
-  only its window (on Linux that counts as busy, and the address waits). For the second, `/api/window/start` asks the window first, like the channel
-  does (`is_staying`): the port is still tried when the channel gave no answer.
+  only its window (on Linux that counts as busy, and the address waits). For the second,
+  `/api/window/start` asks the window first, like the channel does (`is_staying`): the port is
+  still tried when the channel gave no answer. While the event loop has never run, WolfLite is
+  still starting, for a minute at most: then what is asked for is accepted, and opens when the
+  window is there (Linux does the same). A test that makes a window hang has to wait for that
+  loop first (`Wait-Loop`).
+- **What was accepted opens.** A window that is closed waits until everything WolfLite has said
+  yes to has reached it (`Promise` in `wl-demo`; Linux too). If that is for this window, it stays.
+- **A lock that can't be opened** (`running.lock`): WolfLite runs all the same, and takes the lock
+  as soon as it can. Without the lock, a program of this user that has the port and doesn't
+  answer counts as a WolfLite that hangs.
+- **More than one Windows user** shares the ports of 127.0.0.1. A start hands over by the port only
+  to a program of the same user (`is_this_users` in `port.rs`), and else takes another port.
 - **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every
   process that is started from then on belongs to it, whatever its name and its parent.
 - Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,

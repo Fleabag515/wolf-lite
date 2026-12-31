@@ -224,7 +224,7 @@ fn ports() -> Vec<u16> {
 /// channel may run. `hand_over` is asked about a port that is taken: whether a WolfLite has it, and has taken
 /// over what this one was started for.
 pub fn claim(hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
-    claim_one_of(&ports(), hand_over)
+    claim_one_of(&ports(), |port| is_this_users(port) && hand_over(port))
 }
 fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
     let mut why = io::Error::from(io::ErrorKind::AddrInUse);
@@ -297,6 +297,65 @@ fn listens_everywhere(port: u16) -> bool {
     })
 }
 
+/// Does a program of this user listen on 127.0.0.1, there? All users of a computer share its ports,
+/// and what you open is not for the WolfLite of somebody else who is signed in. If it can't be
+/// known whose it is, it isn't ours.
+#[cfg(windows)]
+pub fn is_this_users(port: u16) -> bool {
+    listener(port).is_some_and(|pid| match (user_of(pid), user_of(std::process::id())) {
+        (Some(theirs), Some(ours)) => theirs == ours,
+        _ => false,
+    })
+}
+#[cfg(not(windows))]
+pub fn is_this_users(_port: u16) -> bool {
+    true
+}
+
+/// The process that listens on 127.0.0.1, there.
+#[cfg(windows)]
+fn listener(port: u16) -> Option<u32> {
+    use windows::Win32::NetworkManagement::IpHelper::*;
+    let (mut b, mut size) = (vec![0u32; 4096], 0);
+    for _ in 0..5 {
+        size = size.max((b.len() * 4) as u32);
+        // (2: IPv4)
+        match unsafe { GetExtendedTcpTable(Some(b.as_mut_ptr().cast()), &mut size, false, 2, TCP_TABLE_OWNER_PID_LISTENER, 0) } {
+            0 => {
+                let t = b.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+                let rows = unsafe { std::slice::from_raw_parts((&raw const (*t).table).cast::<MIB_TCPROW_OWNER_PID>(), (*t).dwNumEntries as usize) };
+                let here = (u32::from_ne_bytes([127, 0, 0, 1]), u16::to_be(port) as u32);
+                return rows.iter().find(|r| (r.dwLocalAddr, r.dwLocalPort & 0xFFFF) == here).map(|r| r.dwOwningPid);
+            }
+            122 => b = vec![0; size as usize / 4 + 1024], // too small (and it may grow meanwhile)
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The user a process runs as (the bytes of their SID). `None` if we may not know, which is so
+/// for those of other users, unless we are an administrator.
+#[cfg(windows)]
+fn user_of(pid: u32) -> Option<Vec<u8>> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::{GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let _process = OwnedHandle::from_raw_handle(process.0);
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let _token = OwnedHandle::from_raw_handle(token.0);
+        // (u64: a TOKEN_USER has to be aligned. The longest one takes 84 bytes.)
+        let mut b = [0u64; 32];
+        GetTokenInformation(token, TokenUser, Some(b.as_mut_ptr().cast()), std::mem::size_of_val(&b) as u32, &mut 0).ok()?;
+        let sid = (*b.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        Some(std::slice::from_raw_parts(sid.0.cast::<u8>(), GetLengthSid(sid) as usize).to_vec())
+    }
+}
+
 /// Is the port free that this WolfLite would like best? After an update that is the one the
 /// old version is about to let go of.
 pub fn first_choice_is_free() -> bool {
@@ -328,10 +387,20 @@ pub const OLD_STAYS: io::ErrorKind = io::ErrorKind::ExecutableFileBusy;
 /// ... and for: the one that runs does not take an address of that length (it is of an earlier
 /// version, or the address is over 1 MiB).
 pub const TOO_LONG: io::ErrorKind = io::ErrorKind::ArgumentListTooLong;
+/// ... and for: the window can't be made, which most often is the web engine's doing.
+pub const NO_WINDOW: io::ErrorKind = io::ErrorKind::Unsupported;
 
 fn reason(why: &io::Error, asked_for: Option<u16>) -> String {
     match asked_for {
         _ if why.kind() == TOO_LONG => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
+        _ if why.kind() == NO_WINDOW => {
+            let engine = if cfg!(windows) {
+                "It shows web pages with Microsoft Edge WebView2, which may be missing or damaged. You can get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+            } else {
+                "Restarting the computer may help."
+            };
+            format!("WolfLite could not open its window.\n\n{engine}\n\n({why})")
+        }
         _ if why.kind() == OLD_STAYS => "The WolfLite from before the update is still open, and does not end.\n\nClose it, then start WolfLite again. If you see no window of it, log out and in again.".into(),
         _ if why.kind() == HANGS || cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer, so it can't be reached.\n\nClose the WolfLite that is open, then try again. If you see no WolfLite window, wait a moment and try again, or log out and in again.\n\n({why})"),
         Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
@@ -461,6 +530,7 @@ mod tests {
         for port in [None, Some(8190)] {
             assert!(reason(&TOO_LONG.into(), port).contains("too long") && reason(&OLD_STAYS.into(), port).contains("from before the update"));
         }
+        assert!(reason(&io::Error::new(NO_WINDOW, "no engine"), None).contains("could not open its window"));
         if cfg!(not(target_os = "linux")) {
             let taken = io::Error::from(io::ErrorKind::AddrInUse);
             assert!(reason(&taken, Some(8190)).contains("can't use port 8190") && reason(&taken, None).contains("free network port"));
@@ -480,6 +550,18 @@ mod tests {
         }
         #[cfg(windows)]
         assert!(!listens_everywhere(taken().1), "only on 127.0.0.1");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn whose_port_it_is_can_be_told() {
+        let (_l, p) = taken();
+        assert_eq!(listener(p), Some(std::process::id()));
+        assert!(is_this_users(p));
+        // Nobody's, and what the system itself runs.
+        assert!(!is_this_users(1));
+        assert!(user_of(std::process::id()).is_some());
+        assert_ne!(user_of(4), user_of(std::process::id()));
     }
 
     #[test]

@@ -35,6 +35,15 @@ no_private() { ! privates > /dev/null; }
 sockets() { [ "$(ls "$SOCKETS" 2>/dev/null | grep -c 'sock$')" = "$1" ]; }
 start() { "$BIN" "$@" > "$T/log" 2>&1 & PID=$!; }
 stop() { kill -9 $PID 2>/dev/null; wait $PID 2>/dev/null; }
+# Closes the message why a start failed, and waits until that start has ended. (On a slow computer
+# the message may not listen to the keyboard yet when it is on the screen.)
+close_message() {
+  for _ in $(seq 1 30); do
+    xdotool search --name "^WolfLite can't start" windowfocus key Escape 2>/dev/null
+    until_ok 1 ended "$1" && return 0
+  done
+  return 1
+}
 # (kill -9 leaves everything as it is; this ends as it does when you close the last window)
 close() { curl -s "http://127.0.0.1:$1/api/window/close" > /dev/null; until_ok 20 ended $PID; }
 
@@ -110,7 +119,10 @@ hard() {
   check "print dialog: and says nothing of an error" bash -c "! grep -q \"WolfLite can't\" '$T/second.log'"
   check "print dialog: its address has a tab" until_ok 10 has "$P" /api/tabs later.html
   check "print dialog: it is still open" shown '^Print'
-  xdotool search --onlyvisible --name '^Print' windowfocus key Escape 2>/dev/null
+  for _ in $(seq 1 15); do
+    xdotool search --onlyvisible --name '^Print' windowfocus key Escape 2>/dev/null
+    sleep 1; shown '^Print' || break
+  done
   check "print dialog: after it, the address is loaded" until_ok 60 grep -q 'GET /later.html' "$T/web.log"
 
   timeout 20 "$BIN" "https://long.invalid/$(head -c 100000 /dev/zero | tr '\0' a)z" > /dev/null 2>&1
@@ -168,8 +180,7 @@ odd() {
   "$BIN" "https://unreachable.invalid/" > "$T/second.log" 2>&1 & SECOND=$!
   check "no socket: a second start says that it is open already" until_ok 60 shown "^WolfLite can't start"
   check "no socket: and to close it" grep -q "Close the WolfLite that is open" "$T/second.log"
-  xdotool search --name "^WolfLite can't start" windowfocus key Escape 2>/dev/null
-  until_ok 10 ended $SECOND; kill $SECOND 2>/dev/null; wait $SECOND
+  close_message $SECOND; kill $SECOND 2>/dev/null; wait $SECOND
   check "no socket: it ends with an error" [ $? = 1 ]
   check "no socket: the first still runs" wolflite_on "$P"
   # A private window can't ask it to keep a bookmark, and must not write the same file behind its back
@@ -333,6 +344,10 @@ for b in both: threading.Thread(target=one, args=b).start()' > "$T/silent.log" 2
   for how in "" --after-update; do
     start $how
     check "silent neighbours: it runs ($how)" until_ok 100 wolflite_on "$P"
+    # (or has one been started since?)
+    if grep -q asked "$T/silent.log" && pgrep -u "$(id -u)" '^wolf-shell' | grep -qvx $PID; then
+      echo "SKIPPED: silent neighbours ($how): this user runs another WolfLite now"; close "$P"; stop; break
+    fi
     check "silent neighbours: and did not ask them ($how)" bash -c "! grep -q asked '$T/silent.log'"
     check "silent neighbours: it closes ($how)" close "$P"
     stop
@@ -368,6 +383,29 @@ if [ -n "$OLD" ]; then
   check "after an update: and then runs" until_ok 40 wolflite_on 8391
   check "it closes" close 8391
 fi
+
+# It is started once more while the first is still on its way to its first window, which takes
+# longer than anybody waits for an answer. That is not one that hangs.
+mkdir "$T/site"; echo '<title>Slow start page</title>' > "$T/site/page"
+(cd "$T/site" && exec python3 -c 'import http.server as h; H = h.SimpleHTTPRequestHandler; H.extensions_map[""] = "text/html"; h.ThreadingHTTPServer(("127.0.0.1", 8393), H).serve_forever()') > /dev/null 2>&1 & OTHER=$!
+export WOLFLITE_TEST_HTTP=8392 WOLFLITE_PORT=8190
+WOLFLITE_SLOW_START=20 start
+until_ok 30 wolflite_on 8392 || { bad "slow start: it does not run"; cat "$T/log"; }
+timeout 15 "$BIN" http://127.0.0.1:8393/page > "$T/second.log" 2>&1
+check "slow start: a second start ends well" [ $? = 0 ]
+check "slow start: the first had no window yet" bash -c "! curl -s http://127.0.0.1:8392/api/tabs | grep -q 'Slow start page'"
+check "slow start: the page is open once it has one" until_ok 80 has 8392 /api/tabs 'Slow start page'
+check "slow start: it closes" close 8392
+# Closed before it has a window, and started again: the address must not go down with it
+WOLFLITE_SLOW_START=8 start
+until_ok 30 wolflite_on 8392 || { bad "closed early: it does not run"; cat "$T/log"; }
+curl -s http://127.0.0.1:8392/api/window/close > /dev/null
+timeout 15 "$BIN" http://127.0.0.1:8393/page > "$T/second.log" 2>&1
+check "closed early: a second start ends well" [ $? = 0 ]
+check "closed early: its page is open" until_ok 80 has 8392 /api/tabs 'Slow start page'
+check "closed early: closed once more, it ends" close 8392
+kill $OTHER; wait $OTHER 2>/dev/null
+unset WOLFLITE_PORT
 
 # Another program on all addresses, as llama-swap does it.
 python3 -u -m http.server 8090 --bind 0.0.0.0 --directory "$T/run" > "$T/other.log" 2>&1 & OTHER=$!

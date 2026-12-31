@@ -5,6 +5,7 @@
 //!     wolf-shell [--new-window | --private-window] [ADDRESS]
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use wl_channel::{Command, Entered, Held, Listener, Name, Serving, Which};
@@ -38,6 +39,9 @@ pub enum Start {
     HandedOver,
 }
 
+/// This one could not have the lock, so that others may not know that it runs.
+static NO_LOCK: AtomicBool = AtomicBool::new(false);
+
 pub fn start(asked: &Asked) -> io::Result<Start> {
     let_it_come_to_the_front();
     let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
@@ -47,6 +51,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             if let Some(what) = missing {
                 eprintln!("WolfLite: {what}");
             }
+            NO_LOCK.store(!held.has_lock(), Ordering::SeqCst);
             Some(held)
         }
         // Two would get in each other's way in the same data folder, and on Windows the web
@@ -65,10 +70,49 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
     #[cfg(target_os = "linux")]
     return Ok(if port::older::takes_over(|p| hand_over(p, asked)) { Start::HandedOver } else { Start::Runs(port::Served, channel) });
     #[cfg(not(target_os = "linux"))]
-    Ok(match port::claim(|p| hand_over(p, asked))? {
-        port::Claim::HandedOver => Start::HandedOver,
-        port::Claim::Ours(l) => Start::Runs(l, channel),
-    })
+    {
+        // Without the lock, one that has a port and gives no answer may be the WolfLite of this
+        // data folder. Two there do harm, so that isn't left to chance.
+        let silent = std::cell::Cell::new(None);
+        let claimed = port::claim(|p| {
+            let since = std::time::Instant::now();
+            let done = hand_over(p, asked);
+            if !done && NO_LOCK.load(Ordering::SeqCst) && (since.elapsed() >= PATIENCE || is_wolflite(p)) {
+                silent.set(Some(p));
+            }
+            done
+        });
+        match (claimed, silent.get()) {
+            (Ok(port::Claim::HandedOver), _) => Ok(Start::HandedOver),
+            (_, Some(p)) => Err(io::Error::new(port::HANGS, format!("no answer on port {p}"))),
+            (claimed, None) => claimed.map(|c| match c {
+                port::Claim::HandedOver => Start::HandedOver,
+                port::Claim::Ours(l) => Start::Runs(l, channel),
+            }),
+        }
+    }
+}
+
+/// The lock could not be had when this one started, perhaps because another program (one
+/// that looks for viruses, or makes a backup) had the file open just then. As soon as it can be,
+/// this is the WolfLite that others find. `has_channel`: that part it has already.
+pub fn get_the_lock_later(server: wl_demo::ServerHandle, has_channel: bool) {
+    if !NO_LOCK.load(Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..600 {
+            std::thread::sleep(Duration::from_secs(1));
+            let Some((held, missing)) = which().be_first(has_channel) else { continue };
+            if let Some(what) = missing {
+                eprintln!("WolfLite: {what}");
+            }
+            if let Some(l) = held.until_the_end() {
+                std::mem::forget(serve(which().name, l, server));
+            }
+            return;
+        }
+    });
 }
 
 /// After an update: waits until the WolfLite that it replaced has ended. False if it doesn't.
@@ -92,8 +136,8 @@ pub fn the_replaced_one_ends() -> bool {
         if ended && its_port_is_free() && !engine.exists() {
             return true;
         }
-        // The port may be another program's, and a crash leaves the engine's file behind.
-        if ended && since.elapsed() >= Duration::from_secs(15) && !is_wolflite(port::first_choice()) {
+        // The port may be another program's or another user's, and a crash leaves the engine's file behind.
+        if ended && since.elapsed() >= Duration::from_secs(15) && !(port::is_this_users(port::first_choice()) && is_wolflite(port::first_choice())) {
             return true;
         }
         // Somebody started the new version in the meantime. That one is not about to end.
@@ -135,6 +179,8 @@ fn let_it_come_to_the_front() {
     }
 }
 
+/// How long a WolfLite that is asked by its port may take to answer.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// How long whoever has a port may take to say what it is. Until then no window is there.
 const TO_SAY: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 1 } else { 5 });
 
@@ -152,7 +198,7 @@ fn hand_over(port: u16, asked: &Asked) -> bool {
         return false;
     }
     let url: String = asked.url.iter().flat_map(|u| u.bytes()).map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/window/start?private={}&url={url}", asked.private as u8)).timeout(Duration::from_secs(5)).call();
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/window/start?private={}&url={url}", asked.private as u8)).timeout(PATIENCE).call();
     answer.ok().and_then(|a| a.into_string().ok()).is_some_and(|a| a.contains("\"wolflite\""))
 }
 

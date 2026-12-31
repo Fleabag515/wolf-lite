@@ -416,6 +416,31 @@ fn where_files_cannot_be_locked_it_is_found_by_its_channel() {
     let (_s, heard) = serve(l);
     assert!(matches!(d.which().enter(&open("https://c.test/")), Entered::Done(_)));
     assert_eq!(heard.lock().unwrap().last(), Some(&open("https://c.test/")));
+    // Once files can be locked it gets the lock as well, and is found as before.
+    assert!(d.which().be_first(true).is_none());
+    std::fs::remove_dir(d.0.join("running.lock")).unwrap();
+    let (held, missing) = d.which().be_first(true).unwrap();
+    assert!(held.has_lock() && held.listener.is_none() && missing.is_none() && !d.which().has_ended());
+    assert!(matches!(d.which().enter(&open("https://d.test/")), Entered::Done(_)));
+    assert_eq!(heard.lock().unwrap().last(), Some(&open("https://d.test/")));
+}
+
+/// Another program has the lock's file open and shares it with nobody.
+#[cfg(windows)]
+#[test]
+fn a_lock_that_another_program_holds_for_a_while_is_taken_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = Data::new();
+    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(d.0.join("running.lock")).unwrap();
+    let Entered::First(none, missing) = d.which().enter(&Command::Ping) else { panic!("it does not run") };
+    assert!(!none.has_lock() && none.listener.is_none() && missing.unwrap().contains("is one running already"));
+    assert!(d.which().be_first(false).is_none());
+    drop(held);
+    let (both, missing) = d.which().be_first(false).unwrap();
+    assert!(both.has_lock() && missing.is_none());
+    let (_s, heard) = serve(both.listener.unwrap());
+    assert!(matches!(d.which().enter(&open("https://a.test/")), Entered::Done(_)));
+    assert_eq!(*heard.lock().unwrap(), [open("https://a.test/")]);
 }
 
 #[cfg(unix)]
