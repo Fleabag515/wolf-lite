@@ -299,7 +299,7 @@
   // page's: read mid-fade, our own color would be dimmed a second time.
   var still = false, moving = false; // see atOnce()
   function settled(el, cs, prop, pseudo) {
-    var key = CAMEL[prop], c = cs[key];
+    var key = CAMEL[prop] || camel(prop), c = cs[key];
     if ((still ? !moving : cs.transitionDuration === "0s") || !el.getAnimations) return c;
     el.getAnimations(pseudo ? { subtree: true } : undefined).forEach(function (a) {
       if (a.transitionProperty !== prop || !a.effect || !a.effect.getKeyframes || pseudo && (a.effect.target !== el || a.effect.pseudoElement !== pseudo)) return;
@@ -352,7 +352,7 @@
     var cs = getComputedStyle(el), bi = cs.backgroundImage;
     if (CONTROLS[tag] && !on(el, "background-color") && (v = plainLight(el, tag, cs))) {
       if (v === "dark" || el.hasAttribute(ATTR_P) || isEdited(el)) return;
-      job.pseudo = [["", "background-color:" + dimmed(parse(v)) + "!important;border-color:" + dimmed({ r: 190, g: 190, b: 190, a: 1 }) + "!important;border-style:solid!important;border-radius:4px!important;"]];
+      job.pseudo = [["", "background-color:" + dimmed(parse(v)) + "!important;border-color:" + dimmed({ r: 190, g: 190, b: 190, a: 1 }) + "!important;border-style:solid!important;border-radius:4px!important;" + (shell && tag === "SELECT" && !el.multiple && !(el.size > 1) ? drawnMenu(el, cs) : "")]];
       jobs.push(job);
       return;
     }
@@ -387,6 +387,13 @@
     var key = [tag, type, el.disabled, el.multiple || el.size > 1, cs.colorScheme].join();
     var p = plain[key] || (plain[key] = plainLook(tag, type, el, cs.colorScheme));
     return edges(el, cs) !== p.edges ? "" : type !== "color" && dimLight(p.color) ? p.color : "dark";
+  }
+  // WebKitGTK draws a <select> in white, whatever its background is. So it is drawn here: with an
+  // arrow, and as much space around the text (5px, and 16px for the arrow) that it keeps its size.
+  function drawnMenu(el, cs) {
+    var rtl = cs.direction === "rtl", more = { top: 5, right: rtl ? 5 : 21, bottom: 5, left: rtl ? 21 : 5 };
+    return "appearance:none!important;line-height:normal!important;background-image:conic-gradient(from -45deg at 50% 100%,currentcolor 90deg,transparent 0)!important;background-size:10px 5px!important;background-repeat:no-repeat!important;background-position:" + (rtl ? "left" : "right") + " 8px center!important;"
+      + Object.keys(more).map(function (s) { return "padding-" + s + ":" + ((parseFloat(settled(el, cs, "padding-" + s)) || 0) + more[s]) + "px!important;"; }).join("");
   }
   // (Not the style of the line, which a button changes while it is pressed.)
   function edges(el, cs) { return [settled(el, cs, "background-color"), cs.backgroundImage, cs.borderTopWidth, settled(el, cs, "border-top-color")].join(); }
@@ -562,6 +569,13 @@
     // A picture or gradient on <body> fills the window only while <html> has nothing.
     var where = bs && bs.backgroundImage !== "none" && hs.backgroundImage === "none" ? b : h;
     if (inline(where)) mark(where, { "background-color": c }); else apply([{ el: where, set: {}, pseudo: [["", "background-color:" + c + "!important;"]] }]);
+  }
+  // What a field says while it is empty (also a date) is light grey, and is made as much darker as
+  // the field is, or it could not be read. (A filter: what is black there stays black.)
+  function fieldRule() {
+    css("fields", ["::placeholder", "::-webkit-datetime-edit", "::-webkit-inner-spin-button"].map(function (p) {
+      return ":is([" + ATTR + "], [" + ATTR_P + "])" + p + " { filter: brightness(" + bright() + "); }";
+    }).join(" "));
   }
   // The page's scrollbar, if it is the browser's plain one. A site that styled its own
   // (::-webkit-scrollbar, or scrollbar-color) keeps it: a scrollbar-color set here would
@@ -1014,7 +1028,7 @@
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     all(WATCHED).forEach(clean);
     [added, changed, alone, stale, entered, lit, paused].forEach(function (s) { s.clear(); });
-    ["looks", "bar", "media"].forEach(function (n) { css(n, ""); });
+    ["looks", "bar", "media", "fields"].forEach(function (n) { css(n, ""); });
     roots = new Set([document]);
     bar = missed = false;
     pseudoIds = {};
@@ -1040,6 +1054,7 @@
     mediaRule();
     listen();
     if (!(level > 0)) return;
+    fieldRule();
     if (!sheets.still) css("still", STILL_RULE);
     adopt(document);
     watch();
