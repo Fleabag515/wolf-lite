@@ -265,18 +265,18 @@ WolfLite runs on Ubuntu 22.04, Linux Mint 21, Debian 12 and newer, on computers 
 
 ### macOS (experimental)
 
-There is no download for Macs yet, only a test build for each change. It runs on Apple silicon and Intel, and asks for macOS 12 or newer, though so far only automatic tests have used it, on macOS 15 and 26. To get it, sign in to GitHub, open the newest green run [here](https://github.com/Fleabag515/wolf-lite/actions/workflows/shell-macos.yml) and take `wolflite-macos-universal` at the bottom. Unzip it until you see **WolfLite** and drag that into Applications.
+There is no download for Macs yet, only a test build. It runs on Apple silicon and Intel, and asks for macOS 12 or newer, though so far only automatic tests have used it, on macOS 15 and 26. To get it, sign in to GitHub, open the newest run in [this list](https://github.com/Fleabag515/wolf-lite/actions/workflows/shell-macos.yml?query=branch%3Amain+event%3Apush+is%3Asuccess) and take `wolflite-macos-universal` at the bottom. Take only a build from that list, which shows those of the `main` branch. Never take one from a pull request: anyone can send one, and nobody may have looked at it yet. Unzip it until you see **WolfLite** and drag that into Applications.
 
-It isn't signed by a registered developer, so macOS stops it the first time:
+It isn't signed by a registered developer, and Apple hasn't checked it, so macOS stops it the first time. These steps switch that check off for this app, so follow them only with a file from the list above. Nobody has tried them by hand yet, and your Mac may word things a little differently:
 
-1. Open WolfLite once and close the warning. (On macOS 14 and older, right-click it, choose **Open**, then **Open** again, and you're done.)
-2. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+1. Open WolfLite once. In the warning, click **Done**, not **Move to Trash**. (On macOS 14 and older, right-click it, choose **Open**, then **Open** again, and you're done.)
+2. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. macOS asks once more, and for your password.
 
-Or paste this into the Terminal: `xattr -dr com.apple.quarantine /Applications/WolfLite.app`
+Or paste this into the Terminal, which does the same: `xattr -dr com.apple.quarantine /Applications/WolfLite.app`
 
 Shortcuts use Cmd in place of Ctrl. Not there yet: private windows through Tor, add-ons, searching in a page (Cmd+F), and updates (get a newer build by hand). In a private window, each tab keeps its own cookies, so signing in on one tab doesn't count in another, and the names of sites are looked up the way your Mac usually does it.
 
-Every file is also on the [Releases page](https://github.com/Fleabag515/wolf-lite/releases), with `SHA256SUMS` to check them against.
+The Windows and Linux files are also on the [Releases page](https://github.com/Fleabag515/wolf-lite/releases), with `SHA256SUMS` to check them against.
 
 ## Build from source
 

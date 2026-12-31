@@ -54,11 +54,12 @@ jobs:
         if: failure()
         run: for f in ~/Library/Logs/DiagnosticReports/wolf-shell*; do [ -e "$f" ] && head -c 20000 "$f"; done; true
 
+      # (README.md sends people to the builds of main. One of a pull request may be anybody's code.)
       - name: Upload the app
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.os == 'macos-latest' && 'wolflite-macos-universal' || 'wolflite-macos-universal-built-on-intel' }}
+          name: wolflite-macos-${{ github.event_name == 'pull_request' && 'pull-request-only-for-testing' || 'universal' }}${{ matrix.os != 'macos-latest' && '-built-on-intel' || '' }}
           path: out/*.zip
           if-no-files-found: warn
       - name: Upload the screenshots
