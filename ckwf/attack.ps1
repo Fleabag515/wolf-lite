@@ -446,7 +446,8 @@ try {
                 $r = $all | ForEach-Object { if ($_.HasExited) { "$($_.ExitCode)" } else { 'MESSAGE' } }
             } finally { $busy | Stop-Process -Force -ErrorAction SilentlyContinue }
             Start-Sleep 5; $open = @(Get-AllTabs $port | Where-Object { $_.url -like '*//at*' }).Count
-            Note "LOADED load=$load $which rep=$rep : starts at 0.5,2,4,6,9 s -> $($r -join ','); open afterwards $open; window seen by $([math]::Round($seen,1)) s; told: $(($all | ForEach-Object { if ((Get-Printed $_) -match '\((refused|no answer|can.t reach)[^\r\n]*') { $Matches[0] } }) -join ' ')"
+            $told = foreach ($q in $all) { foreach ($l in ((Get-Printed $q) -split "`n")) { if ($l.StartsWith('(')) { $l.Trim() } } }
+            Note "LOADED load=$load $which rep=$rep : starts at 0.5,2,4,6,9 s -> $($r -join ','); open afterwards $open; window seen by $([math]::Round($seen,1)) s; told: $told"
         } } }
         Use-Exe 'head'
     }
