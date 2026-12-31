@@ -34,6 +34,25 @@ fn for_tests() -> Option<String> {
     set("WOLFLITE_DATA_DIR").map(|_| key)
 }
 
+/// Windows: a private window that is opened by a WolfLite without a channel (see wl_channel) gets
+/// the keys for its port in these: to tell it about a bookmark, and to have it close.
+pub const OPENER: &str = "WOLFLITE_OPENER_KEY";
+pub const REPLACED: &str = "WOLFLITE_REPLACED_KEY";
+static THEIRS: std::sync::OnceLock<[Option<String>; 2]> = std::sync::OnceLock::new();
+
+/// Reads those, and takes them out of the environment. To be called before there is any thread.
+pub fn take_keys() {
+    let _ = THEIRS.set([OPENER, REPLACED].map(|name| {
+        let key = std::env::var(name).ok().filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric()));
+        std::env::remove_var(name);
+        key
+    }));
+}
+/// The one that was in `name`.
+pub fn key_of(name: &str) -> Option<&'static str> {
+    THEIRS.get()?[(name != OPENER) as usize].as_deref()
+}
+
 static KEY_ON_PORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Windows and macOS: the pages come from a port, but what they ask for there has to bring the
 /// key all the same.
@@ -77,6 +96,15 @@ pub(crate) fn old_page<'a>(url: &'a str, ports: &[u16]) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_of_other_windows_are_taken_out_of_the_environment() {
+        std::env::set_var(OPENER, "abc123");
+        std::env::set_var(REPLACED, "a\r\nb: c");
+        take_keys();
+        assert_eq!((key_of(OPENER), key_of(REPLACED)), (Some("abc123"), None), "and only what can be a key");
+        assert!(std::env::var_os(OPENER).is_none() && std::env::var_os(REPLACED).is_none());
+    }
 
     #[test]
     fn only_its_own_pages_are_taken_for_them() {

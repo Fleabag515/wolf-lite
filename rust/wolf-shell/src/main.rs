@@ -41,6 +41,7 @@ mod tab_events_linux;
 mod find_linux;
 #[cfg(target_os = "linux")]
 mod downloads_linux;
+mod downloads_private;
 #[cfg(target_os = "linux")]
 mod drag_linux;
 #[cfg(target_os = "linux")]
@@ -239,6 +240,9 @@ fn keep_engine_files_together(dir: &std::path::Path) {
             None => std::env::remove_var(name),
         }
     }
+    // Where the desktop keeps notes about files (gvfs), the web engine notes the address of each
+    // download there. Without that part of GLib it can't.
+    std::env::set_var("GIO_USE_VFS", "local");
     // The graphics driver writes down the shaders of pages, too.
     std::env::set_var("MESA_SHADER_CACHE_DISABLE", "true");
     std::env::set_var("__GL_SHADER_DISK_CACHE", "0");
@@ -312,6 +316,9 @@ fn forget(window: u32, tor: bool, beside: bool) {
     let in_use = || dir.join("EBWebView").join("lockfile").exists();
     for _ in 0..240 {
         std::thread::sleep(std::time::Duration::from_millis(250));
+        // (a private window that is just opening puts something in there before its engine runs)
+        #[cfg(windows)]
+        let Some(_nobody_opens) = hold(FOLDERS_LOCK) else { continue };
         if !in_use() && dir.join(wl_demo::addons::MARKER).exists() {
             wl_demo::addons::keep_private_data(&dir);
             let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
@@ -532,6 +539,7 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 }
 
 fn main() {
+    wl_demo::own::take_keys(); // (first of all: nothing that is started from here is to get them)
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -640,6 +648,7 @@ fn main() {
         })
     };
     sweep_private();
+    let mut opening = None;
     if !private {
         #[cfg(target_os = "linux")]
         forget_shared_cache();
@@ -650,7 +659,7 @@ fn main() {
             std::thread::spawn(|| forget(0, false, false));
         }
     } else {
-        prepare_private(&server);
+        opening = prepare_private(&server);
         if let Some(url) = after("--private", 2).filter(|_| asked.url.is_none()) {
             server.open_first(url);
         }
@@ -699,6 +708,7 @@ fn main() {
         };
         wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| port::cant_start(&format!("The web engine did not open a window.\n\nClose all WolfLite windows and try again.\n\n({e})"))));
     }
+    drop(opening); // (now the engine runs in its folder)
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
 
@@ -744,7 +754,16 @@ fn main() {
                                     eprintln!("WolfLite: the window this one replaces stays open: {e}");
                                 }
                             }
-                            None => drop(wl_net::get(&format!("http://127.0.0.1:{old}/api/window/close")).call()),
+                            None => {
+                                let ask = wl_net::get(&format!("http://127.0.0.1:{old}/api/window/close"));
+                                let ask = match wl_demo::own::key_of(wl_demo::own::REPLACED) {
+                                    Some(key) => ask.set(wl_demo::own::KEY_HEADER, key),
+                                    None => ask, // (0.4.2 and before ask for none)
+                                };
+                                if let Err(e) = ask.call() {
+                                    eprintln!("WolfLite: the window this one replaces stays open: {e}");
+                                }
+                            }
                         });
                     }
                     keep_ready(&w.window, &mut w.state);
@@ -825,6 +844,7 @@ fn main() {
                     w.place().remember();
                 }
                 server.closing();
+                downloads_private::closing();
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let which = if wl_demo::tor::port().is_some() { "--tor" } else if BESIDE.load(std::sync::atomic::Ordering::Relaxed) { "--beside" } else { "" };
@@ -1148,6 +1168,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking::install(&webview, state.server.blocker());
+        downloads_private::install(&webview);
     }
     #[cfg(target_os = "linux")]
     {
@@ -1331,30 +1352,49 @@ fn close_when_told(proxy: tao::event_loop::EventLoopProxy<wl_demo::ShellCommand>
     }
 }
 
-/// Windows: only one private window at a time has add-ons. This is held by it as long as it
-/// runs; the system deletes the file then, also after a crash.
+/// Windows: something that only one process at a time can have, until it closes the file. The
+/// system deletes that then, also after a crash.
 #[cfg(windows)]
-fn claim_addons() -> Option<std::fs::File> {
+fn hold(name: &str) -> Option<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(wl_demo::data_dir().join("private-addons.lock")).ok()
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(wl_demo::data_dir().join(name)).ok()
 }
+/// Only one private window at a time has add-ons. It holds this as long as it runs.
+#[cfg(windows)]
+fn claim_addons() -> Option<std::fs::File> {
+    hold("private-addons.lock")
+}
+/// Held while a private window opens, until its engine uses its folder, and while such a folder
+/// is deleted (see [`forget`]): else one that opens just when another has closed could lose what
+/// it has put there.
+#[cfg(windows)]
+const FOLDERS_LOCK: &str = "private-folders.lock";
 
 /// Before a private window's engine starts: what one that crashed left behind goes, and
-/// site names are to be looked up over an encrypted connection only.
+/// site names are to be looked up over an encrypted connection only. What is returned is to be
+/// kept until the engine runs.
 #[cfg_attr(not(windows), allow(unused_variables))]
-fn prepare_private(server: &wl_demo::ServerHandle) {
+fn prepare_private(server: &wl_demo::ServerHandle) -> Option<std::fs::File> {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut dir = engine_dir(true);
     #[cfg(windows)]
     {
         use std::sync::atomic::Ordering::Relaxed;
         if wl_demo::tor::port().is_some() {
-            return; // Tor looks up the names
+            return None; // Tor looks up the names
         }
+        // `f`, once there is something, or after some seconds
+        fn patiently<T>(f: impl Fn() -> Option<T>) -> Option<T> {
+            (0..40).find_map(|i| f().or_else(|| { std::thread::sleep(Duration::from_millis(if i < 39 { 250 } else { 0 })); None }))
+        }
+        let opening = patiently(|| hold(FOLDERS_LOCK));
         let in_use = |dir: &std::path::Path| dir.join("EBWebView").join("lockfile").exists();
+        let has_addons = || in_use(&dir) && dir.join(wl_demo::addons::MARKER).exists();
         let claim = claim_addons();
-        if claim.is_none() || in_use(&dir) && dir.join(wl_demo::addons::MARKER).exists() {
+        // (the window that had them has closed, and its engine is about to end)
+        let ended = claim.is_some() && patiently(|| (!has_addons()).then_some(())).is_some();
+        if !ended {
             // Add-ons run in another private window, which looks after them (it takes away what you
             // don't allow any more, and keeps their data). In the same engine they would see this
             // window's tabs too: so this one is apart.
@@ -1365,9 +1405,13 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
             // Another private window without add-ons is open: this one shares its cookies. What
             // you allowed since then has to wait until all of them have closed.
             server.only_addons(&[]);
-            return;
+            return opening;
         }
         let engine = dir.join("EBWebView");
+        // The window before this one may have left that to `forget`, which is too late now.
+        if dir.join(wl_demo::addons::MARKER).exists() {
+            wl_demo::addons::keep_private_data(&dir);
+        }
         let _ = std::fs::remove_dir_all(&dir);
         if dir.exists() || BESIDE.load(Relaxed) {
             // What is still in there can't be told from what add-ons may see: so there are none.
@@ -1384,6 +1428,7 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
         } else {
             server.only_addons(&[]);
         }
+        opening
     }
     #[cfg(not(windows))]
     {
@@ -1395,6 +1440,7 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
         if let Err(e) = new.create(&dir) {
             port::cant_start(&format!("There is no folder for a private window at {}, and it would leave traces elsewhere.\n\n({e})", dir.display()));
         }
+        None
     }
 }
 
@@ -1749,6 +1795,7 @@ fn handle_command(
             match attach(builder, window, &state.container) {
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
+                    downloads_private::install(&webview);
                     let (win, server) = (state.id, state.server.clone());
                     tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
@@ -1816,7 +1863,7 @@ fn handle_command(
                 args.extend(["--instead".into(), PORT.to_string(), "--at".into(), place]);
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached(&exe, &args)) {
+            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached_with(&exe, &args, &launch::keys_for(instead))) {
                 eprintln!("WolfLite: could not open a private window: {e}");
             }
         }

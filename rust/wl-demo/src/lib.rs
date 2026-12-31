@@ -1827,7 +1827,12 @@ fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Option<serde_json::V
         return wl_channel::ask(channel, &wl_channel::Command::Bookmark(change.clone()), patience).ok();
     }
     let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().ok()?;
+    let ask = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience);
+    let ask = match own::key_of(own::OPENER) {
+        Some(key) => ask.set(own::KEY_HEADER, key),
+        None => ask, // (0.4.2 and before ask for none)
+    };
+    let answer = ask.call().ok()?;
     serde_json::from_str(&answer.into_string().ok()?).ok()
 }
 

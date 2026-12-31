@@ -406,8 +406,12 @@ pub fn confirm_healthy(data_dir: &Path, binary: &Path) {
 
 /// Start `binary` detached from this process (it survives us exiting).
 pub fn spawn_detached(binary: &Path, args: &[&str]) -> std::io::Result<()> {
+    spawn_detached_with(binary, args, &[])
+}
+/// With these in its environment as well.
+pub fn spawn_detached_with(binary: &Path, args: &[&str], env: &[(&str, String)]) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(binary);
-    cmd.args(args);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

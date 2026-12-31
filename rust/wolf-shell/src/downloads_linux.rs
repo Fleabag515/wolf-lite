@@ -26,6 +26,7 @@ pub fn install(any: &wry::WebView) {
         download.connect_finished(|d| {
             let Some((path, _)) = d.destination().and_then(|u| glib::filename_from_uri(&u).ok()) else { return };
             if path.is_file() {
+                crate::downloads_private::done(&path);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 say(d, &format!("Saved {name}"), path.parent().map(Path::to_path_buf));
             }

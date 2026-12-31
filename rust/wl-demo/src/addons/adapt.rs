@@ -294,13 +294,14 @@ fn asks(m: &Value) -> Vec<String> {
     out
 }
 
-/// Why the add-on in this folder can't be allowed in private windows, if so.
+/// Why the add-on in this folder can't be allowed in private windows, if so. (What it may ask for
+/// later, while it runs, counts like what it has from the start.)
 pub fn why_not_private(dir: &Path) -> Option<&'static str> {
     let Some(m) = read_json(&dir.join("manifest.json")) else { return Some("WolfLite can't read what it does.") };
     if m["incognito"] == "not_allowed" {
         return Some("Its maker doesn't allow it in private windows.");
     }
-    let outlasts = strings(&m["permissions"]).iter().any(|p| matches!(p.as_str(), "downloads" | "nativeMessaging" | "debugger"));
+    let outlasts = ["permissions", "optional_permissions"].iter().flat_map(|k| strings(&m[*k])).any(|p| matches!(p.as_str(), "downloads" | "nativeMessaging" | "debugger"));
     outlasts.then_some("It can save files or work outside its own storage, which would outlast a private window.")
 }
 
@@ -571,7 +572,10 @@ mod tests {
     #[test]
     fn some_can_not_be_allowed_in_private_windows() {
         for (extra, why) in [
-            (r#""incognito": "spanning", "permissions": ["tabs", "storage"], "optional_permissions": ["downloads"]"#, None),
+            (r#""incognito": "spanning", "permissions": ["tabs", "storage"], "optional_permissions": ["bookmarks"]"#, None),
+            (r#""permissions": ["tabs", "storage"], "optional_permissions": ["downloads"]"#, Some("outlast")),
+            (r#""optional_permissions": ["bookmarks", "nativeMessaging"]"#, Some("outlast")),
+            (r#""optional_permissions": ["debugger"]"#, Some("outlast")),
             (r#""incognito": "not_allowed""#, Some("maker")),
             (r#""permissions": ["downloads"]"#, Some("outlast")),
             (r#""permissions": ["tabs", "nativeMessaging"]"#, Some("outlast")),
