@@ -356,6 +356,26 @@
     <ul class="exceptions" id="pop-sites"></ul>
   </div>
 
+  <h2 class="overline">Safety checks</h2>
+  <p class="page-note" id="ss-none" hidden>Checks of sites against lists of known phishing and malware sites are not available on Linux.</p>
+  <div class="list" id="ss" hidden>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Check sites and downloads with Microsoft Defender SmartScreen</div>
+        <div class="list-row-meta" id="ss-meta">When on, Windows checks the sites you visit and the files you download against Microsoft's lists, so Microsoft receives information about them, together with an identifier of your computer. When off, nothing is sent for this, and WolfLite does not warn about known phishing or malware sites.</div>
+        <div class="list-row-meta" id="ss-when">A change takes effect after WolfLite restarts. Private windows use it too, from the next one you open; windows that hide your address never do. The Windows setting "SmartScreen for Microsoft Edge" has to be on as well.</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="ss-on" aria-label="Check sites and downloads with Microsoft Defender SmartScreen" aria-describedby="ss-meta ss-when"><span class="slider"></span></label>
+    </div>
+    <div class="list-row" id="ss-restart" hidden>
+      <div class="list-row-main">
+        <div class="list-row-title">Restart WolfLite to apply this</div>
+        <div class="list-row-meta" id="ss-restart-meta" role="status">The websites you have open come back. Downloads that are still running stop.</div>
+      </div>
+      <button class="btn btn-sm" id="ss-restart-now">Restart now</button>
+    </div>
+  </div>
+
   <h2 class="overline">SponsorBlock</h2>
   <p class="page-note">Categories auto-skipped on YouTube. Read-only client: queries use a 4-character hash prefix (k-anonymity), no user ID, no telemetry.</p>
   <p class="page-note">Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/</p>
@@ -583,6 +603,33 @@ $('save').onclick = async () => {
   };
   show(await api('/api/popups'));
   on.onchange = () => set('on=' + (on.checked ? 1 : 0));
+})();
+
+// SmartScreen (Windows)
+(async () => {
+  const on = $('ss-on'), meta = $('ss-meta'), base = meta.textContent, button = $('ss-restart-now'), about = $('ss-restart-meta');
+  const show = (d) => {
+    $('ss').hidden = !d.supported;
+    $('ss-none').hidden = d.supported;
+    on.checked = d.on;
+    on.disabled = d.private;
+    if (d.private) $('ss-when').textContent = d.tor ? 'Always off in a window that hides your address.' : 'Change this in a normal window. It counts for the next private window you open.';
+    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
+    meta.style.color = d.error ? 'var(--danger)' : '';
+    $('ss-restart').hidden = !d.restart;
+  };
+  show(await api('/api/smartscreen'));
+  on.onchange = async () => show(await api('/api/smartscreen/set?on=' + (on.checked ? 1 : 0)));
+  button.onclick = async () => {
+    button.disabled = on.disabled = true;
+    about.textContent = 'Restarting';
+    let r;
+    try { r = await api('/api/restart'); } catch (e) { return; } // (it has gone already)
+    if (r.error) {
+      about.textContent = 'Could not restart: ' + r.error + '. Close WolfLite and open it again.';
+      button.disabled = on.disabled = false;
+    }
+  };
 })();
 
 // Tabs from last time

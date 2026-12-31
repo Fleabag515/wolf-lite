@@ -22,6 +22,7 @@ pub mod bookmarks;
 pub mod https_first;
 pub mod own;
 pub mod popups;
+pub mod reputation;
 pub mod site_data;
 pub mod suggest;
 pub mod tabs;
@@ -126,6 +127,9 @@ pub struct Settings {
     pub block_popups: bool,
     #[serde(default)]
     pub popup_sites: Vec<String>,
+    /// Windows: check sites and downloads with Microsoft Defender SmartScreen (reputation.rs).
+    #[serde(default)]
+    pub smartscreen: bool,
     /// Try an http address with https first, and say so if there is no such thing (https_first.rs).
     #[serde(default = "default_true")]
     pub https_first: bool,
@@ -275,6 +279,7 @@ impl Default for Settings {
             bookmarks_bar: None,
             block_popups: true,
             popup_sites: Vec::new(),
+            smartscreen: false,
             https_first: true,
             clear_on_close: false,
             update_later: None,
@@ -1892,6 +1897,24 @@ fn apply_update(u: &wl_update::Update, progress: impl Fn(u8)) -> Result<(), Stri
     wl_update::spawn_detached(&cur, &["--after-update"]).map_err(|e| format!("installed, but could not relaunch: {e}"))
 }
 
+/// Ends WolfLite once a new one (`start`) is waiting to take over. As after an update, the
+/// tabs open again there.
+fn restart(comps: &Components, tx: Sender<ShellCommand>, start: impl FnOnce() -> Result<(), String>) -> Response {
+    use std::sync::atomic::Ordering::Relaxed;
+    let update = comps.update.lock().unwrap(); // (held, so that only one of them goes ahead)
+    if update.busy {
+        return json_err("an update is being installed, and restarts WolfLite by itself");
+    }
+    if comps.restarting.load(Relaxed) {
+        return json_err("WolfLite is restarting already");
+    }
+    if let Err(e) = start() {
+        return json_err(&e);
+    }
+    comps.restarting.store(true, Relaxed);
+    json_ok(serde_json::json!({ "ok": true, "restarting": true })).then(move || drop(tx.send(ShellCommand::Quit)))
+}
+
 /// Your history on disk: what came from other browsers and, in a file that is written often
 /// and so kept short, the pages visited last. The setting that keeps your tabs is for the
 /// second one too.
@@ -2820,6 +2843,42 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "on": on, "supported": cfg!(windows), "error": save_error }))
         }
 
+        // SmartScreen (Windows): GET state, /set?on=0|1 to change. It holds from the next start.
+        "/api/smartscreen" | "/api/smartscreen/set" => {
+            let mut save_error: Option<String> = None;
+            let mut st = comps.settings.lock().unwrap();
+            if route == "/api/smartscreen/set" {
+                if is_private() {
+                    return json_err("this is chosen in a normal window");
+                }
+                if !(cfg!(windows) || cfg!(test)) {
+                    return json_err("only WolfLite for Windows has this");
+                }
+                if let Some(v) = query_get(&params, "on") {
+                    let previous = std::mem::replace(&mut st.smartscreen, v == "1");
+                    if let Err(e) = st.save() {
+                        st.smartscreen = previous;
+                        save_error = Some(format!("could not save settings: {e}"));
+                    }
+                }
+            }
+            let mut state = reputation::state(st.smartscreen, reputation::runs(), cfg!(windows), is_private(), tor::port().is_some());
+            state["error"] = save_error.into();
+            json_ok(state)
+        }
+
+        // Closes WolfLite and starts it again, with its tabs.
+        "/api/restart" => {
+            let Some(tx) = comps.shell_tx.clone() else { return json_err("only the desktop app can restart") };
+            if is_private() {
+                return json_err("only a normal window can restart WolfLite");
+            }
+            restart(comps, tx, || {
+                let exe = wl_update::running_binary().map_err(|e| e.to_string())?;
+                wl_update::spawn_detached(&exe, &["--after-update"]).map_err(|e| e.to_string())
+            })
+        }
+
         // Page dimming: GET state, or ?on=0|1, ?strength=5..40 and/or ?media=0|1 to change.
         // Light, dark or like the system: /set?to=system|light|dark
         "/api/theme" | "/api/theme/set" => {
@@ -2903,6 +2962,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                     let mut st = comps.update.lock().unwrap();
                     if st.busy {
                         return json_err("an update is already in progress");
+                    }
+                    if comps.restarting.load(std::sync::atomic::Ordering::Relaxed) {
+                        return json_err("WolfLite is restarting already");
                     }
                     let u = st.available.clone();
                     st.busy = u.is_some();
@@ -3542,7 +3604,7 @@ pub(crate) mod tests {
         assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
         // everything else under /api/: closed to web pages
-        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings", "/api/site-data", "/api/site-data/set", "/api/site-data/clear"] {
+        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings", "/api/site-data", "/api/site-data/set", "/api/site-data/clear", "/api/smartscreen/set", "/api/restart"] {
             assert!(gate(r, h, Some("https://evil.example"), site).is_err(), "{r}");
             assert!(gate(r, h, None, Some("cross-site")).is_err(), "{r} cross-site no origin");
             assert!(gate(r, h, None, Some("same-site")).is_err(), "{r} same-site");
@@ -4761,6 +4823,59 @@ Sec-Fetch-Site: cross-site
         assert_eq!(v["on"], false);
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/start-menu", ""))).unwrap();
         assert_eq!(v["on"], false);
+    }
+
+    #[test]
+    fn smartscreen_is_off_until_you_choose_it() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let v = get("/api/smartscreen");
+        assert_eq!((v["on"].clone(), v["running"].clone(), v["supported"].clone()), (false.into(), false.into(), cfg!(windows).into()));
+        let from_a_site = Request { site: Some("cross-site".into()), ..Request::new("/api/smartscreen/set?on=1") };
+        assert_eq!(server.answer(&from_a_site).status, 403);
+        assert!(!Settings::load().smartscreen);
+
+        let v = get("/api/smartscreen/set?on=1");
+        assert_eq!((v["on"].clone(), v["running"].clone(), v["restart"].clone()), (true.into(), false.into(), cfg!(windows).into()));
+        assert!(Settings::load().smartscreen);
+        assert_eq!(get("/api/smartscreen/set")["on"], true, "without a value nothing changes");
+        // The settings form keeps it.
+        let form = Request { body: r#"{"exceptions":[],"sb_skip_categories":[]}"#.into(), ..Request::new("/api/settings") };
+        assert_eq!(json_of(&server.answer(&form))["ok"], true);
+        assert!(Settings::load().smartscreen);
+        assert_eq!(get("/api/smartscreen/set?on=0")["restart"], false);
+        assert!(!Settings::load().smartscreen);
+        // A file from before there was the switch.
+        std::fs::write(data_dir().join("settings.json"), r#"{"dim_on":true}"#).unwrap();
+        assert!(Settings::load().dim_on && !Settings::load().smartscreen);
+    }
+
+    /// (Never by asking for /api/restart: that would start the test program again.)
+    #[test]
+    fn a_restart_waits_for_the_answer_and_happens_once() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let (tx, rx) = mpsc::channel();
+        let restarting = || server.comps.restarting.load(std::sync::atomic::Ordering::Relaxed);
+        let never = || -> Result<(), String> { panic!("started") };
+
+        server.comps.update.lock().unwrap().busy = true;
+        assert!(json_of(&restart(&server.comps, tx.clone(), never))["error"].is_string(), "during an update");
+        server.comps.update.lock().unwrap().busy = false;
+
+        assert_eq!(json_of(&restart(&server.comps, tx.clone(), || Err("no such file".into())))["error"], "no such file");
+        assert!(!restarting() && rx.try_recv().is_err(), "WolfLite stays");
+
+        let answer = restart(&server.comps, tx.clone(), || Ok(()));
+        assert_eq!(json_of(&answer)["restarting"], true);
+        assert!(restarting() && rx.try_recv().is_err(), "not before the answer is delivered");
+        drop(answer);
+        assert!(matches!(rx.try_recv(), Ok(ShellCommand::Quit)));
+
+        assert!(json_of(&restart(&server.comps, tx, never))["error"].is_string(), "a second click");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(json_of(&server.answer(&Request::new("/api/restart")))["error"], "only the desktop app can restart");
     }
 
     #[test]

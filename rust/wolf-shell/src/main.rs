@@ -177,17 +177,23 @@ fn ipc_flag() -> &'static str {
 /// pages live in memory) and is deleted when the window closes.
 fn engine_dir(private: bool) -> std::path::PathBuf {
     if private {
-        private_dir(std::process::id(), wl_demo::tor::port().is_some())
+        private_dir(std::process::id(), wl_demo::tor::port().is_some(), wl_demo::reputation::runs())
     } else {
         wl_demo::data_dir().join("webview")
     }
 }
 
-/// Windows: all private windows share one, and with it their cookies; one that goes through
-/// Tor has its own. Linux: each has its own, in a folder that is itself in memory.
-fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
+/// Windows: all private windows share one, and with it their cookies, except that those that
+/// check sites with SmartScreen (`checks`) have another: the engine refuses to start in a
+/// folder that it was started in differently. One that goes through Tor has its own. Linux: each
+/// has its own, in a folder that is itself in memory.
+fn private_dir(window: u32, tor: bool, checks: bool) -> std::path::PathBuf {
     if cfg!(windows) {
-        return wl_demo::data_dir().join(if tor { format!("{TOR_WINDOW}{window}") } else { "private".into() });
+        return wl_demo::data_dir().join(match (tor, checks) {
+            (true, _) => format!("{TOR_WINDOW}{window}"),
+            (false, true) => "private-checked".into(),
+            (false, false) => "private".into(),
+        });
     }
     let memory = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
     memory.unwrap_or_else(wl_demo::data_dir).join(format!("wolflite-private-{window}"))
@@ -220,12 +226,12 @@ static PRIVATE_ADDONS: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 const TOR_WINDOW: &str = "private-tor-";
 
-/// `wolf-shell --forget WINDOW [--tor]`: started when a private window closes, to delete that
-/// folder as soon as the engine has let go of it. Another private window may still be using
-/// it, and then deletes it later.
-fn forget(window: u32, tor: bool) {
-    let dir = private_dir(window, tor);
-    let in_use = || dir.join("EBWebView").join("lockfile").exists();
+/// `wolf-shell --forget WINDOW [--tor] [--checked]`: started when a private window closes, to
+/// delete that folder as soon as the engine has let go of it. Another private window may still
+/// be using it, and then deletes it later.
+fn forget(window: u32, tor: bool, checks: bool) {
+    let dir = private_dir(window, tor, checks);
+    let in_use = || engine_runs_in(&dir);
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(250));
         if !in_use() && dir.join(WITH_ADDONS).exists() {
@@ -238,6 +244,21 @@ fn forget(window: u32, tor: bool) {
     }
 }
 
+/// Is an engine using this folder? (Windows. It takes a moment to end after its window did.)
+fn engine_runs_in(dir: &std::path::Path) -> bool {
+    dir.join("EBWebView").join("lockfile").exists()
+}
+
+/// Waits until `there` says no, for 15 seconds at most.
+fn wait_while(there: impl Fn() -> bool) {
+    for _ in 0..60 {
+        if !there() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 /// How the engine is started: the same for every webview, or it refuses to make one.
 /// Add-ons are switched on, and WolfLite's own address is declared their shop: that is the
 /// one place the engine never lets add-ons read, change or send requests to, so they can't
@@ -245,7 +266,7 @@ fn forget(window: u32, tor: bool) {
 #[cfg(windows)]
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     use wry::WebViewBuilderExtWindows;
-    let mut args = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:{PORT}/");
+    let mut args = format!("--disable-features={} --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:{PORT}/", wl_demo::reputation::features_off(wl_demo::reputation::runs()));
     // A test copy can be looked into with developer tools from outside.
     let private = wl_demo::is_private();
     if let Some(tor) = wl_demo::tor::port() {
@@ -277,6 +298,21 @@ fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     builder
 }
 
+/// The engine's own setting for SmartScreen, next to how it is started (see `engine`).
+#[cfg(windows)]
+fn set_reputation_checks(webview: &wry::WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings8;
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+    let settings = unsafe { webview.controller().CoreWebView2().and_then(|c| c.Settings()) };
+    // (a WebView2 from before 2023 doesn't have it: there the way it is started decides)
+    if let Ok(s) = settings.and_then(|s| s.cast::<ICoreWebView2Settings8>()) {
+        if let Err(e) = unsafe { s.SetIsReputationCheckingRequired(wl_demo::reputation::runs()) } {
+            eprintln!("WolfLite: SmartScreen's setting: {e}");
+        }
+    }
+}
+
 fn attach<'a>(
     builder: WebViewBuilder<'a>,
     window: &'a tao::window::Window,
@@ -291,7 +327,10 @@ fn attach<'a>(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = container;
-        builder.build_as_child(window)
+        let webview = builder.build_as_child(window)?;
+        #[cfg(windows)]
+        set_reputation_checks(&webview);
+        Ok(webview)
     }
 }
 
@@ -436,7 +475,7 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
-        return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
+        return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"), args.iter().any(|a| a == "--checked"));
     }
     // `--private PORT URL`: opened from the WolfLite on PORT (URL may be empty). With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
@@ -501,15 +540,10 @@ fn main() {
         // The old WolfLite is still closing. Its lock (an older version has none) and its port
         // come free when it has ended, its web engine a moment later: until then the engine
         // refuses to start in the same data folder if the new version starts it any differently.
-        let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
         let old = launch::which();
-        for _ in 0..60 {
-            if old.has_ended() && its_port_is_free() && !engine.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
+        wait_while(|| !old.has_ended() || !its_port_is_free() || engine_runs_in(&wl_demo::data_dir().join("webview")));
     }
+    wl_demo::reputation::runs(); // (read now, and fixed from here on)
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
     let mine = match mine {
         Some(m) => Ok(m),
@@ -544,8 +578,10 @@ fn main() {
         sync_start_menu(wl_demo::Settings::load().start_menu);
         // What a private window that crashed left behind.
         #[cfg(windows)]
-        if private_dir(0, false).exists() {
-            std::thread::spawn(|| forget(0, false));
+        for checks in [false, true] {
+            if private_dir(0, false, checks).exists() {
+                std::thread::spawn(move || forget(0, false, checks));
+            }
         }
     } else {
         prepare_private(&server);
@@ -598,7 +634,15 @@ fn main() {
             Some(before) => before.place().beside(),
             None => given.clone().unwrap_or_else(|| Place::last_time(&event_loop)),
         };
-        wins.push(make(&event_loop, win, place, (id, url, token), clear_first && wins.is_empty()).expect("window"));
+        let (tab, clear) = ((id, url, token), clear_first && wins.is_empty());
+        let mut made = make(&event_loop, win, place.clone(), tab.clone(), clear);
+        if made.is_err() && cfg!(windows) && wins.is_empty() && engine_runs_in(&engine_dir(private)) {
+            // WolfLite was closed only just now, and its engine, which is still ending, was
+            // started without SmartScreen or with it: the other way round than this time.
+            wait_while(|| engine_runs_in(&engine_dir(private)));
+            made = make(&event_loop, win, place, tab, clear);
+        }
+        wins.push(made.expect("window"));
     }
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
@@ -761,7 +805,8 @@ fn main() {
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
-                    let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor]);
+                    let checked = if wl_demo::reputation::runs() { "--checked" } else { "" };
+                    let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor, checked]);
                 }
             }
             _ => {}
@@ -2145,5 +2190,14 @@ mod tests {
         assert_eq!(address_change("https://en.wikipedia.org/wiki/Wolf", "https://en.wikipedia.org/wiki/Wolf#Diet"), Some(false));
         assert_eq!(address_change("https://x.org/a#one", "https://x.org/a#two"), Some(false));
         assert_eq!(address_change(a, a), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_windows_that_check_sites_have_a_folder_of_their_own() {
+        std::env::set_var("WOLFLITE_DATA_DIR", std::env::temp_dir().join(format!("wolflite-shell-test-{}", std::process::id())));
+        assert_ne!(private_dir(1, false, false), private_dir(1, false, true));
+        assert_eq!(private_dir(1, false, true), private_dir(2, false, true));
+        assert_eq!(private_dir(1, true, false), private_dir(1, true, true));
     }
 }
