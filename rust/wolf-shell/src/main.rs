@@ -424,6 +424,8 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 }
 
 fn main() {
+    // (asked now, because later there may be another file, or none, in the program's place)
+    let _ = wl_update::running_binary();
     // (std::env::args would panic if one is not UTF-8, such as an old file's name)
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
