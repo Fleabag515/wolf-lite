@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
-use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
@@ -13,8 +13,9 @@ use crate::scheme_linux;
 
 /// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
 /// page changes its own address (`visit` as in [`crate::address_change`]).
+/// `failed(url)`: that could not be opened, and the engine's page that says so comes next.
 /// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, failed: impl Fn(&str) + 'static, allowed: impl Fn(String) -> bool + 'static) {
     let page = webview.webview();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
@@ -102,6 +103,13 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             LoadEvent::Committed => *shown.borrow_mut() = to,
             _ => {}
         }
+    });
+    // (WebKit shows no page about these: it was stopped, or became a download.)
+    page.connect_load_failed(move |_, _, url, error| {
+        if !error.matches(NetworkError::Cancelled) && !error.matches(PolicyError::FrameLoadInterruptedByPolicyChange) {
+            failed(url);
+        }
+        false
     });
     let last = RefCell::new(String::new());
     page.connect_uri_notify(move |page| {

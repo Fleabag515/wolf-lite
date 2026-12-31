@@ -489,11 +489,17 @@ pub struct TabInfo {
     /// so its address says nothing about what you are watching.
     #[serde(skip)]
     pub playing: Option<String>,
+    /// This address could not be opened, and the engine's page that says so is about to come ...
+    #[serde(skip)]
+    pub failing: Option<String>,
+    /// ... and is what the tab shows now.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 impl TabInfo {
     fn start_page(id: u64, win: u64, start_url: &str) -> TabInfo {
-        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None, failing: None, failed: false }
     }
     /// The address to show, copy, bookmark and come back to: the video in YouTube's small
     /// player, or else the page.
@@ -743,7 +749,7 @@ impl Components {
             let win = at as u64 + 1;
             // (a file from before there were several windows only says which one was in front)
             let front = (t.front || again.active == Some(i)) && !open.iter().any(|o| o.win == win && o.active);
-            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None });
+            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None, failing: None, failed: false });
         }
         for win in 1..=windows.len().max(1) as u64 {
             if !open.iter().any(|t| t.win == win && t.active) {
@@ -912,9 +918,9 @@ impl Components {
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
+            tabs.push(TabInfo { id, win, url: without_login(&url), title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None, failing: None, failed: false });
         }
-        self.show_tab(id);
+        self.show_tab_at(id, Some(url));
         id
     }
 
@@ -927,7 +933,7 @@ impl Components {
             windows.push((win, 0));
             win
         };
-        self.tabs.lock().unwrap().push(TabInfo::start_page(id, win, &url));
+        self.tabs.lock().unwrap().push(TabInfo::start_page(id, win, &without_login(&url)));
         self.front.store(win, std::sync::atomic::Ordering::Relaxed);
         if let Some(tx) = &self.shell_tx {
             let _ = tx.send(ShellCommand::NewWindow { win, tab_id: id, url, token: self.token_for(id), at });
@@ -967,10 +973,14 @@ impl Components {
 
     /// Shows a tab in its window, loading it first if it is still asleep.
     fn show_tab(&self, id: u64) {
+        self.show_tab_at(id, None);
+    }
+    /// `url`: what is loaded if it is asleep, in place of the address it shows (see [`without_login`]).
+    fn show_tab_at(&self, id: u64, url: Option<String>) {
         let (win, asleep) = {
             let mut tabs = self.tabs.lock().unwrap();
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
-            (t.win, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
+            (t.win, std::mem::take(&mut t.asleep).then(|| url.unwrap_or_else(|| t.url.clone())))
         };
         let Some(url) = asleep else {
             self.tell(win, ShellCommand::ActivateTab { tab_id: id });
@@ -1001,7 +1011,7 @@ impl Components {
                 // A single tab goes back to its old place, a whole set to the end.
                 let old_place = (n == 1).then(|| tabs.iter().enumerate().filter(|(_, x)| x.win == win).nth(t.at).map(|(i, _)| i)).flatten();
                 let at = old_place.unwrap_or(tabs.len());
-                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
+                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None, failing: None, failed: false });
             }
         }
         if let Some(id) = show {
@@ -1078,7 +1088,7 @@ impl Components {
             let (from, url, title, new) = (tabs[i].win, tabs[i].address(), tabs[i].title.clone(), self.new_tab_id());
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
             let at = place(&tabs);
-            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None });
+            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None, failing: None, failed: false });
             (from, new)
         };
         self.show_tab(new);
@@ -1194,6 +1204,8 @@ impl Components {
         if url.is_empty() {
             return;
         }
+        let url = &without_login(url)[..];
+        let mut failed = false;
         // Noting the address at the start lets the page's title, which often arrives before
         // loading finishes, be matched to it.
         let mut title = None;
@@ -1202,8 +1214,17 @@ impl Components {
                 title = Some(tab.title.clone());
             }
             tab.url = url.to_string();
+            if started {
+                tab.failed = tab.failing.take().is_some_and(|u| u == url);
+                if tab.failed {
+                    // (that page has no title, and the one of the page before is not its)
+                    let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).filter(|h| !h.is_empty());
+                    (tab.title, tab.title_url) = (host.unwrap_or(url).to_string(), url.to_string());
+                }
+            }
+            failed = tab.failed || tab.failing.as_deref() == Some(url);
         }
-        if !started && !url.starts_with("chrome-extension:") {
+        if !started && !failed && !url.starts_with("chrome-extension:") {
             self.record_visit(url, title.as_deref().unwrap_or(url));
         }
     }
@@ -1284,6 +1305,24 @@ fn say_once(what: &'static str, done: std::io::Result<()>) {
             }
         }
     }
+}
+
+/// `?on=0|1`: `None` if it isn't there or is anything else, and then nothing is switched.
+fn switch(params: &[(String, String)], key: &str) -> Option<bool> {
+    match query_get(params, key)? {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// The address without the name and password that can stand before the site's name. The engine
+/// gets them; they are never shown (the name may be made to look like another site) or kept.
+fn without_login(url: &str) -> String {
+    let web = ["http://", "https://"].into_iter().find(|w| url.get(..w.len()).is_some_and(|s| s.eq_ignore_ascii_case(w)));
+    let Some((scheme, rest)) = web.map(|w| url.split_at(w.len())) else { return url.to_string() };
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    format!("{scheme}{}", &rest[rest[..end].rfind('@').map_or(0, |i| i + 1)..])
 }
 
 /// A visit to an address longer than this isn't written down.
@@ -1994,6 +2033,7 @@ impl HistoryFiles {
         let here: std::collections::HashSet<(u64, String)> = all.iter().map(|h| (h.ts, h.url.clone())).collect();
         all.extend(load_mended::<Vec<HistoryEntry>>(&Self::imported(), mended_list).into_iter().filter(|h| !here.contains(&(h.ts, h.url.clone()))));
         all.retain(|h| !h.url.starts_with(own) && own::old_page(&h.url, old_ports).is_none()); // (they used to be in it)
+        all.iter_mut().for_each(|h| h.url = without_login(&h.url)); // (they used to be in it, too)
         all.sort_by_key(|h| std::cmp::Reverse(h.ts));
         all
     }
@@ -2477,7 +2517,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 return json_err("not a web address");
             }
             let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
-                tab.url = url.clone();
+                tab.url = without_login(&url);
                 tab.win
             });
             let Some(there) = there else { return json_err("no such tab") };
@@ -3220,7 +3260,7 @@ impl ServerHandle {
         } else {
             let first = &mut self.first[0];
             first.2 = url.to_string();
-            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == first.1).for_each(|t| t.url = url.to_string());
+            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == first.1).for_each(|t| t.url = without_login(url));
         }
     }
 
@@ -3257,6 +3297,13 @@ impl ServerHandle {
         if is_openable_url(&url) || self.comps.is_addon_page(&url) || self.comps.is_own_page(&url) {
             self.comps.open_tab(win, url);
             self.comps.touch();
+        }
+    }
+    /// `url` could not be opened in this tab. What the engine shows next there says so, under
+    /// that address.
+    pub fn page_failed(&self, tab_id: u64, url: &str) {
+        if let Some(tab) = self.comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            tab.failing = Some(without_login(url));
         }
     }
     /// Are pop-up ads blocked, and is this page one of a site that may do as it likes?
@@ -3800,6 +3847,67 @@ pub(crate) mod tests {
         assert_eq!(copies(&path).len(), 2);
         forget_data(&path).unwrap();
         assert!(copies(&path).is_empty() && !path.exists());
+        // Copies with a later date (the clock was wrong once) are not taken for this one, nor kept in its place.
+        for i in 0..5 {
+            std::fs::write(path.with_extension(format!("json.corrupt-990000000{i}")), r#"[{"title":"old","url":"https://old.test/","ts":1}]"#).unwrap();
+        }
+        std::fs::write(&path, was).unwrap();
+        assert_eq!(load_mended::<Vec<HistoryEntry>>(&path, mended_list)[0].url, "https://a.test/");
+        assert!(copies(&path).len() == 5 && copies(&path).iter().any(|p| std::fs::read_to_string(p).unwrap() == was));
+        forget_data(&path).unwrap();
+    }
+
+    #[test]
+    fn a_login_in_an_address_goes_to_the_engine_only() {
+        for (url, shown) in [
+            ("https://user:pass@a.test/x@y", "https://a.test/x@y"),
+            ("HTTP://www.bank.test@a.test:81", "HTTP://a.test:81"),
+            ("http://a:b@c@d.test?q=@", "http://d.test?q=@"),
+            ("https://a.test/@me", "https://a.test/@me"),
+            ("https://\u{e9}@a.test/", "https://a.test/"),
+            ("wolf://localhost/start", "wolf://localhost/start"),
+        ] {
+            assert_eq!(without_login(url), shown);
+        }
+        let _turn = tabs::tests::turn();
+        let (tx, rx) = mpsc::channel();
+        let h = in_process(Some(tx), false);
+        let sent = || rx.try_iter().map(|c| format!("{c:?}")).collect::<String>();
+        let id = json_of(&h.answer(&Request::new("/api/tabs/new?url=http%3A%2F%2Fme%3Asecret%40a.test%2F")))["tab_id"].as_u64().unwrap();
+        assert!(sent().contains("http://me:secret@a.test/"));
+        let _ = h.answer(&Request::new(&format!("/api/tabs/navigate?id={id}&url=http%3A%2F%2Fme%3Asecret%40b.test%2F")));
+        assert!(sent().contains("http://me:secret@b.test/"));
+        h.page_loads(id, "http://me:secret@b.test/", true);
+        h.page_loads(id, "http://me:secret@b.test/", false);
+        let all = format!("{:?}{:?}", h.comps.tabs.lock().unwrap(), h.comps.history.lock().unwrap());
+        assert!(all.contains("http://b.test/") && !all.contains("secret"), "{all}");
+    }
+
+    #[test]
+    fn a_page_that_could_not_be_opened_is_no_visit_and_has_no_lock() {
+        let _turn = tabs::tests::turn();
+        let h = in_process(None, false);
+        let id = h.comps.active_in(1).unwrap();
+        let tab = || h.comps.tabs.lock().unwrap().iter().find(|t| t.id == id).cloned().unwrap();
+        let visits = |u: &str| h.comps.history.lock().unwrap().iter().filter(|v| v.url == u).count();
+        let load = |u: &str| [true, false].into_iter().for_each(|started| h.page_loads(id, u, started));
+        load("https://before.test/");
+        h.page_title(id, "Before");
+        h.page_failed(id, "https://bad.test/x");
+        h.page_loads(id, "https://bad.test/x", false); // (it says so before that page comes)
+        load("https://bad.test/x");
+        assert_eq!((tab().failed, &tab().title[..], visits("https://bad.test/x")), (true, "bad.test", 0));
+        load("https://bad.test/x"); // Reload, and now it works
+        assert_eq!((tab().failed, visits("https://bad.test/x")), (false, 1));
+        h.page_failed(id, "https://bad.test/y");
+        load("https://before.test/");
+        assert!(!tab().failed);
+    }
+
+    #[test]
+    fn a_switch_is_only_told_on_or_off() {
+        let p = parse_query("a=1&b=0&c=abc&d=");
+        assert_eq!(["a", "b", "c", "d", "e"].map(|k| switch(&p, k)), [Some(true), Some(false), None, None, None]);
     }
 
     #[cfg(unix)]

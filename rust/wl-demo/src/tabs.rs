@@ -115,6 +115,7 @@ impl TabMemory {
         let mut f: File = load_mended(&path(), mended);
         for list in [&mut f.open, &mut f.last, &mut f.closed] {
             list.retain(|t| is_web_page(&t.url));
+            list.iter_mut().for_each(|t| t.url = crate::without_login(&t.url));
         }
         f.watched.retain(|w| crate::is_video_id(&w.id));
         f.watched.truncate(crate::WATCHED_MAX);
@@ -233,7 +234,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None, failing: None, failed: false }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()

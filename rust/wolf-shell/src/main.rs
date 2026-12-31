@@ -326,6 +326,42 @@ impl TabEntry {
         let _ = self.webview.evaluate_script(js);
     }
 
+    /// Back, forward or reload, by the engine itself. (A script in the page would do nothing
+    /// if the page may run none or its process is gone.)
+    fn act(&self, action: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            let page = self.webview.webview();
+            match action {
+                "back" => page.go_back(),
+                "fwd" => page.go_forward(),
+                _ => page.reload(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use wry::WebViewExtWindows;
+            let done = unsafe {
+                self.webview.controller().CoreWebView2().and_then(|c| match action {
+                    "back" => c.GoBack(),
+                    "fwd" => c.GoForward(),
+                    _ => c.Reload(),
+                })
+            };
+            if let Err(e) = done {
+                eprintln!("WolfLite: {action} in tab {}: {e}", self.id);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = self.webview.evaluate_script(match action {
+            "back" => "history.back()",
+            "fwd" => "history.forward()",
+            _ => "location.reload()",
+        });
+    }
+
     fn show(&mut self, visible: bool) {
         let _ = self.webview.set_visible(visible);
         if visible {
@@ -1057,9 +1093,9 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     }
     #[cfg(target_os = "linux")]
     {
-        let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
+        let (win, opens, moves, fails) = (state.id, state.server.clone(), state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), move |url| fails.page_failed(id, url), allowed);
         blocking_linux::install(&webview);
     }
     Ok((webview, guard))
@@ -1564,14 +1600,11 @@ fn handle_command(
 
         wl_demo::ShellCommand::TabAction { tab_id, action } => {
             if let Some(entry) = tabs.get(&tab_id) {
-                let js = match action.as_str() {
-                    "back" => "history.back()",
-                    "fwd" => "history.forward()",
-                    "reload" => "location.reload()",
-                    _ => return,
-                };
+                if !["back", "fwd", "reload"].contains(&action.as_str()) {
+                    return;
+                }
                 entry.guard.expect("");
-                let _ = entry.webview.evaluate_script(js);
+                entry.act(&action);
             }
         }
 
