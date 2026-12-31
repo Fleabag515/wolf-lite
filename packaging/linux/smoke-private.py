@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Headless test of what private windows leave behind, and of what they get to see: nothing of a site is on
 disk once one has closed or was killed, and none is shown what another window has stored. Also after an
-update has replaced the program.
+update has replaced the program. And of windows that go through Tor (played by a small stand-in): nothing
+gets out but through the Tor that WolfLite has started, and nothing unencrypted.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-private.py <path-to-wolf-shell>
@@ -31,6 +32,7 @@ def until(f, seconds=60):  # (long, for a computer that has much else to do)
 
 # ---------------------------------------------------------------- the website
 asked_for = []  # (path, cookie) of each page
+came_to = []  # (host, path) of all that came here without encryption
 stored = set()  # the pages that say that they have stored everything
 
 
@@ -41,12 +43,23 @@ class Site(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         name = self.path.split("/")[-1]
+        came_to.append((self.headers.get("Host") or "", self.path))
         kind, more = "text/html", {"Cache-Control": "max-age=86400"}
         if self.path.startswith("/worker/"):
             kind, out = "text/javascript", f"/* {name} */ onfetch = () => {{}}"
         elif self.path.startswith("/stored/"):
             stored.add(name)
             out = ""
+        elif self.path.startswith("/leads/"):
+            out, more["Location"] = "", "http:/" + self.path[len("/leads"):]
+        elif self.path.startswith("/with/"):  # (a page that has something without encryption on it)
+            _, _, what, host, _ = self.path.split("/")
+            big = "style='position:fixed;inset:0;width:100%;height:100%;display:block;background:#8cf'"
+            out = f"<title>{what}</title>" + {
+                "frame": f"<script>onload = () => fetch('/stored/{name}')</script><iframe src='http://{host}/{name}'></iframe>",
+                "window": f"<button {big} onclick=\"open('http://{host}/{name}', 'x', 'width=400,height=300')\">open</button>",
+                "link": f"<a {big} href='http://localhost:x@{host}/{name}'>go</a>",
+            }[what]
         elif self.path == "/favicon.ico":
             return self.send_error(404)
         else:
@@ -60,7 +73,7 @@ class Site(http.server.BaseHTTPRequestHandler):
                 fetch("/stored/{name}", {{cache: "no-store"}});
             }})()</script>"""
         out = out.encode()
-        self.send_response(200)
+        self.send_response(302 if "Location" in more else 200)
         for k, v in {"Content-Type": kind, "Content-Length": str(len(out)), **more}.items():
             self.send_header(k, v)
         self.end_headers()
@@ -80,9 +93,13 @@ def site(tls=None):
 SITE = site()
 W = f"http://127.0.0.1:{SITE}"
 
-# Tor, as far as WolfLite and the engine can tell: every name leads to the website.
+# Tor, as far as WolfLite and the engine can tell: every name leads to the website (without encryption; there
+# is none with it). It writes down where it was asked to go. It takes the port it is told, on the command line
+# or in its settings, and isn't connected while there is a file "hold".
 TOR = f"""#!{sys.executable} -I
-import socket, sys, threading
+import os, socket, sys, threading, time
+def note(*a):
+    with open(HERE + "/tor.log", "a") as f: print(*a, file=f)
 def pipe(a, b):
     try:
         while d := a.recv(65536): b.sendall(d)
@@ -94,13 +111,25 @@ def serve(c):
     f = c.makefile("rb")
     f.read(f.read(2)[1]); c.sendall(b"\\5\\0")
     kind = f.read(4)[3]
-    f.read(f.read(1)[0] if kind == 3 else 4 if kind == 1 else 16); f.read(2)
+    host = f.read(f.read(1)[0] if kind == 3 else 4 if kind == 1 else 16).decode("latin-1")
+    port = int.from_bytes(f.read(2), "big")
+    note("to", host, port)
+    if port == 443: return c.close()
     s = socket.create_connection(("127.0.0.1", {SITE}))
     c.sendall(b"\\5\\0\\0\\1" + bytes(6))
     threading.Thread(target=pipe, args=(s, c), daemon=True).start()
     pipe(c, s)
-l = socket.create_server(("127.0.0.1", int(sys.argv[sys.argv.index("--SocksPort") + 1].split(":")[1])))
-print("Dec 24 15:53:16.000 [notice] Bootstrapped 100% (done): Done", flush=True)
+def told():
+    if "--SocksPort" in sys.argv: return sys.argv[sys.argv.index("--SocksPort") + 1]
+    return dict(l.split() for l in open(sys.argv[sys.argv.index("-f") + 1]))["SocksPort"]
+time.sleep(1)  # (as on a slow computer: time enough for somebody else to be there first)
+l = socket.create_server(("127.0.0.1", int(told().split(":")[1].replace("auto", "0"))))
+note("runs", os.getpid(), l.getsockname()[1])
+print("Dec 24 15:53:09.582 [notice] Opened Socks listener connection (ready) on 127.0.0.1:%d" % l.getsockname()[1], flush=True)
+def connect():
+    while os.path.exists(HERE + "/hold"): time.sleep(.05)
+    print("Dec 24 15:53:16.000 [notice] Bootstrapped 100% (done): Done", flush=True)
+threading.Thread(target=connect, daemon=True).start()
 while True: threading.Thread(target=serve, args=(l.accept()[0],), daemon=True).start()
 """
 
@@ -114,7 +143,7 @@ shutil.copy2(sys.argv[1], BIN)
 version = re.search(r'VERSION: &str = "([\d.]+)"', open(os.path.dirname(os.path.abspath(__file__)) + "/../../rust/wl-demo/src/tor.rs").read())[1]
 tor = f"{DATA}/tor/{version}/tor"
 os.makedirs(os.path.dirname(tor))
-open(tor, "w").write(TOR)
+open(tor, "w").write(TOR.replace("HERE", repr(T)))
 os.chmod(tor, 0o755)
 
 with socket.create_server(("127.0.0.1", 0)) as free, socket.create_server(("127.0.0.1", 0)) as unused:
@@ -151,7 +180,12 @@ class Window:
 
     def find_port(self):
         r = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True).stdout
-        return (m := re.search(rf"127\.0\.0\.1:(\d+) .*pid={self.pid},", r)) and m[1]
+        for port in re.findall(rf"127\.0\.0\.1:(\d+) .*pid={self.pid},", r):  # (one through Tor has another one, too)
+            try:
+                direct.open(f"http://127.0.0.1:{port}/api/tabs", timeout=8).read()
+                return port
+            except Exception:
+                pass
 
     def api(self, path):
         try:
@@ -205,6 +239,132 @@ def left(name):
                 if name in path or name.encode() in body or name.encode("utf-16-le") in body:
                     out.append(path)
     return out
+
+
+class Impostor:
+    """Another program that wants to be taken for Tor: it answers on the port that Tor is told to use, as soon
+    as that can be read from a command line, or on the one it is given."""
+    def __init__(self):
+        self.asked, self.port, self.on = [], None, True
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        been = set()
+        while self.on:
+            port = self.port or next((p for p in map(self.told, filter(str.isdigit, os.listdir("/proc"))) if p and p not in been), None)
+            if port and port not in been:
+                try:
+                    threading.Thread(target=self.serve, args=(socket.create_server(("127.0.0.1", port)),), daemon=True).start()
+                    been.add(port)
+                except OSError:
+                    pass
+            time.sleep(0.002)
+
+    def told(self, pid):
+        try:
+            m = re.search(rb"--SocksPort\0127\.0\.0\.1:(\d+)", (c := open(f"/proc/{pid}/cmdline", "rb").read()))
+        except OSError:
+            return None
+        return int(m[1]) if m and DATA.encode() in c else None
+
+    def serve(self, l):
+        while True:
+            c = l.accept()[0]
+            self.asked.append(l.getsockname()[1])
+            c.close()
+
+
+def tor_log(): return [l.split() for l in open(T + "/tor.log")] if os.path.exists(T + "/tor.log") else []
+def through_tor(host): return [int(l[2]) for l in tor_log() if l[0] == "to" and l[1] == host]
+def plain(host): return [path for h, path in came_to if h.split(":")[0] == host]
+def urls(w): return [t["url"] for t in w.api("/api/tabs").get("tabs") or []]
+
+
+def click(w, until_this):
+    """Clicks in the middle of the window until that has done something."""
+    x = lambda *a: subprocess.run(["xdotool", *a], capture_output=True, text=True).stdout
+    def try_it():
+        for i in x("search", "--onlyvisible", "--pid", str(w.pid)).split():
+            g = dict(l.split("=") for l in x("getwindowgeometry", "--shell", i).split())
+            if int(g.get("WIDTH", 0)) > 600:
+                x("mousemove", str(int(g["X"]) + int(g["WIDTH"]) // 2), str(int(g["Y"]) + int(g["HEIGHT"]) // 2), "click", "1")
+        return until(until_this, 3)
+    return until(try_it)
+
+
+def only_through_tor():
+    normal = Window()
+    until(lambda: normal.api("/api/tabs").get("tabs"))
+    here = new() + ".onion"
+
+    # Somebody else tries to be there first.
+    impostor = Impostor()
+    for n in (1, 2, 3):
+        name = new()
+        w = normal.private(f"http://{here}/{name}", tor=1)
+        got = until(lambda: name in stored or impostor.asked, 90)
+        check(f"try {n}: the page comes through WolfLite's own Tor and not through another program", got and name in stored and not impostor.asked, (impostor.asked, w.api("/api/tor")))
+        if n < 3:
+            w.close()
+    check("the port of Tor is on no command line", not any("SocksPort" in c for c in ours().values()))
+    settings = [f + "/torrc" for f in folder_of(w)]
+    check("its settings are for this user only", settings and os.path.exists(settings[0]) and os.stat(settings[0]).st_mode & 0o777 == 0o600, settings)
+
+    # Tor ends, and somebody else takes the port it had.
+    _, pid, port = [l for l in tor_log() if l[0] == "runs"][-1]
+    os.kill(int(pid), signal.SIGKILL)
+    impostor.port = int(port)
+    check("when Tor has ended the window says so, whatever tab is open", until(lambda: (w.api("/api/state").get("tor") or {}).get("error")), w.api("/api/tor"))
+    until(lambda: subprocess.run(["ss", "-ltnH", f"sport = :{port}"], capture_output=True, text=True).stdout)
+    name, was = new(), len(tor_log())
+    for n in range(3):
+        w.tab(f"http://{here}/{name}")
+    until(lambda: impostor.asked, 5)
+    check("then nothing is loaded, through nobody", not impostor.asked and not asked(name) and len(tor_log()) == was, impostor.asked)
+
+    # It is started again, and isn't connected at first.
+    open(T + "/hold", "w").close()
+    w.api("/api/tor/start")
+    until(lambda: len([l for l in tor_log()[was:] if l[0] == "runs"]) == 1)
+    name = new()
+    w.tab(f"http://{here}/{name}")
+    until(lambda: through_tor(here)[was:], 3)
+    check("until Tor is connected nothing is asked for", not [l for l in tor_log()[was:] if l[0] == "to"], tor_log()[was:])
+    os.remove(T + "/hold")
+    check("with a Tor that was started again pages load again", until(lambda: name in stored), w.api("/api/tor"))
+    check("all the time nobody else was asked", not impostor.asked, impostor.asked)
+    impostor.on = False
+    w.close()
+
+    # Nothing goes out without encryption, however it starts.
+    name = new()
+    w = normal.private(f"http://{here}/{name}", tor=1)
+    check("a page loads", until(lambda: name in stored, 90))
+    for what in ("window", "link"):
+        host, name = new() + ".example", new()
+        w.tab(f"http://{here}/with/{what}/{host}/{name}")
+        until(lambda: plain(here) and any(name in p for p in plain(here)))
+        click(w, lambda: plain(host) or through_tor(host))
+        check(f"a {'small window' if what == 'window' else 'link with a name in it'}: opened with encryption", 443 in through_tor(host), through_tor(host))
+        check("and not without", not plain(host) and 80 not in through_tor(host), plain(host))
+
+    plainly = lambda host, name: [p for p in plain(host) if name in p]
+    host, name = new() + ".example", new()
+    page = f"http://{here}/with/frame/{host}/{name}"
+    w.tab(page)
+    until(lambda: name in stored or plainly(host, name) or page not in urls(w) and through_tor(host))
+    check("a frame without encryption doesn't take the tab away", name in stored and page in urls(w), urls(w))
+    check("and isn't loaded", not plain(host), plain(host))
+
+    for what, address in (("a site", "http://{}/{}"), ("an address with a name in it", "http://localhost:x@{}/{}"), ("one on another port", "http://{}:8080/{}"), ("one that another site leads on to", f"http://{here}/leads/{{}}/{{}}")):
+        host, name = new() + ".example", new()
+        w.tab(address.format(host, name))
+        # (there is no encryption either, in this test: it is enough that it was tried)
+        check(f"{what}: opened with encryption", until(lambda: plain(host) or {443, 8080}.intersection(through_tor(host)), 20) and until(lambda: any(u.startswith("https://") and name in u for u in urls(w)), 20), (through_tor(host), urls(w)))
+        check("and not without", not plain(host), plain(host))
+    w.close()
+    normal.close()
+    quiet()
 
 
 def https():
@@ -325,6 +485,9 @@ try:
     normal.close()
     quiet()
     check("nothing of the page is left", not left(name) and not left(address), left(name) + left(address))
+
+    print("-- only through Tor")
+    only_through_tor()
 
     print("-- after an update")
     name = new()
