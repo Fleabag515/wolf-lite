@@ -125,6 +125,7 @@
                background: var(--accent-soft); color: var(--accent); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans); pointer-events: none; }
   #privately .icon { width: 16px; height: 16px; }
   body.private #privately { display: flex; }
+  #privately.no-tor { background: var(--danger-soft); color: var(--danger); pointer-events: auto; cursor: pointer; }
   body.private :is(#historybtn, #setbtn), body.private:not(.with-addons) #extbtn { display: none; }
 
   /* ---------------------------------- bookmarks bar */
@@ -351,7 +352,20 @@ const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
-if (window.WL_TOR) $('privately').lastChild.textContent = 'Private, through Tor';
+// A window that hides your address says so only while that is true, whatever tab is open.
+let noTor = false;
+function showTor(t) {
+  if (!t) return;
+  const e = $('privately');
+  noTor = !!t.error;
+  e.lastChild.textContent = t.ready ? 'Private, through Tor' : noTor ? 'No Tor, nothing loads. Start it' : 'Connecting to Tor\u2026';
+  e.title = noTor ? `${t.error}. Without it, this window opens no site. Click to start it again.` : '';
+  e.classList.toggle('no-tor', noTor);
+  if (noTor) { e.setAttribute('role', 'button'); e.tabIndex = 0; } else { e.removeAttribute('role'); e.removeAttribute('tabindex'); }
+}
+if (window.WL_TOR) showTor({});
+$('privately').onclick = () => { if (noTor) api('/api/tor/start'); };
+$('privately').onkeydown = (e) => { if (noTor && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); api('/api/tor/start'); } };
 let tabs = [], lastJson = '';
 const tabEls = new Map();
 const activeTab = () => tabs.find(t => t.active);
@@ -431,7 +445,7 @@ function removeTabEl(el) {
 }
 function fitTabs() {
   // space left for tabs once the mark, new-tab button, drag gap and window controls are placed
-  const avail = $('strip').clientWidth - (window.WL_TOR ? 400 : window.WL_PRIVATE ? 320 : 220);
+  const avail = $('strip').clientWidth - (window.WL_TOR ? 460 : window.WL_PRIVATE ? 320 : 220);
   const w = Math.min(232, avail / Math.max(1, tabs.length));
   for (const el of tabEls.values()) el.classList.toggle('narrow', w < 88);
 }
@@ -565,6 +579,7 @@ function show(d) {
   showPop(d.popup);
   showUpd(d.update);
   showBar(d.bar);
+  showTor(d.tor);
   if (news) { marksRev = d.marks; loadMarks(); }
 }
 const again = () => { if (state) show(state); };

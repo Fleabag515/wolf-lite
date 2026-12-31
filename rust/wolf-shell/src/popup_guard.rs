@@ -36,7 +36,8 @@ struct State {
     begun: bool,
     /// The way the tab is on: its number, and whether you chose it.
     way: Option<(u64, bool)>,
-    /// The address `encrypted_only` sends the tab to instead. That is no choice of yours.
+    /// Windows: the address `encrypted_only` sends the tab to instead. That is no choice of yours.
+    #[cfg(not(target_os = "linux"))]
     instead: Option<String>,
     /// A window that opens in a moment, unless ... : the page, and its address.
     waiting: Option<(String, String)>,
@@ -159,11 +160,24 @@ impl Guard {
     /// WolfLite sends the tab to `url` next, for you.
     pub fn expect(&self, url: &str) {
         let mut s = self.s.borrow_mut();
-        if s.instead.take().is_none_or(|i| i != url) {
+        #[cfg(not(target_os = "linux"))]
+        if s.instead.take().is_some_and(|i| i == url) {
+            return;
+        }
+        let _ = url;
+        s.expected = Some(Instant::now());
+    }
+    /// Linux: the tab was on its way to an address without encryption, and now goes to the same
+    /// with it. If you chose the first, you chose this one too.
+    #[cfg(target_os = "linux")]
+    pub fn encrypted_instead(&self) {
+        let mut s = self.s.borrow_mut();
+        if s.way.is_some_and(|(_, chosen)| chosen) {
             s.expected = Some(Instant::now());
         }
     }
     /// It is sent there because the page asked for the same without encryption.
+    #[cfg(not(target_os = "linux"))]
     pub fn instead(&self, url: &str) {
         self.s.borrow_mut().instead = Some(url.to_string());
     }

@@ -182,7 +182,10 @@ pub fn install(
             if !guard.as_ref().map_or(user, |g| g.may_open(&page_of(core.as_ref()), &uri, user, sized)) {
                 return args.SetHandled(true);
             }
-            match new_window(&uri, sized) {
+            // (Behind Tor an address that isn't encrypted opens as a tab, where `encrypted_only`
+            // sees it. Later ones of a small window are stopped at the door: see wl_demo::tor.)
+            let plain = wl_demo::tor::port().and_then(|_| wl_demo::tor::encrypted(&uri)).is_some();
+            match new_window(&uri, sized && !plain) {
                 NewWindow::Popup => {}
                 NewWindow::Tab => {
                     args.SetHandled(true)?;

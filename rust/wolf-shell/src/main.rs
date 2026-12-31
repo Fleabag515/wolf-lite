@@ -68,22 +68,6 @@ use wry::WebViewBuilder;
 /// A private window runs next to the others, on any port that is free.
 /// (Linux: there is no port. See scheme_linux.rs.)
 const PORT: port::Port = port::Port;
-/// For Tor.
-#[cfg(not(target_os = "linux"))]
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("no free port").port()
-}
-/// The same, without anything ever listening there.
-#[cfg(target_os = "linux")]
-fn free_port() -> u16 {
-    use gtk::{gio, prelude::*};
-    let any = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
-    let given = gio::Socket::new(gio::SocketFamily::Ipv4, gio::SocketType::Stream, gio::SocketProtocol::Tcp).and_then(|s| {
-        s.bind(&any, false)?;
-        s.local_address()
-    });
-    given.ok().and_then(|a| a.downcast::<gio::InetSocketAddress>().ok()).expect("no free port").port()
-}
 /// A copy started for testing leaves the Start menu entry of the installed one alone.
 fn is_test_copy() -> bool {
     std::env::var_os("WOLFLITE_PORT").is_some()
@@ -449,7 +433,7 @@ fn main() {
     if private {
         wl_demo::go_private(opened_from, opener_channel);
         if args.iter().any(|a| a == "--tor") {
-            wl_demo::tor::use_port(free_port());
+            wl_demo::tor::go_through().unwrap_or_else(|e| port::give_up(&e));
         }
         #[cfg(target_os = "linux")]
         private_linux::keep_in_memory();
@@ -989,12 +973,11 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         "{}window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         port_for_scripts(), js_str(token), state.dim, state.dim_media, ipc_flag()
     );
-    let allowed = encrypted_only(id, state.proxy.clone(), guard.clone());
     let context = state.web_context.clone();
     let mut context = context.borrow_mut();
     let builder = with_bridge(engine(WebViewBuilder::with_web_context(&mut context)), id, state.proxy.clone(), guard.clone(), server.clone());
-    #[cfg(not(target_os = "linux"))] // (there it is one of the things tab_events_linux.rs looks at)
-    let builder = builder.with_navigation_handler(allowed);
+    #[cfg(not(target_os = "linux"))] // (there tab_events_linux.rs does it)
+    let builder = builder.with_navigation_handler(encrypted_only(id, state.proxy.clone(), guard.clone()));
     let webview = attach(
         builder
             .with_url(url)
@@ -1024,26 +1007,22 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, guard.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking_linux::install(&webview);
     }
     Ok((webview, guard))
 }
 
-/// Behind Tor, whoever runs the last computer on the way could read and change a page that is
-/// not encrypted: its encrypted address is opened instead. (.onion sites are encrypted anyway.)
+/// Behind Tor, the encrypted address of a page is opened instead of the other one: see
+/// wl_demo::tor::encrypted.
+#[cfg(not(target_os = "linux"))]
 fn encrypted_only(tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>) -> impl Fn(String) -> bool {
     let last = std::cell::RefCell::new(None::<(String, Instant)>);
     move |url| {
-        let Some(rest) = url.strip_prefix("http://").filter(|_| wl_demo::tor::port().is_some()) else { return true };
-        let host = rest.split(['/', ':', '?', '#']).next().unwrap_or("");
-        if ["127.0.0.1", "localhost"].contains(&host) || host.ends_with(".onion") {
-            return true;
-        }
+        let Some(instead) = wl_demo::tor::port().and_then(|_| wl_demo::tor::encrypted(&url)) else { return true };
         // (a site that sends its visitors back to the other address gets one try)
         let again = last.borrow().as_ref().is_some_and(|(u, t)| *u == url && t.elapsed() < Duration::from_secs(10));
         if !again {
-            let instead = format!("https://{rest}");
             guard.instead(&instead);
             let _ = proxy.send_event(wl_demo::ShellCommand::NavigateTab { tab_id, url: instead });
             *last.borrow_mut() = Some((url, Instant::now()));
