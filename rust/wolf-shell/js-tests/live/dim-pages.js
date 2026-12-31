@@ -30,7 +30,7 @@ addEventListener("load",()=>setTimeout(()=>{phase=1;setTimeout(()=>fetch("/big-s
 let port, bigSaid, said, where;
 const server = http.createServer((req, res) => {
   const put = (s) => String(s).replace(/PORT/g, port), send = (type, body, more) => { res.writeHead(200, { "Content-Type": type + "; charset=utf-8", "Cache-Control": "no-store", ...more }); return body; };
-  const n = /^\/case\/(\d+)/.exec(req.url), c = n && cases[n[1]], f = files[req.url];
+  const n = /^\/case\/(\d+)/.exec(req.url), c = n && cases[n[1]], f = files[req.url.replace(/\?.*/, "")];
   if (req.url === "/big") return res.end(send("text/html", BIG));
   if (req.url === "/big-said") { req.on("data", (d) => bigSaid(String(d))); return res.end(); }
   if (req.url === "/corner") return res.end(send("text/html", "<body style='margin:0;background:#000'><div style='width:60px;height:60px;background:#f0f'></div>"));
@@ -58,6 +58,7 @@ async function doFor(o) {
   if (o.mouse) await where.mouse(...o.mouse);
   if (o.screen) return (await where.colors(o.screen)).map(hex);
   if (o.nodes) return where.nodes();
+  if (o.memory) return where.memory();
   if ("hide" in o) await where.hide(o.hide);
   if (o.tab) await where.tab(`http://127.0.0.1:${port}${o.tab}`);
 }
@@ -129,6 +130,8 @@ async function inApp() {
       await api(`/api/tabs/navigate?id=${tab}&url=` + encodeURIComponent(url));
     },
     async colors(points) { const [w, px] = screen(); return points.map(([x, y]) => { const p = ((top + y) * w + left + x) * 3; return [px[p], px[p + 1], px[p + 2]]; }); },
+    // (of its web processes the biggest: the others are spare, or have WolfLite's own pages)
+    memory: () => Math.max(...execFileSync("ps", ["--ppid", child.pid, "-o", "rss="]).toString().trim().split(/\s+/).map((k) => Math.round(k / 1024))),
     async done() {},
     async close() { child.kill(); await sleep(500); fs.rmSync(dir, { recursive: true, force: true }); },
   };

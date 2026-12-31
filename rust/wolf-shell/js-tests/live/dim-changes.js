@@ -9,12 +9,13 @@
 // watchChanges(element) counts the times something in it was dimmed or undimmed, and these,
 // which the test program does: dim(percent, pictures), mouse(x, y) and mouse(x, y, "down" or
 // "up"), screen([[x, y], ...]) for the colors on the screen, nodes() for how much is in memory
-// (Chromium), hide(true or false) for the tab (Chromium).
+// (Chromium), memory() for the MB that the page's process has (WolfLite), hide(true or false)
+// for the tab (Chromium).
 const DIM = "rgb(179, 179, 179)", WHITE = "rgb(255, 255, 255)";
 const helpers = `const $=(q)=>document.querySelector(q),color=(e,p)=>{e=typeof e==="string"?$(e):e;return e.ownerDocument.defaultView.getComputedStyle(e,p).backgroundColor};
 const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms)),frames=async(n)=>{for(let i=0;i<n;i++)await new Promise((r)=>requestAnimationFrame(r))};
 const ask=async(what)=>(await fetch("/do",{method:"POST",body:JSON.stringify(what)})).json();
-const dim=async(l,m)=>{await ask({dim:[l,!!m]});await sleep(300)},mouse=async(x,y,b)=>{await ask({mouse:[x,y,b]});await sleep(300)},screen=(p)=>ask({screen:p}),nodes=()=>ask({nodes:1}),hide=(h)=>ask({hide:h});
+const dim=async(l,m)=>{await ask({dim:[l,!!m]});await sleep(300)},mouse=async(x,y,b)=>{await ask({mouse:[x,y,b]});await sleep(300)},screen=(p)=>ask({screen:p}),nodes=()=>ask({nodes:1}),memory=()=>ask({memory:1}),hide=(h)=>ask({hide:h});
 const watchChanges=(e)=>{const c={n:0};new MutationObserver((m)=>{c.n+=m.length}).observe(e,{subtree:true,attributes:true,attributeFilter:["data-wl-dim"]});return c};`;
 const list = [];
 const add = (name, css, body, run, want, options = {}) => list.push({ name, run, want, helpers, ...options, html: `<!doctype html><html><head><meta charset="utf-8"><title>dim</title><style>body{margin:0;background:#fff}${css}</style></head><body>${body}</body></html>` });
@@ -148,5 +149,46 @@ add("web components that the page removed are not kept", "", "<main id=m></main>
   async () => { const go = async (n) => { for (let i = 0; i < n; i++) { for (let j = 0; j < 20; j++) { const e = document.createElement("div"); e.attachShadow({ mode: "open" }).innerHTML = "<div style='background:#fafafa'><p>a</p></div>"; m.append(e); } while (m.childElementCount > 40) m.firstChild.remove(); await frames(1); } await sleep(1600); return nodes(); }; const a = await go(50), b = await go(100); return b - a; }, within(1500), { only: "chromium" });
 add("...nor what comes and goes while the tab is out of sight", "", "<main id=m></main>",
   async () => { const go = async (n) => { for (let i = 0; i < n; i++) { for (let j = 0; j < 2000; j++) { const e = document.createElement("div"); e.style.background = "#fff"; m.append(e); } while (m.childElementCount > 40) m.firstChild.remove(); await sleep(5); } await sleep(1200); return nodes(); }; const start = await nodes(); await hide(true); const grew = (await go(4)) - start; await hide(false); await sleep(600); return [document.hidden, grew < 3000, color(m.lastChild)]; }, [false, true, DIM], { only: "chromium" });
+
+// --- looks that change in other ways
+add("a part that was away while the site turned dark", ".c{height:60px;background:#fff}html.n body,html.n .c{background:#111}", "<div id=p><div id=a class=c>a</div></div>",
+  async () => { const a = $("#a"), on = color(a); a.remove(); document.documentElement.className = "n"; await sleep(900); $("#p").append(a); await sleep(400); return [on, color(a)]; }, [DIM, "rgb(17, 17, 17)"]);
+add("...or while only its own kind turned dark", ".c{height:60px;background:#fff}html.n .c{background:#111}", "<div id=p><div id=a class=c>a</div></div>",
+  async () => { const a = $("#a"), on = color(a); a.remove(); document.documentElement.className = "n"; await sleep(900); $("#p").append(a); await sleep(400); return [on, color(a)]; }, [DIM, "rgb(17, 17, 17)"]);
+add("a dark look chosen with color-scheme in the style of <html>", ":root{color-scheme:light}body{background:light-dark(#fff,#111)}#a{height:60px;background:light-dark(#fafafa,#222)}", "<div id=a>a</div>",
+  async () => { const h = document.documentElement, on = color("#a"); h.style.colorScheme = "dark"; await sleep(700); const dark = [color(document.body), color("#a")]; h.style.colorScheme = ""; await sleep(700); return [on === color("#a"), ...dark, color(document.body)]; }, [true, "rgb(17, 17, 17)", "rgb(34, 34, 34)", DIM]);
+add("a dark look made with a filter in the style of <html>", "html{background:#fff}#a{height:60px;background:#fff}", "<div id=a></div>",
+  async () => { document.documentElement.style.filter = "invert(1)"; await sleep(800); const o = await screen([[300, 30], [300, 300]]); document.documentElement.style.filter = ""; await sleep(800); return [...o, ...await screen([[300, 30], [300, 300]])]; }, ["#000000", "#000000", "#b3b3b3", "#b3b3b3"]);
+add("a filter on <html> that inverts nothing isn't a reason to check the page", CARD, cards(100),
+  `async()=>{const c=watchChanges($("main")),end=${always('document.documentElement.style.filter="blur("+(k%3)+"px)"')};await sleep(1500);end();return c.n}`, 0);
+add("an animation that ends on a light color", "@keyframes k{from{background-color:#111}to{background-color:#fff}}.a{height:60px;background:#111;animation:k .4s 1.2s forwards}", "<div id=a class=a></div><div id=h></div>",
+  async () => { const r = $("#h").attachShadow({ mode: "open" }); r.innerHTML = "<style>@keyframes k{from{background-color:#111}to{background-color:#fff}}.a{height:60px;background:#111;animation:k .4s 1.2s forwards}</style><div class=a></div>"; $("#h").className = "x"; await sleep(2500); return [color("#a"), color(r.lastChild)]; }, [DIM, DIM]);
+add("the mouse over parts without a look for it is tried only once", CARD, "<table>" + ("<tr>" + "<td class=card>a</td>".repeat(5) + "</tr>").repeat(3) + "</table>",
+  async () => { const t = $("table"), go = async () => { for (const c of document.querySelectorAll("td")) { const r = c.getBoundingClientRect(); await mouse(Math.round(r.left + 5), Math.round(r.top + 8)); } await mouse(600, 500); }; await go(); const c = watchChanges(t); await go(); return c.n; }, 0);
+add("...but again when a class or a <style> gives it one", "#r{height:60px;background:#fff}.k #r:hover{background:#def}", "<div id=o><div id=r><b>a</b></div></div>",
+  async () => { const o = []; const go = async () => { await mouse(100, 30); o.push(color("#r")); await mouse(100, 300); }; await go(); await go(); $("#o").className = "k"; await sleep(200); await go(); $("#o").className = ""; await sleep(200); await go(); const s = document.createElement("style"); s.textContent = "#r:hover{background:#fdd}"; document.head.append(s); await sleep(700); await go(); return o.map((c) => c === "rgb(179, 179, 179)" ? 0 : /^rgb\(1/.test(c) ? 1 : c); }, [0, 0, 1, 0, 1]);
+add("...and for each thing in it that the mouse can be over", "#r{height:60px;background:#fff}#i{display:block;width:100px;height:60px;background:#fff}#i:hover{background:#def}", "<div id=r><b id=i>a</b></div>",
+  async () => { const o = []; await mouse(400, 30); o.push(color("#i")); await mouse(400, 300); await mouse(50, 300); await mouse(50, 30); o.push(color("#i") !== "rgb(179, 179, 179)" && /^rgb\(1/.test(color("#i"))); return o; }, [DIM, true]);
+
+// --- plain fields: how dark the text gets (the darkest of many points), and what stays white
+const FIELD = "input,select{position:absolute;left:10px;font:bold 50px sans-serif;width:500px;height:80px;margin:0}";
+const darkest = (y) => // (of the first letter: a date has black lines between its parts)
+   `Math.min(...(await screen([...Array(1200).keys()].map((i)=>[16+(i%40),${y}+25+Math.floor(i/40)]))).map((c)=>parseInt(c.slice(1,3),16)))`;
+add("what a plain field says while it is empty can be read", FIELD, `<input id=a placeholder=MMMMMMMM style="top:10px"><input id=b type=date style="top:110px">`,
+  `async()=>[${darkest(10)}<130,${darkest(110)}<130,color("#a")]`, [true, true, DIM]);
+add("a plain <select> and the arrows of a number are not white", FIELD, `<select id=a style="top:10px"><option>a</select><input id=b type=number style="top:110px">`,
+  async () => { const p = []; for (let x = 60; x < 505; x += 3) for (const y of [24, 50, 75, 124, 150, 175]) p.push([x, y]); await mouse(300, 150); await mouse(700, 400); const c = (await screen(p)).map((x) => parseInt(x.slice(1, 3), 16)); return Math.max(...c) < 200; }, true);
+add("a plain <select> keeps its size, also when it is checked again and again", "*{transition:all .3s}", ["", "font-size:50px", "direction:rtl", "padding:10px 20px", "line-height:3", "border-width:3px", "width:300px;height:80px"].map((s) => `<select style="${s}"><option>abc</select>`).join("<br>"),
+  async () => { const sizes = () => [...document.querySelectorAll("select")].map((e) => e.offsetWidth + "x" + e.offsetHeight).join(); await sleep(400); const on = sizes(); for (let i = 0; i < 4; i++) { document.body.className = "x" + i; await sleep(450); } const later = sizes(); await dim(0); await sleep(500); return [on === sizes(), later === sizes()]; }, [true, true]);
+
+// --- memory: frames that the page has removed, or that load again and again (in MB)
+const comeAndGo = (attrs) => `async()=>{const go=async(n)=>{for(let i=0;i<n;i++){document.querySelectorAll("iframe").forEach((f)=>f.remove());for(let j=0;j<5;j++){const f=document.createElement("iframe");${attrs};document.body.append(f)}await sleep(60)}};await go(40);const start=await memory();await go(160);return (await memory())-start}`;
+add("frames that the page removed are not kept", "", "", comeAndGo(`f.srcdoc="<body style='background:#fff'><p>x"`), within(100), { only: "app" });
+add("...nor those in which no script may run", "", "", comeAndGo(`f.sandbox="";f.srcdoc="<body style='background:#fff'><p>x"`), within(100), { only: "app" });
+add("...nor with dimming off", "", "", comeAndGo(`f.srcdoc="<body style='background:#fff'><p>x"`), within(100), { only: "app", level: 0 });
+add("...nor what a frame had before it loaded again", "", frame(""),
+  async () => { const go = async (n) => { for (let i = 0; i < n; i++) { $("#f").src = "//localhost:PORT/ad?" + i; await sleep(120); } }; await go(20); const start = await memory(); await go(120); return (await memory()) - start; }, within(100), { only: "app" });
+add("many frames that stay all follow", "", '<iframe src="//localhost:PORT/white" style="border:0;width:50px;height:50px;float:left"></iframe>'.repeat(60),
+  async () => { const at = [...Array(60).keys()].map((i) => [25 + (i % 20) * 50, 25 + Math.floor(i / 20) * 50]); await sleep(2500); const count = async () => { const n = {}; for (const c of await screen(at)) n[c] = (n[c] || 0) + 1; return n; }; const o = [await count()]; await dim(0); await sleep(500); o.push(await count()); return o; }, [{ "#b3b3b3": 60 }, { "#ffffff": 60 }]);
 
 module.exports = { changes: list };

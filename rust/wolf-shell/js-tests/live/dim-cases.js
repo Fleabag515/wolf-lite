@@ -138,6 +138,7 @@ add("printing", page("body{background:#fff}#r{position:absolute;left:0;top:0;wid
 
 const files = {
   "/white": ["text/html", "<!doctype html><body style='background:#fff'>"],
+  "/ad": ["text/html", "<!doctype html><body style='background:#fff'><script>var big=new Array(3e5).fill(1.5)</script>"],
   "/clear": ["text/html", "<!doctype html><body>"],
   "/nest": ["text/html", "<!doctype html><body style='margin:0;background:#111'><iframe src='//127.0.0.1:PORT/white' style='border:0;width:200px;height:150px'></iframe>"],
   "/dark.css": ["text/css", "html body,html .b{background:#111}"],
