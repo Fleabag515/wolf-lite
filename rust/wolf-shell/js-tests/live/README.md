@@ -7,7 +7,7 @@ They use a hidden, muted Edge or Chrome on a throwaway profile: no window, no so
 ```sh
 cd rust
 node wolf-shell/js-tests/live/dim-live.js                # dimming, on a local test page (no network)
-node wolf-shell/js-tests/live/dim-pages.js               # dimming, on 85 or so kinds of pages (dim-cases.js)
+node wolf-shell/js-tests/live/dim-pages.js               # dimming, on 85 or so kinds of pages (dim-cases.js), and while pages change (dim-changes.js)
 node wolf-shell/js-tests/live/dim-pages.js big=1         # ...and how long it takes on a very big one
 node wolf-shell/js-tests/live/youtube-live.js            # ad removal, on real YouTube
 node wolf-shell/js-tests/live/youtube-live.js probe=1    # ...and show what YouTube sent
@@ -20,7 +20,7 @@ On Linux `dim-pages.js` can also look at WolfLite itself, whose web engine diffe
 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- node wolf-shell/js-tests/live/dim-pages.js app=target/debug/wolf-shell
 ```
 
-A kind of page that isn't dimmed well is one more line in `dim-cases.js`: the page, and which color must be where. `dim=<file>` runs another version of the script, to compare.
+A kind of page that isn't dimmed well is one more line in `dim-cases.js`: the page, and which color must be where. What has to happen, or not to happen, while a page is used goes into `dim-changes.js`: a function that runs in the page, and what it must return. `dim=<file>` runs another version of the script, to compare.
 
 ## When YouTube's ads or slow starts come back
 
