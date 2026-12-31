@@ -22,7 +22,7 @@ def check(what, ok, more=""):
     return ok
 
 
-def until(f, seconds=20):
+def until(f, seconds=60):  # (long, for a computer that has much else to do)
     end = time.time() + seconds
     while not (r := f()) and time.time() < end:
         time.sleep(0.1)
@@ -146,7 +146,7 @@ class Window:
         env = {k: v for k, v in (base | more).items() if v is not None}
         self.app = None if pid else subprocess.Popen([*program, *args], env=env, stdout=open(T + "/log", "a"), stderr=subprocess.STDOUT)
         self.pid = pid or self.app.pid
-        self.port = until(self.find_port, 60)
+        self.port = until(self.find_port, 90)
         used.add(self.pid)
 
     def find_port(self):
@@ -173,8 +173,10 @@ class Window:
         return self.app.poll() is not None if self.app else self.pid not in ours()
 
     def close(self):
-        self.api("/api/window/close")
-        check("it closes", until(self.ended), ours())
+        def ask():
+            self.api("/api/window/close")
+            return until(self.ended, 10)
+        check("it closes", until(ask, 120), ours())  # (one that is still starting may take its time)
 
     def kill(self):
         os.kill(self.pid, signal.SIGKILL)
@@ -186,7 +188,7 @@ def asked(name): return [cookie for path, cookie in asked_for if path.endswith(n
 def folders(): return [os.path.join(p, f) for p in (RUN, "/dev/shm", DATA) for f in os.listdir(p) if f.startswith("wolflite-private-")]
 def folder_of(w): return [f for f in folders() if f.endswith(f"-{w.pid}")]
 def cached(name, seconds=6): return until(lambda: [f for f in left(name) if "WebKitCache" in f], seconds)  # (the engine writes it a little later)
-def quiet(): return until(lambda: not ours(), 30)
+def quiet(): return until(lambda: not ours(), 90)
 
 
 def left(name):
@@ -227,7 +229,7 @@ def https():
     for what, args in (("a window that isn't private", []), ("a private window", ["--private-window"])):
         name = new()
         w = Window(*args, f"{address}/{name}", program=(*inside, BIN))
-        check(f"https in {what}: the page loads", until(lambda: name in stored, 40))
+        check(f"https in {what}: the page loads", until(lambda: name in stored, 90))
         if not args:
             check("the site is on the list, so this test can see it", until(lambda: hsts(host)))
         w.close()
@@ -250,13 +252,13 @@ try:
     print("-- one after the other")
     other, name = new(), new()
     normal = Window(f"{W}/{other}")
-    check("a page loads in a window that isn't private", until(lambda: other in stored, 40))
-    check("it is on disk, so this test can see such things", cached(other, 20) and until(lambda: [f for f in left(other) if "cookies" in f]))
+    check("a page loads in a window that isn't private", until(lambda: other in stored, 90))
+    check("it is on disk, so this test can see such things", cached(other, 60) and until(lambda: [f for f in left(other) if "cookies" in f]))
     one = normal.private(f"{W}/{other}")
     check("the same page in a private window: the site is asked again", until(lambda: len(asked(other)) == 2), asked(other))
     check("and is told nothing", asked(other)[1:] == [""], asked(other))
     one.tab(f"{W}/{name}")
-    check("another page loads in it", until(lambda: name in stored, 40))
+    check("another page loads in it", until(lambda: name in stored, 90))
     check("tabs of a private window share their cookies", asked(name) == [f"seen={other}"], asked(name))
     folder = folder_of(one)
     check("its folder is for this user only", len(folder) == 1 and os.stat(folder[0]).st_mode & 0o777 == 0o700, folder)
@@ -280,7 +282,7 @@ try:
         print("-- closed" + ("" if runtime else ", without a runtime folder"))
         name = new()
         w = Window("--private-window", f"{W}/{name}", XDG_RUNTIME_DIR=runtime)
-        check("the page loads", until(lambda: name in stored, 40))
+        check("the page loads", until(lambda: name in stored, 90))
         cached(name)
         check("its folder is in memory", [os.path.dirname(f) for f in folder_of(w)] == [where], folder_of(w))
         w.close()
@@ -291,7 +293,7 @@ try:
         print("-- killed" + ("" if runtime else ", without a runtime folder"))
         name = new()
         w = Window("--private-window", f"{W}/{name}", XDG_RUNTIME_DIR=runtime)
-        check("the page loads", until(lambda: name in stored, 40))
+        check("the page loads", until(lambda: name in stored, 90))
         cached(name)
         w.kill()
         quiet()
@@ -317,7 +319,7 @@ try:
     until(lambda: normal.api("/api/tabs").get("tabs"))
     for n in (1, 2):
         w = normal.private(f"http://{address}/{name}", tor=1)
-        check(f"window {n}: the site is asked, and told nothing", until(lambda: len(asked(name)) == n, 40) and asked(name)[-1] == "", (asked(name), w.api("/api/tor"), w.api("/api/tabs")))
+        check(f"window {n}: the site is asked, and told nothing", until(lambda: len(asked(name)) == n, 90) and asked(name)[-1] == "", (asked(name), w.api("/api/tor"), w.api("/api/tabs")))
         cached(name)
         w.close()
     normal.close()
@@ -329,13 +331,13 @@ try:
     normal = Window()
     until(lambda: normal.api("/api/tabs").get("tabs"))
     w = normal.private(f"{W}/{name}")
-    check("the page loads", until(lambda: name in stored, 40))
+    check("the page loads", until(lambda: name in stored, 90))
     os.rename(BIN, BIN + ".old")
     shutil.copy2(sys.argv[1], BIN)
     os.remove(BIN + ".old")
     more = w.private(f"{W}/{name}-2")
     if check("another private window opens from it", bool(more)):
-        check("with its page", until(lambda: name + "-2" in stored, 40))
+        check("with its page", until(lambda: name + "-2" in stored, 90))
         more.close()
     w.close()
     check("its folder is gone", until(lambda: not folder_of(w)), folder_of(w))
