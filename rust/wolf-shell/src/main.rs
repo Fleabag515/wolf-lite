@@ -1081,7 +1081,9 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
                     server.page_loads(id, now, !(visit && loaded)); // (else it is one once it has loaded)
                 }
             }
-            News::Settled | News::Stuck => server.tab_settled(id),
+            News::Settled => server.tab_settled(id),
+            News::StillTo(url) => server.tab_goes_to(id, url),
+            News::SetsOut => {}
         });
         tab_events_linux::install(&webview, guard.clone(), shown, move |url| opens.open_in_new_tab(win, url), allowed);
         blocking_linux::install(&webview);
@@ -1599,14 +1601,13 @@ fn handle_command(
             if let Some(entry) = tabs.get(&tab_id) {
                 entry.guard.expect(&url);
                 state.server.tab_goes_to(tab_id, &url);
-                // (a website may not send itself there: it has to be known that this is WolfLite)
+                // (by the engine, not a script in the page, whose process may be gone; on Linux
+                // it has to be known that this is WolfLite, and not the page)
                 #[cfg(target_os = "linux")]
-                if own_page(&url).is_some() {
-                    scheme_linux::send_to(&entry.webview, &url);
-                    return;
-                }
-                // (by the engine, not a script in the page, whose process may be gone)
-                if let Err(e) = entry.webview.load_url(&url) {
+                let sent = scheme_linux::send_to(&entry.webview, &url);
+                #[cfg(not(target_os = "linux"))]
+                let sent = entry.webview.load_url(&url);
+                if let Err(e) = sent {
                     eprintln!("WolfLite: tab {tab_id} can't go there: {e}");
                 }
             }

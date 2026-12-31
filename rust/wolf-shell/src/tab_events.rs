@@ -163,6 +163,7 @@ pub fn install(
         if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g)) {
             eprintln!("WolfLite: pop-up ads: {e}");
         }
+        let sends = guard.clone();
         let windows = NewWindowRequestedEventHandler::create(Box::new(move |core, args| {
             let Some(args) = args else { return Ok(()) };
             let mut uri = PWSTR::null();
@@ -208,7 +209,8 @@ pub fn install(
         }
 
         // The way the tab is on, and whether it came to an end: at another page, or because it
-        // was cancelled. (One that another took the place of ends as well.)
+        // was cancelled. (One that another took the place of ends as well, maybe before the other
+        // one sets out.)
         let way = std::rc::Rc::new(std::cell::Cell::new(0u64));
         let w = way.clone();
         let started = NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -224,7 +226,7 @@ pub fn install(
             if let Some(args) = args {
                 args.NavigationId(&mut id)?;
             }
-            if id == way.get() {
+            if id == way.get() && !sends.as_ref().is_some_and(|g| g.expects()) {
                 settled();
             }
             Ok(())

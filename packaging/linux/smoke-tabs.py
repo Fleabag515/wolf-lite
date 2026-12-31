@@ -76,6 +76,8 @@ class Site(http.server.BaseHTTPRequestHandler):
             }[path] + "</script>"
         elif path in ("/red", "/blue"):
             out += f"<style>html {{ background: {path[1:]} }}</style>"
+        elif path == "/busy":  # (its process gets to anything else once a second)
+            out += "<script>setInterval(() => { const t = performance.now(); while (performance.now() - t < 900); }, 950)</script>"
         elif path == "/moves":
             out += "<script>if (!history.state) history.pushState(1, '', '/moved')</script>"
         elif path == "/no-scripts":
@@ -407,6 +409,29 @@ try:
     go(t, W + "/two")
     check("another one instead", titled(t, "/two") and tab(t).get("url") == W + "/two", tab(t))
     check("that is all it is going to", until(lambda: "going_to" in tab(t) and tab(t)["going_to"] is None, 5), tab(t))
+
+    # Two addresses one right after the other, while the page is busy: how the first one ends says
+    # nothing about the second. (Each time at another point of what the page does.)
+    for second in (OWN + "/settings", W + "/held-second"):
+        lost = []
+        tries = (W + "/held-first", OWN + "/about") * (3 if second.startswith(OWN) else 2)
+        for first in tries:
+            t = open_tab(W + "/busy")
+            titled(t, "/busy")
+            time.sleep(1 + 0.13 * (asked_for.count("/busy") % 7))
+            seen = asked_for.count(second[len(W):])
+            go(t, first)
+            time.sleep(0.25)
+            go(t, second)
+            if second.startswith(OWN):
+                ok = until(lambda: tab(t).get("title") == "WolfLite — settings", 6) and tab(t).get("url") == second
+            else:
+                ok = until(lambda: asked_for.count("/held-second") > seen, 6)
+                time.sleep(0.5)
+                ok = ok and tab(t).get("going_to") == second
+            if not ok: lost.append((first, tab(t)))
+            close_tab(t)
+        check(f"a busy page, sent elsewhere and then to {second}: that is where it goes", not lost, f"{len(lost)} of {len(tries)}: {lost[:1]}")
 
     other = W.replace("127.0.0.1", "localhost")
     for how in ("cancels", "stops", "asks"):

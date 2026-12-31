@@ -8,6 +8,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -24,7 +26,18 @@ struct View {
     shows: Shown,
     /// It is on the way to this one of WolfLite's own pages, and may be.
     sent_to: Option<String>,
+    /// WolfLite sent it here last, and the page's process, which may be busy, hasn't got to that
+    /// yet. What it says until then is about the way it was on before.
+    waits: Option<(u64, String)>,
+    /// That way has ended. WebKit then takes the new one for ended too, until it sets out.
+    ended: bool,
+    /// Another number each time it is sent somewhere, and each time it sets out.
+    step: u64,
+    news: Rc<dyn Fn(News)>,
 }
+
+/// How long it takes until a webview sets out for where it was sent, unless its page is busy.
+const SETS_OUT: Duration = Duration::from_secs(3);
 
 thread_local! {
     /// By the name of the webview. (A window that a website opened isn't in here: see
@@ -33,6 +46,7 @@ thread_local! {
     /// Requests that are being answered. (They have to stay on this thread.)
     static ASKED: RefCell<HashMap<u64, URISchemeRequest>> = RefCell::default();
     static REGISTERED: Cell<bool> = const { Cell::new(false) };
+    static STEPS: Cell<u64> = const { Cell::new(0) };
 }
 
 fn name_of(page: &WebView) -> usize {
@@ -44,15 +58,44 @@ fn name_of(page: &WebView) -> usize {
 /// what happens to it.
 pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle, shows: Shown, news: impl Fn(News) + 'static) {
     let page = webview.webview();
-    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), View { shows: shows.clone(), sent_to: own::path(first).map(|_| first.to_string()) }));
+    let news: Rc<dyn Fn(News)> = Rc::new(news);
+    let view = View { shows: shows.clone(), sent_to: own::path(first).map(|_| first.to_string()), waits: None, ended: false, step: 0, news: news.clone() };
+    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), view));
     let name = name_of(&page);
     shown_linux::follow(&page, shows, move |what| {
-        // It got where it was sent to, or it won't: a website that stayed may not go there now.
-        if matches!(what, News::Page(_) | News::Settled) {
-            VIEWS.with(|v| v.borrow_mut().get_mut(&name).map(|v| v.sent_to = None));
+        let (counts, still_to) = with(name, |v| {
+            if let News::Page(now) | News::Moved { now, .. } = what {
+                v.waits.take_if(|(_, to)| to == now); // (it is there already)
+            }
+            match what {
+                News::SetsOut => {
+                    v.step = next_step();
+                    v.ended = false;
+                    (true, None)
+                }
+                News::Settled if v.waits.is_some() || v.ended => {
+                    v.ended = true;
+                    (false, None)
+                }
+                // It got where it was sent to, or it won't: a website that stayed may not go there now.
+                News::Page(_) | News::Settled if v.waits.is_none() => {
+                    v.sent_to = None;
+                    v.ended = false;
+                    (true, None)
+                }
+                News::Page(_) | News::Moved { .. } => (true, v.waits.as_ref().map(|(_, to)| to.clone())),
+                _ => (true, None),
+            }
+        }).unwrap_or((true, None));
+        if counts {
+            news(what);
         }
-        news(what);
+        if let Some(to) = still_to {
+            news(News::StillTo(&to));
+        }
     });
+    // (Where it was sent went with the process.)
+    page.connect_web_process_terminated(move |_, _| give_up(name));
     page.connect_destroy(|page| {
         VIEWS.with(|v| v.borrow_mut().remove(&name_of(page)));
         let_go(page);
@@ -68,6 +111,32 @@ pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle, shows
     }
     let server = server.clone();
     context.register_uri_scheme(own::SCHEME, move |request| answer(request, &server));
+}
+
+fn with<R>(name: usize, f: impl FnOnce(&mut View) -> R) -> Option<R> {
+    VIEWS.with(|v| v.borrow_mut().get_mut(&name).map(f))
+}
+
+fn next_step() -> u64 {
+    STEPS.with(|s| s.replace(s.get() + 1)) + 1
+}
+
+/// It won't get to where it was sent.
+fn give_up(name: usize) {
+    let news = with(name, |v| {
+        (v.sent_to, v.waits, v.ended) = (None, None, false);
+        v.news.clone()
+    });
+    if let Some(news) = news {
+        news(News::Settled);
+    }
+}
+
+/// Has the page's process answer something that does nothing in the page. It does so in turn:
+/// by then it has got to all it was told before.
+fn once_there(page: &WebView, then: impl FnOnce(&WebView) + 'static) {
+    let p = page.downgrade();
+    page.can_execute_editing_command("Copy", gio::Cancellable::NONE, move |_| if let Some(page) = p.upgrade() { then(&page) });
 }
 
 /// A webview that is closed is to be freed. What wry does with the messages of its page holds on
@@ -92,14 +161,29 @@ pub fn shows_own(page: &WebView) -> bool {
     VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| own::path(&v.shows.borrow()).is_some()))
 }
 
-/// Shows one of WolfLite's own pages in a tab.
-pub fn send_to(webview: &wry::WebView, url: &str) {
-    VIEWS.with(|v| {
-        if let Some(v) = v.borrow_mut().get_mut(&name_of(&webview.webview())) {
-            v.sent_to = Some(url.to_string());
+/// Sends a tab to an address, which may be one of WolfLite's own pages.
+pub fn send_to(webview: &wry::WebView, url: &str) -> wry::Result<()> {
+    let page = webview.webview();
+    let (name, step) = (name_of(&page), next_step());
+    with(name, |v| v.sent_to = own::path(url).map(|_| url.to_string()));
+    webview.load_url(url)?;
+    let Some(to) = page.uri().filter(|_| page.is_loading()) else { return Ok(()) };
+    with(name, |v| v.waits = Some((step, to.into())));
+    once_there(&page, move |page| {
+        if with(name, |v| v.waits.take_if(|(s, _)| *s == step).map(|_| v.step = step)).flatten().is_none() {
+            return; // (it was sent elsewhere since)
         }
+        // The way before is over: what comes now is about this one. But if the page stops it at
+        // once, WebKit says nothing, and goes on calling it loading. (Or the page is only busy.)
+        let still = move || with(name, |v| v.step == step) == Some(true);
+        let page = page.downgrade();
+        glib::timeout_add_local_once(SETS_OUT, move || {
+            if let Some(page) = page.upgrade().filter(|_| still()) {
+                once_there(&page, move |_| if still() { give_up(name) });
+            }
+        });
     });
-    let _ = webview.load_url(url);
+    Ok(())
 }
 
 /// The page, or a frame in it, is about to go to an address of the scheme. May it? `again`: you

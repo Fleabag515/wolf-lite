@@ -8,7 +8,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gtk::prelude::*;
 use webkit2gtk::{BackForwardListExt, BackForwardListItemExt, LoadEvent, WebView, WebViewExt};
@@ -24,26 +23,21 @@ pub enum News<'a> {
     /// The page is the same, but its address isn't: a jump within it, or a script changed it.
     /// `loaded`: that was said already.
     Moved { before: &'a str, now: &'a str, loaded: bool },
+    /// It has set out for another page.
+    SetsOut,
     /// The webview isn't on the way to anywhere (any more).
     Settled,
-    /// It was sent somewhere and hasn't even set out. (If a page stops that early enough, WebKit
-    /// says nothing of it, and goes on calling it loading.)
-    Stuck,
+    /// It is still to go to this address, whatever was said before this. (scheme_linux.rs says so.)
+    StillTo(&'a str),
 }
-
-/// How long it takes at most until a webview sets out for where it was sent.
-const SETS_OUT: Duration = Duration::from_secs(3);
 
 /// Keeps `shown` up to date, and tells what happens.
 pub fn follow(page: &WebView, shown: Shown, news: impl Fn(News) + 'static) {
     let news = Rc::new(news);
-    let (s, n, fresh, late) = (shown.clone(), news.clone(), Rc::new(Cell::new(false)), news.clone());
+    let (s, n, fresh) = (shown.clone(), news.clone(), Rc::new(Cell::new(false)));
     let new = fresh.clone();
-    // (one more each time it is sent somewhere, and each time it sets out)
-    let step = Rc::new(Cell::new(0u32));
-    let steps = step.clone();
     page.connect_load_changed(move |page, event| match event {
-        LoadEvent::Started => steps.set(steps.get() + 1),
+        LoadEvent::Started => n(News::SetsOut),
         LoadEvent::Committed => {
             // (without an entry, a page is never taken for one of WolfLite's own)
             let now = entry(page).unwrap_or_else(|| page.uri().map(String::from).filter(|u| !crate::scheme_linux::is_scheme(u)).unwrap_or_default());
@@ -76,14 +70,7 @@ pub fn follow(page: &WebView, shown: Shown, news: impl Fn(News) + 'static) {
         }
     });
     let l = look.clone();
-    page.connect_uri_notify(move |page| {
-        l(page);
-        if page.is_loading() {
-            step.set(step.get() + 1);
-            let (now, step, late) = (step.get(), step.clone(), late.clone());
-            gtk::glib::timeout_add_local_once(SETS_OUT, move || if step.get() == now { late(News::Stuck) });
-        }
-    });
+    page.connect_uri_notify(move |page| l(page));
     // (Going back within a page: the address is that of the entry all the while, and only this
     // says that it got there.)
     let l = look.clone();
