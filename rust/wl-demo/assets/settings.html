@@ -619,13 +619,16 @@ $('save').onclick = async () => {
   if (location.hash === '#site-data') $('site-data').scrollIntoView();   // (from the History page)
   on.onchange = async () => show(await api('/api/site-data/set?on_close=' + (on.checked ? 1 : 0)));
   button.onclick = async () => {
-    if (!confirm("Clear cookies and site data of all websites? You will be signed out of websites, but where a small box asked you for the password only once WolfLite closes. Pages that are open are loaded again, so anything you typed there and did not send is lost. Bookmarks, history, add-ons and WolfLite's settings stay. This cannot be undone."
-      + (popups ? " Close small windows that websites opened, such as for signing in, first: WolfLite can't close those." : ''))) return;
+    if (!confirm("Clear cookies and site data of all websites? You will be signed out of websites. Sites that asked for your password in a small box of the browser stay signed in until WolfLite closes. Pages that are open are loaded again, so anything you typed there and did not send is lost. Bookmarks, history, add-ons and WolfLite's settings stay."
+      + (popups ? " Close small windows that websites opened, such as for signing in, first: WolfLite can't close those." : ' Small windows that websites opened, such as for signing in, are closed, and downloads that are running stop.')
+      + ' This cannot be undone.')) return;
     button.disabled = true;
     say(meta, 'Clearing');
     let r;
     try { r = await api('/api/site-data/clear'); } catch { r = { error: 'the app did not respond' }; }
-    say(meta, r.error ? 'Not cleared: ' + r.error : 'Cleared. You are signed out of websites, but where a small box asked you for the password only once WolfLite closes', r.error);
+    // (where the engine can't be told to drop what is under way, an answer may come after all is cleared)
+    const out = popups ? 'A website that was just sending something may still know you: to be sure, clear once more' : 'You are signed out of websites';
+    say(meta, r.error ? 'Not cleared: ' + r.error : `Cleared. ${out}. Sites that asked for your password in a small box of the browser stay signed in until WolfLite closes`, r.error);
     button.disabled = false;
     if (!r.error) show(await api('/api/site-data'));
   };

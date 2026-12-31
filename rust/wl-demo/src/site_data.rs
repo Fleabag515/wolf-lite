@@ -26,6 +26,8 @@ pub fn note_cleared(dir: &Path) -> std::io::Result<()> {
     std::fs::write(marker(dir), "")
 }
 
+/// How long the button waits for the engine. (The shell gives up a little earlier.)
+pub const PATIENCE: Duration = Duration::from_secs(30);
 const CLOSING: &str = "WolfLite is closing";
 
 impl Components {
@@ -84,7 +86,7 @@ impl Components {
         std::thread::sleep(Duration::from_millis(300));
         let (reply, cleared) = mpsc::channel();
         tx.send(ShellCommand::ClearSiteData { reply, again: false }).map_err(|_| CLOSING)?;
-        cleared.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|e| {
+        cleared.recv_timeout(PATIENCE).unwrap_or_else(|e| {
             Err(match e {
                 RecvTimeoutError::Timeout => "it took too long",
                 RecvTimeoutError::Disconnected => "the engine didn't answer",

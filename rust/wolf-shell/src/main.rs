@@ -628,7 +628,7 @@ fn main() {
         match event {
             Event::UserEvent(C::ClearAndEnd) if leaving => {
                 let ender = ender.clone();
-                site_data::clear(&wins[0].chrome, true, move |result| drop(ender.send_event(C::Cleared { result })));
+                site_data::clear(&wins[0].chrome, site_data::When::End, site_data::PATIENCE, move |result| drop(ender.send_event(C::Cleared { result })));
             }
             Event::UserEvent(C::Cleared { result: Ok(()) }) if leaving && site_data::TWICE && !cleared_once => {
                 cleared_once = true;
@@ -1742,9 +1742,12 @@ fn handle_command(
         #[cfg(not(windows))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::ClearSiteData { reply, again } => {
-            let proxy = state.proxy.clone();
-            site_data::clear(chrome, false, move |r| {
-                if site_data::TWICE && !again && r.is_ok() {
+            let (proxy, since) = (state.proxy.clone(), Instant::now());
+            site_data::clear(chrome, site_data::When::Button, site_data::PATIENCE, move |r| {
+                if since.elapsed() > site_data::PATIENCE {
+                    // (the pages are loaded again soon: not a second time now)
+                    let _ = reply.send(Err("it took too long".into()));
+                } else if site_data::TWICE && !again && r.is_ok() {
                     std::thread::spawn(move || {
                         std::thread::sleep(site_data::LATE_ANSWERS);
                         let _ = proxy.send_event(C::ClearSiteData { reply, again: true });
