@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use block2::Block;
 use objc2::rc::{Retained, Weak};
@@ -20,6 +21,9 @@ use objc2_web_kit::*;
 use wry::WebViewExtMacOS;
 
 use crate::popup_guard::Guard;
+
+/// So long a page is left alone after you had it stop asking, whatever it goes to.
+const QUIET: Duration = Duration::from_secs(10);
 
 pub struct Tab {
     pub guard: Rc<Guard>,
@@ -43,6 +47,18 @@ pub struct Ivars {
     under_way: Cell<bool>,
     /// The small window that this page has to itself.
     window: Option<Retained<NSWindow>>,
+    asked: Rc<Asked>,
+}
+
+/// What the page asked you (alert, confirm, prompt).
+#[derive(Default)]
+struct Asked {
+    /// It did, and when that was last answered.
+    before: Cell<bool>,
+    last: Cell<Option<Instant>>,
+    /// It is not to ask any more, and since when.
+    stop: Cell<bool>,
+    stopped: Cell<Option<Instant>>,
 }
 
 declare_class!(
@@ -98,6 +114,8 @@ declare_class!(
             let i = self.ivars();
             i.under_way.set(false);
             i.shown.replace(address(page));
+            i.asked.before.set(false);
+            i.asked.stop.set(false);
             if let Some(w) = &i.window {
                 w.setTitle(&NSString::from_str(&site(&address(page))));
             }
@@ -153,19 +171,19 @@ declare_class!(
         #[method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:)]
         fn alert(&self, page: &WKWebView, text: &NSString, from: &WKFrameInfo, done: &Block<dyn Fn()>) {
             let done = done.copy();
-            crate::app_macos::ask(page, &says(from), &text.to_string(), None, false, move |_, _| done.call(()));
+            self.ask(page, from, text, None, false, move |_, _| done.call(()));
         }
 
         #[method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:)]
         fn confirm(&self, page: &WKWebView, text: &NSString, from: &WKFrameInfo, done: &Block<dyn Fn(Bool)>) {
             let done = done.copy();
-            crate::app_macos::ask(page, &says(from), &text.to_string(), None, true, move |yes, _| done.call((Bool::new(yes),)));
+            self.ask(page, from, text, None, true, move |yes, _| done.call((Bool::new(yes),)));
         }
 
         #[method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:)]
         fn prompt(&self, page: &WKWebView, text: &NSString, usual: Option<&NSString>, from: &WKFrameInfo, done: &Block<dyn Fn(*mut NSString)>) {
             let done = done.copy();
-            crate::app_macos::ask(page, &says(from), &text.to_string(), Some(usual.map(|t| t.to_string()).unwrap_or_default()), true, move |yes, typed| {
+            self.ask(page, from, text, Some(usual.map(|t| t.to_string()).unwrap_or_default()), true, move |yes, typed| {
                 let typed = NSString::from_str(&typed);
                 done.call((if yes { Retained::as_ptr(&typed).cast_mut() } else { std::ptr::null_mut() },));
             });
@@ -203,12 +221,33 @@ thread_local! {
 
 impl Delegate {
     fn new(mtm: MainThreadMarker, tab: Option<Rc<Tab>>, wry: Option<(Weak<NSObject>, Weak<NSObject>)>, window: Option<Retained<NSWindow>>) -> Retained<Self> {
-        let this = mtm.alloc::<Delegate>().set_ivars(Ivars { tab, wry, shown: RefCell::default(), under_way: Cell::new(false), window });
+        let this = mtm.alloc::<Delegate>().set_ivars(Ivars { tab, wry, shown: RefCell::default(), under_way: Cell::new(false), window, asked: Rc::default() });
         unsafe { msg_send_id![super(this), init] }
     }
 
     fn wry(&self) -> Option<Retained<NSObject>> {
         self.ivars().wry.as_ref()?.0.load()
+    }
+
+    /// Asks you what the page wants to know, unless it is in the background or was told to stop.
+    /// From the second time on you can have it stop: it could keep you from closing it, else.
+    fn ask(&self, page: &WKWebView, from: &WKFrameInfo, text: &NSString, field: Option<String>, can_refuse: bool, done: impl Fn(bool, String) + 'static) {
+        let asked = self.ivars().asked.clone();
+        let lately = |t: &Cell<Option<Instant>>| t.get().is_some_and(|t| t.elapsed() < QUIET);
+        if asked.stop.get() || lately(&asked.stopped) || unsafe { page.isHiddenOrHasHiddenAncestor() } {
+            return done(false, String::new());
+        }
+        // (A page that asks and then loads itself again is asking again, too.)
+        let ours = self.ivars().tab.is_none() || crate::own_page(&self.ivars().shown.borrow()).is_some();
+        let can_stop = !ours && (asked.before.replace(true) || lately(&asked.last));
+        crate::app_macos::ask(page, &says(from), &text.to_string(), field, can_refuse, can_stop, move |yes, typed, stop| {
+            asked.last.set(Some(Instant::now()));
+            if stop {
+                asked.stop.set(true);
+                asked.stopped.set(Some(Instant::now()));
+            }
+            done(yes, typed);
+        });
     }
 
     fn window_for(&self, how: &WKWebViewConfiguration, action: &WKNavigationAction, looks: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
@@ -244,7 +283,9 @@ impl Delegate {
             return if i.wry.is_some() { May::Download } else { May::Cancel };
         }
         if link && ["mailto:", "tel:"].iter().any(|s| to.starts_with(s)) {
-            if let Some(url) = unsafe { action.request().URL() } {
+            // (A script can click a link, too. And what is clicked in a small window isn't known.)
+            let clicked = i.window.is_none() && tab.guard.may_open_program();
+            if let Some(url) = unsafe { action.request().URL() }.filter(|_| clicked) {
                 crate::app_macos::open_elsewhere(&url);
             }
             return May::Cancel;

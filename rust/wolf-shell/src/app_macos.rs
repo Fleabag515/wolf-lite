@@ -188,12 +188,12 @@ pub fn open_elsewhere(url: &objc2_foundation::NSURL) {
 }
 
 /// An alert for `page` in the window it is in. `done` hears whether the first button was
-/// pressed, and what was typed.
-pub fn ask(page: &objc2_web_kit::WKWebView, title: &str, text: &str, field: Option<String>, can_refuse: bool, done: impl Fn(bool, String) + 'static) {
+/// pressed, what was typed, and whether the page is to stop asking (a button if `can_stop`).
+pub fn ask(page: &objc2_web_kit::WKWebView, title: &str, text: &str, field: Option<String>, can_refuse: bool, can_stop: bool, done: impl Fn(bool, String, bool) + 'static) {
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField};
     use objc2_foundation::{NSRect, NSSize};
-    let (Some(mtm), Some(window)) = (MainThreadMarker::new(), page.window()) else { return done(false, String::new()) };
-    let s = |t: &str| NSString::from_str(&t.chars().take(4000).collect::<String>());
+    let (Some(mtm), Some(window)) = (MainThreadMarker::new(), page.window()) else { return done(false, String::new(), false) };
+    let s = |t: &str| NSString::from_str(&short(t));
     unsafe {
         let alert: Retained<NSAlert> = NSAlert::new(mtm);
         alert.setMessageText(&s(title));
@@ -202,15 +202,34 @@ pub fn ask(page: &objc2_web_kit::WKWebView, title: &str, text: &str, field: Opti
         if can_refuse {
             alert.addButtonWithTitle(&s("Cancel"));
         }
+        if can_stop {
+            alert.addButtonWithTitle(&s("Don't let this page ask again"));
+        }
+        let stop = NSAlertFirstButtonReturn + 1 + can_refuse as isize;
+        // (Cmd+Q works all the same.)
+        alert.window().setPreventsApplicationTerminationWhenModal(false);
         let field = field.map(|t| {
             let f = NSTextField::textFieldWithString(&s(&t), mtm);
             f.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0)));
             alert.setAccessoryView(Some(&f));
             f
         });
-        let ended = RcBlock::new(move |button| done(button == NSAlertFirstButtonReturn, field.as_ref().map(|f| f.stringValue().to_string()).unwrap_or_default()));
+        let ended = RcBlock::new(move |button| done(button == NSAlertFirstButtonReturn, field.as_ref().map(|f| f.stringValue().to_string()).unwrap_or_default(), button == stop));
         alert.beginSheetModalForWindow_completionHandler(&window, Some(&ended));
     }
+}
+
+/// As much of a page's text as leaves the buttons on the screen.
+fn short(text: &str) -> String {
+    let (mut lines, mut out) = (1, String::new());
+    for (n, c) in text.chars().enumerate() {
+        lines += matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}') as u32;
+        if n == 1000 || lines > 20 {
+            return out + "…";
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -226,6 +245,13 @@ mod tests {
         for (c, cmd, ctrl, option) in [('t', false, false, false), ('t', false, true, false), ('t', true, false, true), ('c', true, false, false), ('q', true, false, false), ('\u{f700}', true, false, false), ('\t', false, false, false)] {
             assert_eq!(key(c, cmd, ctrl, false, option), None, "{c:?}");
         }
+    }
+
+    #[test]
+    fn a_long_question_is_cut_off() {
+        assert_eq!((short(""), short("a\nb")), (String::new(), "a\nb".into()));
+        assert_eq!(short(&"é".repeat(5000)), "é".repeat(1000) + "…");
+        assert_eq!(short(&"\u{2028}".repeat(5000)).chars().count(), 20);
     }
 
     #[test]
