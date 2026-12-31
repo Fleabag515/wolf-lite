@@ -402,7 +402,10 @@ def signalled(name, number, group=False):
     family = w.family(app.pid)
     need("no engine processes", len(family) > 2)
     late = f"{W}/late-{name}"
-    need("no new tab", w.new_tab(late))
+    tab = need("no new tab", w.new_tab(late))
+    # (Not while its engine process is being started: if the signal is for all, as Ctrl+C in a terminal is, that
+    # one dies at once, and WebKit then ends the whole program itself: "Spawned process died immediately".)
+    need("the new tab does not load", until(lambda: w.tab(tab).get("title") == "late-" + name, 15, 0.02))
     (os.killpg if group else os.kill)(app.pid, number)
     code = code_of(app, 15)
     check(f"{name}: it ends", code is not None)
