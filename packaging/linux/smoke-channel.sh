@@ -51,11 +51,17 @@ all_on() {
   check "$W: each address is open once" [ "$(curl -s "http://127.0.0.1:$P/api/tabs" | grep -o "\"url\":\"https://five.invalid/$P-[1-5]" | sort -u | wc -l)" = 5 ]
 
   # A private window, and what it asks the one it was opened from
+  check "$W: a search engine is chosen" has "$P" "/api/search/setting/set?engine=brave" '"engine":"brave"'
   timeout 20 "$BIN" --private-window https://private.invalid/ > /dev/null 2>&1
   until_ok 40 one_private && ok "$W: a private window opens" || { bad "$W: no private window"; return; }
   local A Q; A=$(privates); until_ok 40 test -n "$(port_of "$A")"; sleep 1; Q=$(port_of "$A")
   check "$W: with the address" until_ok 40 has "$Q" /api/tabs private.invalid
   check "$W: that only it knows" bash -c "! curl -s http://127.0.0.1:$P/api/tabs | grep -q private.invalid"
+  check "$W: it has the search engine you chose" has "$Q" /api/search/setting '"engine":"brave"'
+  check "$W: another one chosen in it" has "$Q" "/api/search/setting/set?engine=google" '"engine":"google"'
+  check "$W: counts there" has "$Q" /api/search/setting '"engine":"google"'
+  check "$W: but not in the one it was opened from" has "$P" /api/search/setting '"engine":"brave"'
+  check "$W: and isn't saved" grep -q '"search_engine": "brave"' "$WOLFLITE_DATA_DIR/settings.json"
   check "$W: a bookmark made in it" has "$Q" "/api/bookmarks/add?title=Kept&url=https%3A%2F%2Fkept.invalid%2F$P" '"ok":true'
   check "$W: is there in the one it was opened from" has "$P" "/api/bookmarks/check?url=https%3A%2F%2Fkept.invalid%2F$P" '"bookmarked":true'
 

@@ -266,11 +266,10 @@ try:
     time.sleep(1)
 
     saved = lambda: json.load(open(DATA + "/settings.json"))["youtube"]["block_ads"] if os.path.exists(DATA + "/settings.json") else True
-    settings = open_tab(OWN + "/settings")
+    settings = open_tab(OWN + "/settings#youtube")
     titled(settings, "WolfLite — settings")
     time.sleep(1.2)
-    click(640, 170)
-    x("key", "--delay", "40", *["Tab"] * 13, "space")  # ("Block ads" on YouTube: clicking it would depend on the fonts)
+    x("key", "--delay", "40", "Tab", "space")  # (the first switch there, "Remove ads": clicking it would depend on the fonts)
     check("a switch in Settings is saved (POST)", until(lambda: saved() is False))
     settings = open_tab(OWN + "/settings")
     titled(settings, "WolfLite — settings")
@@ -287,6 +286,17 @@ try:
     check("an address typed on the start page opens", until(lambda: front().get("url") == W + "/typed"), front())
     x("key", "ctrl+d")
     check("Ctrl+D: the toolbar makes a bookmark", until(lambda: W + "/typed" in marks()), marks())
+
+    engine = lambda q="": api("/api/search/setting" + (q and "/set?" + q))
+    check("searches go to DuckDuckGo until you choose", engine().get("engine") == "duckduckgo", engine())
+    engine("engine=brave")
+    check("the search engine is saved", json.load(open(DATA + "/settings.json")).get("search_engine") == "brave")
+    d = engine("engine=custom&custom=" + quote("http://search.invalid/?q=%s", safe=""))
+    check("one of your own needs https", "https://" in (d.get("error") or "") and engine().get("engine") == "brave", d)
+    engine("engine=custom&custom=" + quote("https://search.invalid/find?q=%s", safe=""))
+    d = api("/api/search?q=" + quote("a&b #1 100% c++", safe=""))
+    check("a search with it, encoded", d.get("url") == "https://search.invalid/find?q=a%26b%20%231%20100%25%20c%2B%2B", d)
+    engine("engine=duckduckgo")
 
     before = look("900x36+0+2", "rgb:-")
     behind = open_tab(W + "/polled")

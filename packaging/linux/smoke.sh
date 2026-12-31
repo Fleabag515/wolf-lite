@@ -4,6 +4,7 @@
 # Starts the shell, drives it through its API (which only answers over HTTP because of
 # WOLFLITE_TEST_HTTP) and reports every check
 # (it does not stop at the first failure, so one run shows the whole picture).
+# Needs xdotool, ImageMagick and python3.
 # CI-only env tweaks are set here, not in the shipped binary.
 set -u
 BIN=$1; SHOT=$2; API=http://127.0.0.1:8090
@@ -17,6 +18,9 @@ bad()  { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
 tabs() { curl -s $API/api/tabs; }
 wait_for() { # wait_for <seconds> <grep-pattern>: poll /api/tabs
   for i in $(seq 1 "$1"); do tabs | grep -q "$2" && return 0; sleep 1; done; return 1; }
+front() { tabs | python3 -c 'import json,sys; print(next((t["url"]+" "+t["title"] for t in json.load(sys.stdin)["tabs"] if t["active"]),""))'; }
+front_at() { # front_at <what> <address>: the tab in front gets there
+  for i in $(seq 1 50); do [[ "$(front)" == "$2 "* ]] && { ok "$1"; return; }; sleep 0.5; done; bad "$1 (at $(front))"; }
 
 "$BIN" > shell.log 2>&1 &
 PID=$!
@@ -32,6 +36,23 @@ curl -sf "$API/api/tabs/new?url=https://example.com" >/dev/null
 wait_for 25 '"url":"https://example.com' && ok "external page URL reported by the native load handler" || bad "external page never reported as loaded"
 # 3. ...and its title?
 wait_for 10 "Example Domain" && ok "external page title reported" || bad "external page title missing"
+
+# 3b. A search goes to the search engine you chose, with exactly what you typed.
+curl -s "$API/api/search/setting/set?engine=custom&custom=https%3A%2F%2Fexample.com%2F%3Fq%3D%25s" | grep -q '"error":null' && ok "a search engine of your own" || bad "a search engine of your own"
+ID=$(curl -s "$API/api/tabs/new?url=https://example.com/?before" | grep -o '"tab_id":[0-9]*' | cut -d: -f2)
+front_at "a site before the start page" "https://example.com/?before"
+sleep 2  # (until its title is there, and its place in the tab's history)
+curl -s "$API/api/tabs/navigate?id=$ID&url=wolf://localhost/start" >/dev/null
+for i in $(seq 1 50); do [ "$(front)" = "wolf://localhost/start WolfLite start" ] && break; sleep 0.5; done; sleep 1
+xdotool mousemove 800 346 click 1; sleep 0.5
+xdotool type --delay 60 "wolf lite"; sleep 0.5; xdotool key Return
+front_at "a search from the start page" "https://example.com/?q=wolf%20lite"
+sleep 1; curl -s "$API/api/tabs/action?action=back" >/dev/null
+front_at "back is the start page again" "wolf://localhost/start"
+sleep 1; xdotool key ctrl+l; sleep 0.7
+xdotool type --delay 60 "a&b #1 100% c++"; sleep 0.5; xdotool key Return
+front_at "a search from the address bar" "https://example.com/?q=a%26b%20%231%20100%25%20c%2B%2B"
+curl -s "$API/api/search/setting/set?engine=duckduckgo" >/dev/null
 
 # 4. Web-page protections (wave 1): a "web page" (cross-site headers) must be refused here too.
 #    (What a real website can do is in smoke-scheme.py.)
