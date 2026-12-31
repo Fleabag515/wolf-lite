@@ -91,6 +91,25 @@ pub fn channel_args(instead: bool) -> Vec<String> {
     [arg("--opener-channel", opener), arg("--instead-channel", instead)].into_iter().flatten().flatten().collect()
 }
 
+/// The keys for the ports of those two, for as far as they have no channel. (In the environment and
+/// not among the arguments, which are for anybody to see.)
+pub fn keys_for(instead: bool) -> Vec<(&'static str, String)> {
+    use wl_demo::own::{key, key_of, OPENER, REPLACED};
+    let mut keys = Vec::new();
+    if cfg!(target_os = "linux") {
+        return keys; // (no port)
+    }
+    if wl_demo::is_private() {
+        keys.extend(key_of(OPENER).map(|k| (OPENER, k.to_string())));
+    } else if channel().is_none() {
+        keys.push((OPENER, key().to_string()));
+    }
+    if instead && channel().is_none() {
+        keys.push((REPLACED, key().to_string()));
+    }
+    keys
+}
+
 /// Only a program that was just started may come to the front, and may pass that on.
 fn let_it_come_to_the_front() {
     #[cfg(windows)]
@@ -167,6 +186,15 @@ mod tests {
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "http://a.test/ --tor", "chrome-extension://abc/x.html"] {
             assert_eq!(ask(&["w", bad]).url, None, "{bad}");
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_private_window_gets_the_key_of_one_that_has_no_channel() {
+        use wl_demo::own::{key, OPENER, REPLACED};
+        // (no test here opens a channel)
+        assert_eq!(keys_for(false), [(OPENER, key().to_string())]);
+        assert_eq!(keys_for(true), [(OPENER, key().to_string()), (REPLACED, key().to_string())]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 name: shell-windows
 # Starts the real WolfLite on Windows and drives it (packaging/windows/smoke.ps1), then installs
-# and uninstalls it (test-install.ps1).
+# and uninstalls it (test-install.ps1), and tries add-ons in private windows (smoke-private.py).
 #
 # To run this for a branch without a pull request, push it to wintest/NAME as well:
 #   git push origin HEAD:refs/heads/wintest/NAME
@@ -69,6 +69,11 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
+
+      - name: Add-ons in private windows (only the allowed one, and only for as long)
+        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
+        timeout-minutes: 15
+        run: python packaging/windows/smoke-private.py rust/target/release/wolf-shell.exe
 
       - name: Upload what it printed, its small data files and pictures of the desktop
         if: always()

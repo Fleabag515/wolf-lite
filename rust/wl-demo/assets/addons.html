@@ -106,7 +106,7 @@ function pic(src) {
 }
 const people = (n) => n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0', '') + ' million people' : n >= 1000 ? Math.round(n / 1000) + ',000 people' : n + ' people';
 
-const IN_PRIVATE = 'It can then see and change the pages you open there. What it stores itself, which can include those pages, stays on this computer after the window closes, until you turn this off or remove it. While any add-on is allowed, private pages are also on disk until the last private window closes. An update turns this off again. Never in a window that hides your address.';
+const IN_PRIVATE = 'It can then see and change the pages you open there. What it stores itself, which can include those pages, stays on this computer after the window closes, until you turn this off or remove it. Add-ons run in only one private window at a time: any other one you open next to it has no add-ons, and sign-ins of its own. While any add-on is allowed, private pages are also on disk until the last private window closes. An update turns this off again. Never in a window that hides your address.';
 let mine = [];
 /* ------------------------------------------------------------ the ones you have */
 async function loadMine() {
@@ -131,7 +131,7 @@ async function loadMine() {
       else {
         if (a.private_for && !a.in_private) says(`Updated to ${a.version}, so it is off in private windows again.`);
         says(IN_PRIVATE);
-        if (a.in_private) says('Starts once all open private windows are closed, and runs in one at a time: others you open next to that one have no add-ons, and other sign-ins. Turning it off reloads the pages open there.');
+        if (a.in_private) says('Starts once all open private windows are closed. Turning it off reloads the pages open there.');
       }
       main.append(l);
     }
