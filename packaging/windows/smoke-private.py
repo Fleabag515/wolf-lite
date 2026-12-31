@@ -321,7 +321,7 @@ try:
     control = until(lambda: next((s["asked"] for s in said if s.get("asked")), None), 40) or {}
     got = lambda how: control.get(f"{how} localhost/api/tabs", "")
     check("the probe reads what it is let read, with the headers it wants", "CONTROL" in got("plain") and "same-origin" in got("rewritten") and "none sent" in got("removed"), control)
-    check("the engine keeps add-ons away from 127.0.0.1", not [k for k, v in control.items() if " 127." in k and "CONTROL" in v], control)
+    check("the engine lets no add-on hide from 127.0.0.1 who is asking", all('"cross-site"' in v for k, v in control.items() if " 127." in k), control)
 
     listed = {a["key"]: a for a in normal.api("/api/addons").get("addons", [])}
     check("one that can ask for downloads later can't be allowed", bool(listed["ch-opt"].get("private_no")) and "error" in normal.api("/api/addons/private?key=ch-opt&on=1"), listed)
