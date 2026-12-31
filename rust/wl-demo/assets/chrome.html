@@ -120,6 +120,8 @@
   .omni-view b { color: var(--text); font-weight: var(--fw-regular); }
   .omni.has-view:not(:focus-within) .omni-view { display: flex; }
   #star { width: 28px; height: 28px; margin-right: 2px; border-radius: var(--radius-full); }
+  #zoombtn { flex: 0 0 auto; height: 22px; margin-right: 6px; padding: 0 8px; border: 0; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent); font: var(--fw-medium) var(--fs-xs)/1 var(--font-sans); font-variant-numeric: tabular-nums; cursor: pointer; }
+  #zoombtn:hover { background: var(--accent-soft-2); }
   #star.starred { color: var(--accent); }
   #bar :is(#star, #marksbtn).drop { color: var(--accent); background: var(--accent-soft-2); }   /* a tab is over it */
 
@@ -284,6 +286,7 @@
         <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address and search">
         <div class="omni-view" id="urlview"></div>
       </div>
+      <button id="zoombtn" hidden></button>
       <button class="btn-icon" id="star" title="Bookmark this page" aria-label="Bookmark this page"><svg class="icon"><use id="staricon" href="/icons.svg#star"/></svg></button>
     </div>
     <button id="popbtn" aria-label="What was blocked on this page" aria-expanded="false"><svg class="icon icon-sm"><use href="/icons.svg#shield"/></svg><span id="poptxt"></span></button>
@@ -595,6 +598,7 @@ function show(d) {
   $('splitbtn').classList.toggle('is-on', sp);
   $('splitbtn').setAttribute('aria-pressed', sp);
   $('splitbtn').title = sp ? 'Exit split view' : (tabs.length > 1 ? 'Split view' : 'Split view (open a second tab first)');
+  showZoom(d.zoom);
   showDim(d.dim);
   showPop(d.popup);
   showUpd(d.update);
@@ -608,6 +612,17 @@ const again = () => { if (state) show(state); };
     catch { await new Promise(r => setTimeout(r, 300)); }
   }
 })();
+
+/* ------------------------------------------------------------- zoom */
+function showZoom(p) {
+  const b = $('zoombtn');
+  b.hidden = !p || p === 100;
+  if (b.hidden) return;
+  b.textContent = p + '%';
+  b.title = `Zoomed to ${p}%. Click for 100% (Ctrl+0)`;
+  b.setAttribute('aria-label', `Zoom ${p}%, back to 100%`);
+}
+$('zoombtn').onclick = () => api('/api/zoom/step?by=0');
 
 /* ------------------------------------------------------------- dim bright pages */
 let dimWant = null, dimSending = false, dimDragging = false;
@@ -1342,7 +1357,8 @@ document.addEventListener('mousedown', (e) => {
 /* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+Shift+T, Ctrl+W and
    Ctrl+L before the page does and calls __wlShortcut with the letter (or "reopen"), and so
    for Ctrl+D (bookmark), Ctrl+Shift+B (the bookmarks bar), Ctrl+N (a new window),
-   Ctrl+M (mute the tab; "m:ID" is that one, in split view) and Ctrl+Shift+N or P (a private window). */
+   Ctrl+M (mute the tab; "m:ID" is that one, in split view) and Ctrl+Shift+N or P (a private window).
+   Ctrl and +, - or 0 (zoom) come here only while the toolbar has the focus, and on Linux not even then. */
 const newWindow = () => api('/api/window/new');
 const goPrivate = (url = '') => api('/api/window/private?url=' + encodeURIComponent(url));
 function shortcut(k) {
@@ -1367,6 +1383,8 @@ window.__wlShortcut = shortcut;
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'm' && e.repeat && e.ctrlKey && !e.altKey && !e.shiftKey) return e.preventDefault();   // (held down: once)
+  const by = { '+': 1, '=': 1, '-': -1, '0': 0 }[e.key];
+  if (e.ctrlKey && !e.altKey && by !== undefined) { e.preventDefault(); api('/api/zoom/step?by=' + by); return; }
   if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape') menuOf ? closeMenu(false) : setShelf(null);

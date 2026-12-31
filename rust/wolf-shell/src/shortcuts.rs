@@ -25,6 +25,20 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
     }
 }
 
+/// The zoom step a key in a page stands for (`vk`: a Windows virtual-key code).
+#[cfg(any(windows, test))]
+pub fn zoom_key(vk: u32, ctrl: bool, alt: bool) -> Option<i8> {
+    if !ctrl || alt {
+        return None;
+    }
+    match vk {
+        0xBB | 0x6B => Some(1),  // +, and that of the number pad
+        0xBD | 0x6D => Some(-1), // -
+        0x30 | 0x60 => Some(0),  // 0
+        _ => None,
+    }
+}
+
 /// Linux: keys for the page that WebKitGTK leaves to the browser. (WebView2 has its own.)
 #[cfg(target_os = "linux")]
 fn for_the_page(e: &gtk::gdk::EventKey) -> Option<&'static str> {
@@ -72,6 +86,14 @@ pub fn install(window: &gtk::ApplicationWindow, proxy: crate::Teller) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_keys() {
+        assert_eq!([0xBB, 0x6B, 0xBD, 0x6D, 0x30, 0x60, 0x31].map(|vk| zoom_key(vk, true, false)), [Some(1), Some(1), Some(-1), Some(-1), Some(0), Some(0), None]);
+        for vk in [0xBB, 0x6B, 0xBD, 0x6D, 0x30, 0x60] {
+            assert_eq!((zoom_key(vk, false, false), zoom_key(vk, true, true)), (None, None), "{vk:x}");
+        }
+    }
 
     #[test]
     fn the_toolbars_shortcuts_work_in_pages_and_nothing_else_is_taken() {

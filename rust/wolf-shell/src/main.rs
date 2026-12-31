@@ -656,7 +656,7 @@ fn main() {
                 }
             }
             // The settings hold for all windows ...
-            Event::UserEvent(cmd @ (C::Dim { .. } | C::YouTube { .. } | C::Theme { .. })) => {
+            Event::UserEvent(cmd @ (C::Dim { .. } | C::Zoom { .. } | C::YouTube { .. } | C::Theme { .. })) => {
                 for w in &mut wins {
                     w.run(cmd.clone());
                 }
@@ -985,6 +985,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             .with_url(url)
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
+            .with_hotkeys_zoom(true) // (Windows: Ctrl and the wheel, see tab_events.rs)
             .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
             .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs)
@@ -997,6 +998,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         window,
         &state.container,
     )?;
+    let _ = webview.zoom(state.server.zoom_for(url) as f64 / 100.0); // (right from the first paint)
     if !sound.install(&webview) {
         state.server.no_mute();
     }
@@ -1005,14 +1007,14 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         // A page that changed its own address (YouTube going to the next video) counts as a
         // visit; a jump within the page only changes the tab's address.
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
-        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
+        tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), Some(state.server.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit));
         blocking::install(&webview, state.server.blocker());
     }
     #[cfg(target_os = "linux")]
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, guard.clone(), sound, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, guard.clone(), sound, state.server.clone(), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
     }
     Ok((webview, guard))
@@ -1436,18 +1438,33 @@ fn handle_command(
             }
         }
 
+        // Each page is set to the level of the site it is on now. (There may be others by the
+        // time this comes.)
+        C::Zoom { site } => {
+            for e in tabs.values().chain(&state.spare) {
+                let url = e.webview.url().unwrap_or_default();
+                if state.server.zoom_site(&url) == site {
+                    let _ = e.webview.zoom(state.server.zoom_for(&url) as f64 / 100.0);
+                }
+            }
+        }
+
         #[cfg(target_os = "linux")]
         C::Shortcut { key } if key.starts_with("page:") => {
             use webkit2gtk::WebViewExt;
             use wry::WebViewExtUnix;
             let Some(e) = tabs.get(&state.active) else { return };
             let page = e.webview.webview();
-            let zoom = |by: f64| page.set_zoom_level((page.zoom_level() * by).clamp(0.3, 5.0));
+            let zoom = |by: i8| {
+                // (the pane you are in)
+                let right = state.split_right.and_then(|id| tabs.get(&id)).map(|e| e.webview.webview()).filter(|p| gtk::prelude::WidgetExt::is_focus(p));
+                state.server.zoom_step(&right.as_ref().unwrap_or(&page).uri().unwrap_or_default(), by);
+            };
             match &key[5..] {
                 "reload" => page.reload(),
-                "bigger" => zoom(1.1),
-                "smaller" => zoom(1.0 / 1.1),
-                "usual" => page.set_zoom_level(1.0),
+                "bigger" => zoom(1),
+                "smaller" => zoom(-1),
+                "usual" => zoom(0),
                 "back" => page.go_back(),
                 "forward" => page.go_forward(),
                 "print" => drop(e.webview.print()),
@@ -1577,7 +1594,7 @@ fn handle_command(
                 Ok(webview) => {
                     addons::close_when_left(&webview, state.proxy.clone());
                     let (win, server) = (state.id, state.server.clone());
-                    tab_events::install(&webview, 0, state.proxy.clone(), None, move |url| server.open_in_new_tab(win, url), |_, _| {});
+                    tab_events::install(&webview, 0, state.proxy.clone(), None, None, move |url| server.open_in_new_tab(win, url), |_, _| {});
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }

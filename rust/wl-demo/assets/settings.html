@@ -220,6 +220,13 @@
       </div>
       <label class="switch"><input type="checkbox" id="dim-media"><span class="slider"></span></label>
     </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Zoom</div>
+        <div class="list-row-meta" id="zoom-meta"></div>
+      </div>
+    </div>
+    <ul class="exceptions" id="zoom-sites"></ul>
   </div>
 
   <h2 class="overline" id="youtube">YouTube</h2>
@@ -604,6 +611,28 @@ $('save').onclick = async () => {
   };
   show(await api('/api/popups'));
   on.onchange = () => set('on=' + (on.checked ? 1 : 0));
+})();
+
+// Zoom
+(async () => {
+  const show = (d) => {
+    $('zoom-meta').textContent = 'Ctrl and + or -, or Ctrl and the mouse wheel, make a site bigger or smaller. ' + (d.private
+      ? 'A private window forgets it when it closes'
+      : 'WolfLite remembers it for each site, also after it closes. Ctrl+0 goes back to 100% and forgets it');
+    $('zoom-sites').replaceChildren(...d.sites.map(({ site, percent }) => {
+      const li = document.createElement('li'), name = document.createElement('span'), size = document.createElement('span'), del = document.createElement('button');
+      const shown = site === d.own ? "WolfLite's own pages" : site;
+      name.textContent = shown;
+      name.style.cssText = 'flex: 1; min-width: 0; overflow-wrap: anywhere';
+      size.className = 'num';
+      size.textContent = percent + '%';
+      del.className = 'secondary'; del.dataset.del = site; del.title = 'Remove'; del.setAttribute('aria-label', 'Remove ' + shown);
+      del.onclick = async () => show(await api('/api/zoom/forget?site=' + encodeURIComponent(site)));
+      li.append(name, size, del);
+      return li;
+    }));
+  };
+  show(await api('/api/zoom'));
 })();
 
 // Tabs from last time

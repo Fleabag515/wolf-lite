@@ -25,6 +25,7 @@ pub mod search;
 pub mod suggest;
 pub mod tabs;
 pub mod tor;
+pub mod zoom;
 use wl_sponsorblock::{
     active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
     SegmentCache, SkipConfig, DEFAULT_PREFIX_CHARS,
@@ -412,6 +413,8 @@ pub enum ShellCommand {
     /// Page dimming level in percent for every tab (0 = off), and whether images
     /// and video are dimmed too.
     Dim { level: u8, media: bool },
+    /// The pages of this site have another size now (all windows). See `ServerHandle::zoom_for`.
+    Zoom { site: String },
     /// Back / forward / reload the given tab (sent natively, never through the page).
     TabAction { tab_id: u64, action: String },
     /// Mute the tab's page, or let it be heard again.
@@ -612,6 +615,8 @@ pub struct Components {
     /// YouTube videos played this session, most recent first.
     pub watched: Mutex<Vec<Watched>>,
     pub settings: Mutex<Settings>,
+    /// How big the pages of each site are. (Never held together with another lock here.)
+    zoom: Mutex<zoom::Levels>,
     /// Open tabs (chrome UI state); the native shell owns the webviews.
     pub tabs: Mutex<Vec<TabInfo>>,
     pub next_tab_id: Mutex<u64>,
@@ -736,6 +741,7 @@ impl Components {
             history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start"), &old_ports) }),
             watched: Mutex::new(watched),
             settings: Mutex::new(settings),
+            zoom: Mutex::new(if is_private() { Default::default() } else { zoom::Levels::load() }),
             next_tab_id: Mutex::new(open.len() as u64),
             tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
@@ -767,6 +773,7 @@ impl Components {
                 let Some(c) = c.upgrade() else { break };
                 c.save_tabs(false);
                 c.save_visits(false);
+                c.save_zoom(false);
             });
             // Background update check: shortly after start, then at most daily.
             let c = Arc::clone(&comps);
@@ -1085,9 +1092,63 @@ impl Components {
         self.news.1.notify_all();
     }
 
+    /// What the size of the page at `url` is kept under.
+    fn zoom_site(&self, url: &str) -> String {
+        zoom::site(url, self.start_url.trim_end_matches("start"))
+    }
+    /// How big it is shown, in percent.
+    fn zoom_for(&self, url: &str) -> u16 {
+        self.zoom.lock().unwrap().of(&self.zoom_site(url))
+    }
+    /// The shell is told which site, not how big: it asks when it is about to set it, for the
+    /// page that is there by then. It is told even if nothing changed, which puts a page right
+    /// that isn't as big as it should be.
+    fn zoom_changed(&self, site: String) {
+        if let Some(tx) = &self.shell_tx {
+            let _ = tx.send(ShellCommand::Zoom { site });
+        }
+        self.touch();
+    }
+    fn zoom_set(&self, site: &str, percent: u16) {
+        self.zoom.lock().unwrap().set(site, percent);
+        self.zoom_changed(site.to_string());
+    }
+    /// One step bigger (by > 0) or smaller, or (0) back to 100%, for the site of the page at `url`.
+    fn zoom_step(&self, url: &str, by: i8) -> u16 {
+        let site = self.zoom_site(url);
+        if site.is_empty() {
+            return 100;
+        }
+        let to = {
+            let mut levels = self.zoom.lock().unwrap();
+            let to = zoom::next(levels.of(&site), by);
+            levels.set(&site, to);
+            to
+        };
+        self.zoom_changed(site);
+        to
+    }
+    /// Writes the levels down if there is something new (`closing`: or if the last try failed).
+    fn save_zoom(&self, closing: bool) {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        if is_private() {
+            return;
+        }
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()); // (the newest is written last)
+        let Some(file) = self.zoom.lock().unwrap().to_write(closing) else { return };
+        match write_atomic(&data_dir().join("zoom.json"), &file) {
+            Ok(()) => self.zoom.lock().unwrap().written(),
+            Err(e) => eprintln!("WolfLite: could not save the zoom levels: {e}"),
+        }
+    }
+    /// The address of the page in front (as it is, not as it is shown).
+    fn front_url(&self, win: u64) -> String {
+        self.tabs.lock().unwrap().iter().find(|t| t.win == win && t.active).map(|t| t.url.clone()).unwrap_or_default()
+    }
+
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
-        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win), "can_mute": self.can_mute() })
+        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win), "zoom": self.zoom_for(&self.front_url(win)), "can_mute": self.can_mute() })
     }
 
     /// What was blocked on the page in front.
@@ -2870,6 +2931,21 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(state)
         }
 
+        // How big each site is shown. /step changes that of the page in front (by=1, -1, or 0
+        // for 100%), /forget that of the site it names.
+        "/api/zoom" | "/api/zoom/step" | "/api/zoom/forget" => {
+            match (route, query_get(&params, "by")) {
+                ("/api/zoom/step", Some("1")) => drop(comps.zoom_step(&comps.front_url(win), 1)),
+                ("/api/zoom/step", Some("-1")) => drop(comps.zoom_step(&comps.front_url(win), -1)),
+                ("/api/zoom/step", Some("0")) => drop(comps.zoom_step(&comps.front_url(win), 0)),
+                ("/api/zoom/step", _) => return json_err("by must be 1, -1 or 0"),
+                ("/api/zoom/forget", _) => comps.zoom_set(query_get(&params, "site").unwrap_or(""), 100),
+                _ => {}
+            }
+            let sites = comps.zoom.lock().unwrap().kept();
+            json_ok(serde_json::json!({ "sites": sites, "here": comps.zoom_for(&comps.front_url(win)), "own": own::BASE, "private": is_private() }))
+        }
+
         // Updates: GET state (no network), /check runs a check now,
         // /set?enabled=0|1 toggles auto-check, /apply installs the verified update.
         "/api/update" | "/api/update/check" | "/api/update/set" | "/api/update/apply" => {
@@ -3224,6 +3300,18 @@ impl ServerHandle {
         (if st.dim_on { st.dim_strength } else { 0 }, st.dim_media)
     }
 
+    /// What the size of the page at `url` is kept under, how big it is shown (in percent), and
+    /// changing that by a step (see zoom.rs).
+    pub fn zoom_site(&self, url: &str) -> String {
+        self.comps.zoom_site(url)
+    }
+    pub fn zoom_for(&self, url: &str) -> u16 {
+        self.comps.zoom_for(url)
+    }
+    pub fn zoom_step(&self, url: &str, by: i8) -> u16 {
+        self.comps.zoom_step(url, by)
+    }
+
     /// Should this request be stopped? `page` is the one in the tab that makes it;
     /// `behind_the_scenes`: a script of the page makes it (see blocking.rs).
     pub fn blocker(&self) -> impl Fn(&str, &str, bool) -> bool + Clone + 'static {
@@ -3245,6 +3333,7 @@ impl ServerHandle {
     pub fn closing(&self) {
         self.comps.save_tabs(true);
         self.comps.save_visits(true);
+        self.comps.save_zoom(true);
     }
 }
 
@@ -3419,7 +3508,7 @@ pub(crate) mod tests {
         assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
         // everything else under /api/: closed to web pages
-        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/tabs/mute", "/api/update/apply", "/api/settings"] {
+        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/tabs/mute", "/api/zoom", "/api/zoom/step", "/api/zoom/forget", "/api/update/apply", "/api/settings"] {
             assert!(gate(r, h, Some("https://evil.example"), site).is_err(), "{r}");
             assert!(gate(r, h, None, Some("cross-site")).is_err(), "{r} cross-site no origin");
             assert!(gate(r, h, None, Some("same-site")).is_err(), "{r} same-site");
@@ -4219,6 +4308,64 @@ pub(crate) mod tests {
         assert_eq!((muted(), sent().len()), (true.into(), 0));
         assert_eq!(get("/api/tabs/mute?id=1&on=0")["muted"], false);
         assert_eq!((muted(), sent()), (false.into(), vec!["MuteTab { tab_id: 1, on: false }".to_string()]));
+    }
+
+    #[test]
+    fn each_site_has_its_own_size_in_all_its_tabs_and_keeps_it() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let shown = || get("/api/state")["zoom"].clone();
+        let sites = |d: &serde_json::Value| d["sites"].as_array().unwrap().iter().map(|s| format!("{} {}", s["site"].as_str().unwrap(), s["percent"])).collect::<Vec<_>>();
+        get("/api/tabs/new?url=https%3A%2F%2Fwww.a.test%2F1");
+        get("/api/tabs/new?url=https%3A%2F%2Fb.test%2F");
+        get("/api/tabs/activate?id=2");
+        sent();
+        assert_eq!(shown(), 100);
+        let d = get("/api/zoom/step?by=1");
+        assert_eq!((&d["here"], sites(&d), &d["own"], &d["private"]), (&110.into(), vec!["a.test 110".to_string()], &own::BASE.into(), &false.into()));
+        assert_eq!(sent(), [r#"Zoom { site: "a.test" }"#], "once, and for every window");
+        assert_eq!(shown(), 110);
+        get("/api/tabs/activate?id=3");
+        assert_eq!(shown(), 100, "another site");
+        assert_eq!((server.zoom_step("http://a.test:8080/x", 1), server.zoom_step("", 1), server.zoom_for("https://a.test/")), (125, 100, 125));
+        get("/api/tabs/activate?id=2");
+        sent();
+        for bad in ["?by=2", "", "?by=", "?by=+1"] {
+            assert_eq!(get(&format!("/api/zoom/step{bad}"))["error"], "by must be 1, -1 or 0", "{bad}");
+        }
+        assert_eq!((shown(), sent().len()), (125.into(), 0));
+
+        // Clearing the history leaves it, and it is there the next time.
+        get("/api/history/clear");
+        server.comps.save_zoom(false);
+        let kept = zoom::Levels::load();
+        assert_eq!((kept.of("a.test"), kept.kept().len()), (125, 1));
+
+        // WolfLite's own pages are one site. Back at 100%, a site is forgotten.
+        get("/api/tabs/activate?id=1");
+        assert_eq!(sites(&get("/api/zoom/step?by=-1")), ["a.test 125", "wolf://localhost 90"]);
+        assert_eq!(sites(&get("/api/zoom/step?by=0")), ["a.test 125"]);
+        assert_eq!(shown(), 100);
+        sent();
+        assert!(sites(&get("/api/zoom/forget?site=a.test")).is_empty());
+        assert_eq!(sent(), [r#"Zoom { site: "a.test" }"#], "its tabs follow");
+        server.closing();
+        assert!(zoom::Levels::load().kept().is_empty());
+    }
+
+    #[test]
+    fn no_website_can_see_or_change_the_size_of_sites() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        server.zoom_step("https://a.test/", 1);
+        for p in ["/api/zoom", "/api/zoom/step?by=1", "/api/zoom/forget?site=a.test"] {
+            let web = Request { origin: Some("https://evil.example".into()), site: Some("cross-site".into()), ..Request::new(p) };
+            for r in [web, Request::from_page(p, "https://a.test"), Request::from_scheme(p, true, None, String::new()), Request::from_scheme(p, false, Some(own::key()), String::new())] {
+                assert_eq!(server.answer(&r).status, 403, "{r:?}");
+            }
+        }
+        assert_eq!((server.zoom_for("https://a.test/"), server.zoom_for("http://127.0.0.1:1/start")), (110, 100));
     }
 
     #[test]

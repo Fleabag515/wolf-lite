@@ -4,8 +4,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gtk::gdk::{ModifierType, ScrollDirection};
+use gtk::glib::Propagation;
 use gtk::prelude::*;
 use webkit2gtk::{LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use wl_demo::zoom::Wheel;
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
@@ -15,7 +18,7 @@ use crate::sound::Sound;
 /// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
 /// page changes its own address (`visit` as in [`crate::address_change`]).
 /// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, sound: Rc<Sound>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, sound: Rc<Sound>, server: wl_demo::ServerHandle, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
     let page = webview.webview();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
@@ -26,6 +29,27 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, sound: Rc<Sound>, open_
     if let Some(m) = page.user_content_manager() {
         m.add_script(&UserScript::new(&guard.script(), UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
     }
+    // Ctrl and the wheel zoom. (This is asked before the page is, and the page doesn't scroll.)
+    let (s, wheel) = (server.clone(), RefCell::new(Wheel::default()));
+    page.connect_scroll_event(move |page, e| {
+        if !e.state().contains(ModifierType::CONTROL_MASK) || e.state().contains(ModifierType::MOD1_MASK) {
+            return Propagation::Proceed;
+        }
+        let by = match e.direction() {
+            ScrollDirection::Up => 1,
+            ScrollDirection::Down => -1,
+            ScrollDirection::Smooth if e.is_stop() => {
+                wheel.take();
+                0
+            }
+            ScrollDirection::Smooth => wheel.borrow_mut().turn(e.delta().1, Instant::now()),
+            _ => 0,
+        };
+        if by != 0 {
+            s.zoom_step(&page.uri().unwrap_or_default(), by);
+        }
+        Propagation::Stop
+    });
     // Ctrl+click and the middle button open a link in a new tab.
     let open = open_tab.clone();
     // Where the page, or a frame in it, was about to go (it isn't said which of them), and
@@ -50,7 +74,7 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, sound: Rc<Sound>, open_
         let (Some(action), true) = (action, kind == PolicyDecisionType::NavigationAction) else { return false };
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let again = matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload);
-        let aside = action.mouse_button() == 2 || action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
+        let aside = action.mouse_button() == 2 || action.modifiers() & ModifierType::CONTROL_MASK.bits() != 0;
         if action.navigation_type() == NavigationType::LinkClicked && aside && (url.starts_with("http") || scheme_linux::shows_own(page) && wl_demo::own::path(&url).is_some()) {
             open(url);
         } else if scheme_linux::is_scheme(&url) && !scheme_linux::may_go(page, &url, again) {
@@ -93,7 +117,13 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, sound: Rc<Sound>, open_
                     page.stop_loading();
                 }
             }
-            LoadEvent::Committed => *shown.borrow_mut() = to,
+            LoadEvent::Committed => {
+                // (the level of the page before stays otherwise)
+                if !to.is_empty() {
+                    page.set_zoom_level(server.zoom_for(&to) as f64 / 100.0);
+                }
+                *shown.borrow_mut() = to;
+            }
             _ => {}
         }
     });

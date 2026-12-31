@@ -230,6 +230,7 @@ pub(crate) mod tests {
         let g = L.lock().unwrap_or_else(|e| e.into_inner());
         let _ = std::fs::remove_file(path());
         let _ = std::fs::remove_file(data_dir().join("settings.json"));
+        let _ = std::fs::remove_file(data_dir().join("zoom.json"));
         g
     }
 
