@@ -10,7 +10,8 @@ BIN=$1; SHOT=$2; API=http://127.0.0.1:8090
 export WEBKIT_DISABLE_SANDBOX_THISISSAFE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11
 unset WOLFLITE_PORT WOLFLITE_HIDDEN
 T=$(mktemp -d); export WOLFLITE_DATA_DIR=$T/data WOLFLITE_TEST_HTTP=8090
-trap 'rm -rf "$T"' EXIT
+SITE=
+trap 'kill $SITE 2>/dev/null; rm -rf "$T"' EXIT
 FAILS=0
 ok()   { echo "PASS: $*"; }
 bad()  { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
@@ -27,11 +28,28 @@ curl -sf $API/api/tabs >/dev/null && ok "answers" || { bad "never answers"; cat 
 curl -sf "$API/api/tabs/new?url=wolf://localhost/about" >/dev/null
 wait_for 20 "WolfLite — about" && ok "own page there" || bad "own page not there"
 
-# 2. An external https page: did it load at all (native load handler reports the URL)?
+# 2. A website that sends its visitors on: the tab is given the first address when it is opened, so
+#    only the native load handler can have reported the last one.
+python3 -u - > "$T/site" 2>&1 <<'EOF' &
+import http.server
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(302 if self.path == "/first" else 200)
+        if self.path == "/first":
+            self.send_header("Location", "/last")
+        self.end_headers()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+print(server.server_port)
+server.serve_forever()
+EOF
+SITE=$!
+for i in $(seq 1 40); do [ -s "$T/site" ] && break; sleep 0.25; done
+WEB=http://127.0.0.1:$(head -n 1 "$T/site")
+curl -sf "$API/api/tabs/new?url=$WEB/first" >/dev/null
+wait_for 25 "\"url\":\"$WEB/last\"" && ok "page address reported by the native load handler" || bad "page address never reported by the native load handler"
+# 3. An external https page: does it load, and is its title reported?
 curl -sf "$API/api/tabs/new?url=https://example.com" >/dev/null
-wait_for 25 '"url":"https://example.com' && ok "external page URL reported by the native load handler" || bad "external page never reported as loaded"
-# 3. ...and its title?
-wait_for 10 "Example Domain" && ok "external page title reported" || bad "external page title missing"
+wait_for 35 "Example Domain" && ok "external page title reported" || bad "external page title missing"
 
 # 4. Web-page protections (wave 1): a "web page" (cross-site headers) must be refused here too.
 #    (What a real website can do is in smoke-scheme.py.)

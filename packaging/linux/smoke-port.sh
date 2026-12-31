@@ -24,7 +24,8 @@ remembers() { grep -q "$1" "$WOLFLITE_DATA_DIR/tabs.json" 2>/dev/null; }
 family() { local c; echo "$1"; for c in $(pgrep -P "$1"); do family "$c"; done; }
 listening() { local p; for p in $(for r in "$@"; do family "$r"; done); do ss -ltnpH | grep "pid=$p,"; done; }
 count() { family "$1" | wc -l; }
-silent() { [ -z "$(listening "$@")" ] || { listening "$@"; return 1; }; }
+# (one that has ended listens on nothing either: that is no proof)
+silent() { local p; for p in "$@"; do kill -0 "$p" || return 1; done; [ -z "$(listening "$@")" ] || { listening "$@"; return 1; }; }
 start() { "$BIN" "$@" > "$T/log" 2>&1 & PID=$!; }
 stop() { kill $PID 2>/dev/null; wait $PID 2>/dev/null; }
 # Another program with the port
@@ -77,11 +78,13 @@ kill -CONT $PID; stop; free
 # The way in that the other tests use is not to be opened by accident
 port_json() { mkdir -p "$1"; echo 18090 > "$1/port.json"; }
 port_json "$WOLFLITE_DATA_DIR"
-WOLFLITE_PORT=8190 start; until_ok 40 shown '^WolfLite$'; sleep 3
+WOLFLITE_PORT=8190 start
+check "WOLFLITE_PORT and port.json: a window is there" until_ok 40 shown '^WolfLite$'; sleep 3
 check "WOLFLITE_PORT and port.json: no port" silent $PID; stop
 rm "$WOLFLITE_DATA_DIR/port.json"
 unset WOLFLITE_DATA_DIR
-WOLFLITE_TEST_HTTP=8391 start; until_ok 40 shown '^WolfLite$'; sleep 3
+WOLFLITE_TEST_HTTP=8391 start
+check "WOLFLITE_TEST_HTTP without WOLFLITE_DATA_DIR: a window is there" until_ok 40 shown '^WolfLite$'; sleep 3
 check "WOLFLITE_TEST_HTTP without WOLFLITE_DATA_DIR: no port" silent $PID
 check "and it says why" grep -q "WOLFLITE_TEST_HTTP is ignored" "$T/log"; stop
 export WOLFLITE_DATA_DIR=$T/data

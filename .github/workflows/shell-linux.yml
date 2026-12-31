@@ -32,6 +32,12 @@ jobs:
         working-directory: rust
         run: cargo build --release -p wolf-shell
 
+      # rust.yml leaves these out on Linux, where they need the libraries from above. With
+      # --release they use what was just built.
+      - name: Unit tests of wolf-shell (some of them are for Linux only)
+        working-directory: rust
+        run: cargo test --release -p wolf-shell
+
       - name: Size
         run: ls -l rust/target/release/wolf-shell && strip -s rust/target/release/wolf-shell -o /tmp/wolf-shell.stripped && ls -l /tmp/wolf-shell.stripped
 
@@ -46,10 +52,45 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             bash packaging/linux/smoke-port.sh "$PWD/rust/target/release/wolf-shell" "$PWD/out/smoke-port.png"
 
-      - name: Channel test (a second start, private windows, one that was killed)
+      # The newest public release up to 0.4.2, the last version with a port and no channel. The
+      # channel test looks at what this one does when such a one runs. (A list asked for with a
+      # token that may write has drafts in it, hence the filter.)
+      - name: Get an older WolfLite for the channel test
+        id: older
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FILE=wolf-shell-linux-x86_64
+          DIR=$RUNNER_TEMP/older; mkdir -p "$DIR"
+          get() {
+            TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+              [.[] | select((.draft or .prerelease) | not) | .tag_name
+                | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                | {tag: ., v: (ltrimstr("v") | split(".") | map(tonumber))}
+                | select(.v <= [0, 4, 2])] | max_by(.v) | .tag // empty') && [ -n "$TAG" ] &&
+            curl -fsSL -m 40 --remote-name-all --output-dir "$DIR" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/"{"$FILE",SHA256SUMS} &&
+            (cd "$DIR" && grep " [ *]\?$FILE\$" SHA256SUMS | sha256sum -c -) && chmod +x "$DIR/$FILE"
+          }
+          for i in 1 2 3; do
+            if get; then
+              echo "The older WolfLite is $TAG"
+              echo "bin=$DIR/$FILE" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          MISSED="Not tested: what WolfLite does when an older version runs. No older release could be downloaded."
+          echo "::warning title=Part of the channel test was left out::$MISSED"
+          echo ":warning: $MISSED" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Channel test (a second start, private windows, one that was killed, an older version)
+        env:
+          OLDER: ${{ steps.older.outputs.bin }}
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
-            bash packaging/linux/smoke-channel.sh "$PWD/rust/target/release/wolf-shell"
+            bash packaging/linux/smoke-channel.sh "$PWD/rust/target/release/wolf-shell" "$OLDER"
 
       - name: Own pages test (they work, and no website gets at them)
         run: |
