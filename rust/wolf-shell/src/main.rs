@@ -19,6 +19,16 @@
 
 use std::collections::HashMap;
 
+/// What `eprintln!` does, but without its panic when nobody can hear it (the disk that the log is
+/// on is full, or the terminal is gone): that would end the thread, or WolfLite.
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($what:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($what)*);
+    }};
+}
+
 #[cfg(windows)]
 mod addons;
 #[cfg(windows)]
@@ -43,6 +53,8 @@ mod find_linux;
 mod downloads_linux;
 #[cfg(target_os = "linux")]
 mod drag_linux;
+#[cfg(target_os = "linux")]
+mod signals_linux;
 #[cfg(target_os = "linux")]
 mod scheme_linux;
 mod popup_guard;
@@ -409,7 +421,8 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    // (std::env::args would panic if one is not UTF-8, such as an old file's name)
+    let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
@@ -432,11 +445,23 @@ fn main() {
             Ok(launch::Start::Runs(l, channel)) if asked.private => {
                 private = true;
                 opened_from = port::of(&l);
-                opener_channel = channel.map(|_| launch::which().name);
+                opener_channel = channel.as_ref().map(|_| launch::which().name);
+                // (The lock last: whoever has it next may listen under the same name.)
+                if let Some((lock, listener)) = channel {
+                    drop(listener);
+                    drop(lock);
+                }
             }
             Ok(launch::Start::Runs(l, channel)) => mine = Some((l, channel)),
             Err(e) => port::give_up(&e),
         }
+    }
+    // Before this start counts as one: without a screen no version would come up.
+    #[cfg(target_os = "linux")]
+    if gtk::init().is_err() {
+        drop(mine); // (its socket goes)
+        eprintln!("WolfLite can't start: there is no display it can open a window on (see DISPLAY and WAYLAND_DISPLAY).");
+        std::process::exit(1);
     }
     if private {
         wl_demo::go_private(opened_from, opener_channel);
@@ -444,6 +469,7 @@ fn main() {
             wl_demo::tor::use_port(free_port());
         }
     }
+    let mut on_probation = false;
     // Tidy up after a previous update, and if we were just relaunched by one,
     // wait for the old instance to end before starting our server.
     if let (Ok(exe), false) = (wl_update::running_binary(), private) {
@@ -452,6 +478,7 @@ fn main() {
             // A freshly installed build is on probation: keep the previous build
             // until we have stayed up for a while.
             wl_update::Startup::Probation => {
+                on_probation = true;
                 let (d, e) = (data.clone(), exe.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(20));
@@ -460,7 +487,10 @@ fn main() {
             }
             // The new build kept failing: the previous one is back in place. Start it.
             wl_update::Startup::RolledBack => {
-                let _ = wl_update::spawn_detached(&exe, &["--after-update"]);
+                drop(mine);
+                let mut again = vec!["--after-update"];
+                again.extend(asked.url.as_deref()); // (what this one was started for)
+                let _ = wl_update::spawn_detached(&exe, &again);
                 std::process::exit(0);
             }
             wl_update::Startup::Normal => wl_update::cleanup_old(&exe),
@@ -534,6 +564,13 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "linux")]
+    {
+        let proxy = event_loop.create_proxy();
+        signals_linux::end_well(move || {
+            let _ = proxy.send_event(wl_demo::ShellCommand::Quit);
+        });
+    }
 
     // Forward server commands into the event loop.
     std::thread::spawn(move || {
@@ -692,6 +729,9 @@ fn main() {
                 }
                 server.closing();
                 wl_demo::tor::stop();
+                if on_probation {
+                    wl_update::ended_well(&wl_demo::data_dir());
+                }
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
                     let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor]);
@@ -761,13 +801,20 @@ impl Place {
     /// As it was when WolfLite closed, if that is still on a screen.
     fn last_time<T>(screens: &tao::event_loop::EventLoopWindowTarget<T>) -> Place {
         let p: Place = wl_demo::load_json(&Self::file());
-        let there = screens.available_monitors().any(|m| p.fits(m.position().into(), m.size().into()));
-        Place { at: p.at.filter(|_| there), size: p.size.filter(|(w, h)| *w >= 400 && *h >= 300), maximized: p.maximized }
+        let all: Vec<_> = screens.available_monitors().map(|m| (m.position().into(), m.size().into())).collect();
+        p.on(&all)
+    }
+    fn on(self, screens: &[((i32, i32), (i32, i32))]) -> Place {
+        // (the screen may have been a bigger one then)
+        let its = screens.iter().find(|(at, size)| self.fits(*at, *size));
+        let most = its.or(screens.iter().max_by_key(|(_, (w, _))| *w)).map(|s| s.1);
+        let size = self.size.filter(|(w, h)| *w >= 400 && *h >= 300).map(|(w, h)| most.map_or((w, h), |(sw, sh)| (w.min(sw.max(400)), h.min(sh.max(300)))));
+        Place { at: self.at.filter(|_| its.is_some()), size, maximized: self.maximized }
     }
     /// Enough of its top is on this screen to take hold of it.
     fn fits(&self, (sx, sy): (i32, i32), (sw, sh): (i32, i32)) -> bool {
         let (Some((x, y)), Some((w, _))) = (self.at, self.size) else { return false };
-        y >= sy - 10 && y + 40 <= sy + sh && (x + w).min(sx + sw) - x.max(sx) >= 200
+        y >= sy - 10 && y.saturating_add(40) <= sy + sh && x.saturating_add(w).min(sx + sw).saturating_sub(x.max(sx)) >= 200
     }
 }
 
@@ -1832,6 +1879,11 @@ mod tests {
         let screens = [((0, 0), (1920, 1080)), ((1920, 0), (2560, 1440))];
         let from = Place { at: Some((10, 10)), size: Some((1200, 800)), maximized: true };
         let at = |x, y| from.clone().dropped((x, y), 100, &screens).map(|p| p.at.unwrap());
+        // From a bigger screen, or damaged
+        let small = [((0, 0), (1440, 900))];
+        let sized = |w, h| Place { at: Some((0, 0)), size: Some((w, h)), maximized: false }.on(&small);
+        assert_eq!((sized(3840, 2160).size, sized(i32::MAX, i32::MAX).size, sized(-5, 9).size), (Some((1440, 900)), Some((1440, 900)), None));
+        assert_eq!(sized(1000, 700), Place { at: Some((0, 0)), size: Some((1000, 700)), maximized: false });
         assert_eq!(from.clone().dropped((500, 300), 100, &screens), Some(Place { at: Some((500, 300)), size: Some((1200, 800)), maximized: false }));
         assert_eq!(at(2500, 200), Some((2500, 200)), "on the second screen");
         assert_eq!(at(-60, -15), Some((0, 0)));
