@@ -124,6 +124,12 @@ HAND = """
 import CoreGraphics; import ApplicationServices; import Foundation
 let a = CommandLine.arguments
 if a[1] == "may" { exit(AXIsProcessTrusted() || CGPreflightPostEventAccess() ? 0 : 1) }
+if a[1] == "where" {  // the corner of that program's window
+  for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]] where "\\(w["kCGWindowOwnerPID"]!)" == a[2] && "\\(w["kCGWindowLayer"]!)" == "0" {
+    let b = w["kCGWindowBounds"] as! [String: Any]; print("\\(b["X"]!) \\(b["Y"]!)"); exit(0)
+  }
+  exit(1)
+}
 let cmd = a.contains("cmd")
 func post(_ e: CGEvent?) { if cmd { e?.flags = .maskCommand } else { e?.flags = [] }; e?.post(tap: .cghidEventTap); usleep(60000) }
 if a[1] == "click" {
@@ -299,15 +305,27 @@ const t=u=>new Promise(r=>{{const s=document.createElement('script');s.onload=()
     tor = subprocess.run([BIN, "--private", "0", "", "--tor"], env=environment(data), timeout=30)
     check("no Tor window that isn't one", tor.returncode == 1)
 
-    moved = hand("may") and hand("drag", 500, 103, 0, 40)  # (by the edge above the address bar)
-    time.sleep(1)
-    shot("moved")
+    if hand("may"):
+        # By the edge above the address bar: once with the window in use, once from behind.
+        front = lambda: subprocess.run(["lsappinfo", "info", "-only", "pid", subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()], capture_output=True, text=True).stdout
+        place = lambda: subprocess.run([T + "/hand", "where", str(app.pid)], capture_output=True, text=True).stdout.strip()
+        hand("click", *MID)
+        until(lambda: str(app.pid) in front(), 5)
+        time.sleep(1)
+        print("      in front:", front().strip(), "at", place())
+        hand("drag", 500, 103, 0, 40)
+        check("the mouse moves the window", until(lambda: place() == "20 100", 5), place())
+        subprocess.run(["open", "-a", "Finder"])
+        until(lambda: str(app.pid) not in front(), 5)
+        time.sleep(1)
+        print("      in front:", front().strip(), "at", place())
+        y = int(place().split()[1])
+        hand("drag", 500, y + 43, 30, 0)
+        check("also when another program is in front", until(lambda: place() == f"50 {y}", 5), place())
+        shot("moved")
     check("it is still running", app.poll() is None, app.returncode)
     w.api("/api/window/close")
     check("it ends well", until(lambda: app.poll() is not None) and app.returncode == 0, app.returncode)
-    if moved:
-        at = json.load(open(data + "/window.json"))["at"]
-        check("the window was where the mouse took it, 40 further down", abs(at[0] - 20) <= 5 and abs(at[1] - 100) <= 5, at)
 
     # -------------------------------------------- as the system starts it, and gives it links
     data = fresh("opened")

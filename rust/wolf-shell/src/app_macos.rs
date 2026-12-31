@@ -8,7 +8,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::sel;
-use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem};
 use objc2_foundation::{MainThreadMarker, NSString};
 use wry::WebViewExtMacOS;
 
@@ -58,6 +58,8 @@ pub fn menu() {
 thread_local! {
     /// WolfLite's windows, by the number the system gives them.
     static WINDOWS: RefCell<Vec<(isize, crate::Teller)>> = const { RefCell::new(Vec::new()) };
+    /// The last press of the left mouse button.
+    static PRESSED: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
 }
 
 /// Sees each key before the page does, for the window that `any` is in. (Windows in
@@ -72,6 +74,10 @@ pub fn watch_keys(any: &wry::WebView, proxy: crate::Teller) {
     }
     let seen = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let e = unsafe { event.as_ref() };
+        if unsafe { e.r#type() } == NSEventType::LeftMouseDown {
+            PRESSED.set(unsafe { Retained::retain(event.as_ptr()) });
+            return event.as_ptr();
+        }
         let (typed, flags, again, number) = unsafe { (e.charactersIgnoringModifiers(), e.modifierFlags(), e.isARepeat(), e.windowNumber()) };
         let has = |f| flags.contains(f);
         let typed = typed.and_then(|t| t.to_string().chars().next()).unwrap_or('\0');
@@ -86,7 +92,7 @@ pub fn watch_keys(any: &wry::WebView, proxy: crate::Teller) {
         null_mut()
     });
     // (It is there until WolfLite ends.)
-    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &seen) });
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask(NSEventMask::KeyDown.0 | NSEventMask::LeftMouseDown.0), &seen) });
 }
 
 /// What a key press stands for: a toolbar shortcut, or "page:" and what to do with the page.
@@ -108,6 +114,17 @@ fn key(typed: char, cmd: bool, ctrl: bool, shift: bool, option: bool) -> Option<
         ('p', false) => "page:print",
         _ => return crate::shortcuts::shortcut(typed.to_ascii_uppercase() as u32, true, shift, false).filter(|_| typed.is_ascii_alphanumeric()),
     })
+}
+
+/// Has the window that `any` is in follow the mouse until its button is let go of. The toolbar
+/// asks for it a moment after the press. tao would tell the system of whatever event came last,
+/// and if the mouse has moved by then, that isn't the press and the window stays where it is.
+pub fn drag(any: &wry::WebView) {
+    let (window, held) = (any.ns_window(), unsafe { NSEvent::pressedMouseButtons() } & 1 != 0);
+    let press = PRESSED.with_borrow(|p| p.clone()).filter(|p| held && unsafe { p.windowNumber() == window.windowNumber() });
+    if let Some(press) = press {
+        window.performWindowDragWithEvent(&press);
+    }
 }
 
 /// Is a mouse button down?

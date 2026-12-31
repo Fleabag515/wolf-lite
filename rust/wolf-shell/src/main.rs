@@ -981,6 +981,9 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     let builder = engine(WebViewBuilder::with_web_context(&mut context));
     #[cfg(windows)]
     let builder = builder.with_url(&url);
+    // As the title bar of any other window: one press takes hold of it, also from behind.
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_accept_first_mouse(true);
     let chrome = attach(
         builder
             .with_focused(false)
@@ -1752,6 +1755,9 @@ fn handle_command(
         }
 
         wl_demo::ShellCommand::WindowDrag => {
+            #[cfg(target_os = "macos")]
+            app_macos::drag(chrome);
+            #[cfg(not(target_os = "macos"))]
             let _ = window.drag_window();
         }
 
