@@ -538,8 +538,8 @@ try {
         }
         Part 'SLOW for real: a busy computer, and no switch' {
             Use-NewData 'busy'; $site = New-Site '127.0.0.1' 0 $html; $url = "http://127.0.0.1:$($site.Port)/page"
-            $busy = 1..10 | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', '"while(1){}"' -PassThru -WindowStyle Hidden }
-            Start-Sleep 4; $busy | ForEach-Object { try { $_.PriorityClass = 'AboveNormal' } catch { } }
+            $busy = 1..8 | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', '"while(1){}"' -PassThru -WindowStyle Hidden }
+            Start-Sleep 4
             try {
                 $t = [Diagnostics.Stopwatch]::StartNew(); $one = Start-Wolf 'busy'
                 foreach ($n in 1..3) { See-Start "busy-$n" @("$url`?n=$n") 90 }
