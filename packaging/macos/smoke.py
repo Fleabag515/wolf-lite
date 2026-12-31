@@ -5,7 +5,8 @@ tabs do, and how a second start, a private window and a link from another progra
 Uses throwaway data folders. Puts one file into ~/Downloads and takes it away again.
 
 Checks that need real clicks and keys are made too, if this program may send them (System
-Settings, Privacy & Security, Accessibility). If not, that is said and they are left out."""
+Settings, Privacy & Security, Accessibility). If not, that is said and they are left out; where
+CI is set, it is a failure. Close Mail first: some checks look whether it is started."""
 import http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -15,12 +16,12 @@ APP = os.path.abspath(sys.argv[1])
 BIN = APP + "/Contents/MacOS/wolf-shell"
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
 direct = build_opener(ProxyHandler({}))
-fails = 0
+fails = done = 0
 
 
 def check(what, ok, more=""):
-    global fails
-    fails += not ok
+    global fails, done
+    fails, done = fails + (not ok), done + 1
     print(("PASS: " if ok else "FAIL: ") + what + ("" if ok or more == "" else f"  ({more})"), flush=True)
     return ok
 
@@ -125,6 +126,15 @@ HAND = """
 import AppKit
 let a = CommandLine.arguments
 if a[1] == "may" { exit(AXIsProcessTrusted() || CGPreflightPostEventAccess() ? 0 : 1) }
+if a[1] == "button" {  // presses the one of that name in that program
+  func of(_ e: AXUIElement, _ what: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(e, what as CFString, &v); return v }
+  func press(_ e: AXUIElement, _ depth: Int) -> Bool {
+    if of(e, kAXRoleAttribute) as? String == kAXButtonRole && of(e, kAXTitleAttribute) as? String == a[3] { return AXUIElementPerformAction(e, kAXPressAction as CFString) == .success }
+    return depth < 6 && (of(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains { press($0, depth + 1) }
+  }
+  let windows = of(AXUIElementCreateApplication(pid_t(a[2])!), kAXWindowsAttribute) as? [AXUIElement] ?? []
+  exit(windows.contains { press($0, 0) } ? 0 : 1)
+}
 if a[1] == "where" {  // the corner of that program's window
   for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]] where "\\(w["kCGWindowOwnerPID"]!)" == a[2] && "\\(w["kCGWindowLayer"]!)" == "0" {
     let b = w["kCGWindowBounds"] as! [String: Any]; print("\\(b["X"]!) \\(b["Y"]!)"); exit(0)
@@ -151,6 +161,7 @@ if a[1] == "click" {
   usleep(200000); mouse(.leftMouseUp)
 } else { for d in [true, false] { post(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(a[2])!, keyDown: d)) } }
 """
+STOP = "Don't let this page ask again"
 def hand(*a): return subprocess.run([T + "/hand", *map(str, a)]).returncode == 0
 
 
@@ -161,6 +172,8 @@ try:
     app = subprocess.Popen([BIN], env=environment(data), stdout=log, stderr=subprocess.STDOUT)
     w = wolf_of(app.pid)
     check("it runs and answers", until(w.tabs, 40))
+    r = w.api("/api/update")
+    check("it says from the start that it can't update itself", "can't update itself" in r.get("cannot", ""), r)
     check("on this computer only", all(p.startswith("127.0.0.1:") for p in ports(app.pid)), ports(app.pid))
     first = w.tabs()[0]["id"]
     check("the start page is there", w.titled(first, "WolfLite start"), w.tabs())
@@ -289,6 +302,43 @@ const t=u=>new Promise(r=>{{const s=document.createElement('script');s.onload=()
         time.sleep(1)
         hand("key", 13, "cmd")
         check("Cmd+W: closes it", until(lambda: len(w.tabs()) == n))
+
+        # A page that would go on asking, and one that asks while another tab is in front.
+        Site.pages["/later"] = "<title>later</title><script>setTimeout(()=>{alert('Look here!');document.title='answered'},4000)</script>"
+        i = w.open(W + "/later"); w.titled(i, "later")
+        w.titled(w.open(W + "/front"), "site /front")
+        check("a page in the background asks nothing", w.titled(i, "answered", 12), w.tab(i))
+        Site.pages["/begs"] = f"<title>begs</title>{full}<button onclick=\"for(let n=1;n<41;n++)alert('Call us now! '.repeat(400)+n);document.title='begged'\">begs</button>"
+        i = w.open(W + "/begs"); w.titled(i, "begs"); time.sleep(1)
+        hand("click", *MID); time.sleep(1.5)
+        hand("key", 36); time.sleep(1.5)
+        shot("asks-again")
+        check("a page that asks again and again can be stopped", until(lambda: hand("button", app.pid, STOP), 5))
+        check("then it goes on without answers", w.titled(i, "begged", 10), w.tab(i))
+        n = len(w.tabs())
+        hand("key", 13, "cmd")
+        check("and Cmd+W closes it", until(lambda: len(w.tabs()) == n - 1))
+
+        # Mail is for a click on a link to it, not for a page that wants it opened.
+        mail = lambda: pids("^/System/Applications/Mail.app/Contents/MacOS/Mail")
+        check("(Mail doesn't run yet)", not mail(), mail())
+        Site.pages["/mails"] = "<title>mails</title><a id=a href='mailto:x@y.invalid?subject=hello'>mail</a><script>for(let n=0;n<3;n++)a.click();document.title='mailed '+document.title</script>"
+        Site.pages["/mails-frame"] = "<title>frame</title><iframe src=/mails></iframe>"
+        check("a page clicks its own mail link", w.titled(w.open(W + "/mails"), "mailed mails"))
+        w.titled(w.open(W + "/mails-frame"), "frame")
+        check("that doesn't start Mail", not until(mail, 6), mail())
+        for p in mail():
+            os.kill(p, 9)
+        Site.pages["/mail"] = f"<title>mail</title>{full}<a href='mailto:x@y.invalid?subject=hello'>mail</a>"
+        w.titled(w.open(W + "/mail"), "mail"); time.sleep(1)
+        hand("click", *MID)
+        check("click: a mail link does", until(mail, 20))
+        time.sleep(2)
+        shot("mail")
+        for p in mail():
+            os.kill(p, 9)
+    elif os.environ.get("CI"):
+        check("may click and type here", False, "a third of the checks can't be made")
     else:
         print("NOTE: not allowed to click and type here: those checks are left out")
 
@@ -354,6 +404,14 @@ const t=u=>new Promise(r=>{{const s=document.createElement('script');s.onload=()
         shot("opened")
         o.api("/api/window/close")
         check("it ends", until(lambda: not pids(BIN)))
+    if hand("may"):
+        app = subprocess.Popen([BIN], env=environment(fresh("quits")), stdout=log, stderr=subprocess.STDOUT)
+        w = wolf_of(app.pid)
+        until(w.tabs)
+        w.titled(w.open(W + "/begs"), "begs"); time.sleep(1)
+        hand("click", *MID); time.sleep(1.5)
+        hand("key", 12, "cmd")
+        check("Cmd+Q ends it, also while a page asks", until(lambda: app.poll() is not None), app.poll())
     print("---- it said:\n" + open(out).read())
 finally:
     for p in pids(BIN):
@@ -361,5 +419,5 @@ finally:
     log.seek(0)
     print("---- it said:\n" + log.read())
     shutil.rmtree(T, ignore_errors=True)
-print("SMOKE OK" if not fails else f"SMOKE FAILED ({fails})")
+print(f"SMOKE OK ({done} checks)" if not fails else f"SMOKE FAILED ({fails} of {done} checks)")
 sys.exit(fails != 0)
