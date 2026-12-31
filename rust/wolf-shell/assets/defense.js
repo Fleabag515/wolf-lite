@@ -7,6 +7,8 @@
   // there the shell sets WL_IPC and requests go over wry's message channel instead.
   // The Rust side only forwards the few page-facing endpoints.
   var IPC = !!(window.WL_IPC && window.ipc), pending = {}, seq = 0;
+  // Each message begins with the tab's token: WolfLite doesn't look at any other.
+  var TOKEN = window.WL_TOKEN || "";
   window.__wlReply = function (i, text) {
     var cb = pending[i];
     delete pending[i];
@@ -17,7 +19,7 @@
       return new Promise(function (resolve) {
         var i = ++seq;
         pending[i] = resolve;
-        window.ipc.postMessage(JSON.stringify({ i: i, p: p }));
+        window.ipc.postMessage(TOKEN + JSON.stringify({ i: i, p: p }));
         setTimeout(function () { if (pending[i]) { delete pending[i]; resolve(null); } }, 15000);
       });
     }

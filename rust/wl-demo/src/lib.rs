@@ -382,7 +382,7 @@ pub enum ShellCommand {
     NewWindow { win: u64, tab_id: u64, url: String, token: String, at: Option<(u64, i32, i32)> },
     /// Was the drag that just ended cancelled with Escape? (Windows: a mouse button is still down.)
     MouseHeld { reply: Sender<bool> },
-    /// Is WolfLite staying? It isn't if the last window was closed: then there is no reply.
+    /// Has the shell got this far? If the last window was closed before, there is no reply.
     Staying { reply: Sender<()> },
     /// Bring the window to the front.
     WindowFront,
@@ -634,6 +634,8 @@ pub struct Components {
     pub update: Mutex<UpdateState>,
     /// Channel to the native shell — None in the standalone demo server.
     pub shell_tx: Option<Sender<ShellCommand>>,
+    /// The last window was closed: nothing opens here any more.
+    ending: std::sync::atomic::AtomicBool,
 }
 
 /// Something nobody can guess.
@@ -735,6 +737,7 @@ impl Components {
             ready_tab: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
+            ending: Default::default(),
         });
         // (Not in tests, where these would save and fetch in the middle of another one.)
         if comps.shell_tx.is_some() && !cfg!(test) {
@@ -1694,17 +1697,15 @@ fn quarantine(path: &std::path::Path, why: &str) {
 /// without your history, tabs and add-ons, and writes nothing down.
 static PRIVATE_OF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The channel of that WolfLite, if it has one (an older version only has the port).
-static OPENER: std::sync::OnceLock<wl_channel::Name> = std::sync::OnceLock::new();
+/// That WolfLite, and whether it has a channel (an older version only has the port).
+static OPENER: std::sync::OnceLock<(wl_channel::Which, bool)> = std::sync::OnceLock::new();
 
-pub fn go_private(opened_from: u16, channel: Option<wl_channel::Name>) {
+pub fn go_private(opened_from: u16, opener: wl_channel::Which, has_channel: bool) {
     PRIVATE_OF.store(opened_from.max(1).into(), std::sync::atomic::Ordering::Relaxed);
-    if let Some(c) = channel {
-        let _ = OPENER.set(c);
-    }
+    let _ = OPENER.set((opener, has_channel));
 }
 pub fn opener_channel() -> Option<&'static wl_channel::Name> {
-    OPENER.get()
+    OPENER.get().filter(|o| o.1).map(|o| &o.0.name)
 }
 pub fn is_private() -> bool {
     opened_from().is_some()
@@ -1713,12 +1714,26 @@ pub fn opened_from() -> Option<u16> {
     u16::try_from(PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed)).ok().filter(|p| *p != 0)
 }
 /// Has the window it was opened from make this change, if that is still open. `path`: the same
-/// as a request, for one without a channel.
+/// as a request, for one without a channel. If it is open and can't be reached, the answer is
+/// an error: it would not know of a change made here, and would undo it with its next one.
 fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Option<serde_json::Value> {
-    let patience = Duration::from_secs(3);
-    if let Some(channel) = OPENER.get() {
-        return wl_channel::ask(channel, &wl_channel::Command::Bookmark(change.clone()), patience).ok();
+    let (opener, has_channel) = OPENER.get()?;
+    let command = wl_channel::Command::Bookmark(change.clone());
+    let answer = if *has_channel { opener.ask(&command, Duration::from_secs(3)).ok() } else { ask_port(path) };
+    if answer.is_some() {
+        return answer;
     }
+    // (it may be closing just now)
+    for _ in 0..10 {
+        if opener.has_ended() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Some(serde_json::json!({ "error": "The other WolfLite window can't be reached, so your bookmarks were not changed." }))
+}
+fn ask_port(path: &str) -> Option<serde_json::Value> {
+    let patience = Duration::from_secs(3);
     let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
     let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().ok()?;
     serde_json::from_str(&answer.into_string().ok()?).ok()
@@ -2359,7 +2374,8 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         }
 
         // WolfLite was started once more. (That uses the channel, see `told`; an older version this.)
-        // (Who asks waits 5 seconds. What is said no to must not open later all the same.)
+        // (Who asks waits 5 seconds. What is said no to must not open later all the same. On Linux
+        // only tests ask here: there is no port.)
         "/api/window/start" if !comps.is_staying(Duration::from_secs(4)) => json_ok(serde_json::json!({ "error": "the window does not answer" })),
         "/api/window/start" => json_ok(comps.started_again(win, query_get(&params, "url"), query_get(&params, "private") == Some("1"))),
 
@@ -2933,10 +2949,47 @@ impl ServerHandle {
 
     /// What another WolfLite process asks for over the channel (see wl-channel).
     pub fn told(&self, command: wl_channel::Command) -> Result<serde_json::Value, String> {
-        if matches!(command, wl_channel::Command::Open { .. }) && !self.comps.is_staying(Duration::from_secs(8)) {
-            return Err("the window does not answer".into());
+        if !matches!(command, wl_channel::Command::Open { .. }) {
+            return self.told_as(is_private(), command);
         }
-        self.told_as(is_private(), command)
+        // Not on Linux: nothing opens in a window that does not answer, and who asked says so in a
+        // message. On Windows no word means that it hangs: what is said to have failed must not
+        // open later all the same. On Linux it mostly means that the window is busy: the print
+        // dialog, which any page can open, keeps its thread for as long as it is open. So there
+        // the address waits, and only a WolfLite that is closing does not take it.
+        if cfg!(not(target_os = "linux")) {
+            if !self.comps.is_staying(Duration::from_secs(8)) {
+                return Err("the window does not answer".into());
+            }
+            return self.told_as(is_private(), command);
+        }
+        // What opens in a WolfLite that is about to end is lost. Who asked is told nothing until
+        // that has happened (it doesn't wait longer than this), and then runs itself.
+        let ending = || {
+            let ending = self.comps.ending.load(std::sync::atomic::Ordering::SeqCst);
+            if ending {
+                std::thread::sleep(if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(15) });
+            }
+            ending
+        };
+        if ending() {
+            return Err("it is closing".into());
+        }
+        let answer = self.told_as(is_private(), command)?;
+        // The window may be closing at this moment, and not get to it. No word is no reason to
+        // worry: the window is busy, and opens it later.
+        if let Some(tx) = &self.comps.shell_tx {
+            let (reply, there) = mpsc::channel();
+            let _ = tx.send(ShellCommand::Staying { reply });
+            if there.recv_timeout(Duration::from_secs(1)).is_err() && ending() {
+                return Err("it is closing".into());
+            }
+        }
+        Ok(answer)
+    }
+    /// The last window was closed, WolfLite is about to end.
+    pub fn ending(&self) {
+        self.comps.ending.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     fn told_as(&self, private: bool, command: wl_channel::Command) -> Result<serde_json::Value, String> {
         use wl_channel::Command as C;
@@ -3448,16 +3501,39 @@ pub(crate) mod tests {
         assert_eq!(server.told_as(true, C::CloseReplaced).unwrap()["ok"], true);
         assert!(sent().contains("WindowClose"));
 
-        // It opens once the window has said that it stays.
-        let (s, asker) = (server.clone(), std::thread::spawn({
-            let s = server.clone();
-            move || s.told(C::Open { url: Some("https://late.test/".into()), private: false })
-        }));
-        let Ok(ShellCommand::Staying { reply }) = rx.recv_timeout(Duration::from_secs(5)) else { panic!("it does not ask") };
-        assert!(!s.comps.tabs.lock().unwrap().iter().any(|t| t.url.contains("late.test")));
-        reply.send(()).unwrap();
-        asker.join().unwrap().unwrap();
+        // Not on Linux: it opens once the window has said that it stays (see `told`).
+        if cfg!(not(target_os = "linux")) {
+            let asker = std::thread::spawn({
+                let s = server.clone();
+                move || s.told(C::Open { url: Some("https://late.test/".into()), private: false })
+            });
+            let Ok(ShellCommand::Staying { reply }) = rx.recv_timeout(Duration::from_secs(5)) else { panic!("it does not ask") };
+            assert!(!server.comps.tabs.lock().unwrap().iter().any(|t| t.url.contains("late.test")));
+            reply.send(()).unwrap();
+            asker.join().unwrap().unwrap();
+            assert!(sent().contains("https://late.test/"));
+            return;
+        }
+        // Linux: the thread of the window is busy (it is while the print dialog is open) and says
+        // nothing: the address waits for it.
+        let told = |url: &str| server.told(C::Open { url: Some(url.into()), private: false });
+        assert_eq!(told("https://late.test/").unwrap()["wolflite"], APP_VERSION);
         assert!(sent().contains("https://late.test/"));
+        // The last window was closed before it got to that: who asked hears that it wasn't done.
+        std::thread::scope(|s| {
+            let asker = s.spawn(|| told("https://between.test/"));
+            // (with the command goes the way to answer it, and that has to come last)
+            let mut asks = rx.recv_timeout(Duration::from_secs(5)).expect("it does not ask");
+            while !matches!(asks, ShellCommand::Staying { .. }) {
+                asks = rx.recv_timeout(Duration::from_secs(5)).expect("it does not ask");
+            }
+            server.ending();
+            drop(asks);
+            assert!(asker.join().unwrap().is_err());
+        });
+        // From then on nothing opens here.
+        assert!(told("https://lost.test/").is_err());
+        assert_eq!(sent(), "");
     }
 
     #[test]

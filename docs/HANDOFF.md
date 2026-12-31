@@ -318,13 +318,28 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   read (`own::old_page`), and the history leaves them out. The file changes with the next change
   you make. What own pages kept in localStorage starts anew once. `port.json` is only read.
 - **Together with an earlier version** (0.4.2 and before, which has a port and no channel):
-  it is found by its port, looked up in /proc/net/tcp and then asked, so a start of the new one
+  it is found by its port, looked up in /proc/net/tcp and then asked (only if a WolfLite can
+  have it: one runs by its program's name, or whoever listens has the web engine loaded), so a start of the new one
   hands over to it, and after an update the new one waits until that port is let go of. The
   other way round can't work: an earlier version that is started while this one runs finds no
   port and runs next to it, with the same data folder. Files stay whole (they are replaced in one
   step), but the last one to save wins: a bookmark or setting changed in one of them can be lost.
 - **One that hangs**: it has the lock (`running.lock`) and doesn't answer, so a second start says
-  so and ends, instead of starting another one with the same data.
+  so and ends, instead of starting another one with the same data. The same if it could not make
+  its socket: it keeps the lock and runs.
+- **Where files can't be locked** (some network drives), somebody who listens on the socket is the
+  sign that one runs. Without a socket either, WolfLite runs and says in its log that a second
+  one would not be noticed.
+- **One that is busy**: a second start needs no word from the thread of the window (the print
+  dialog keeps it busy); the address waits for it. Only a WolfLite that is closing says nothing,
+  and the second start then waits for the lock and runs itself. (Not on Windows: there the window
+  has to answer within 8 seconds, or the second start says that WolfLite does not answer. See
+  `told` in wl-demo, and 8b.)
+- **Where the socket is** depends on XDG_RUNTIME_DIR, so the one that runs writes it into
+  `running.socket`, next to the lock, and a second start and private windows look there first.
+- **Bookmarks from a private window** are made by the WolfLite that runs. If it has the lock and
+  can't be reached, the private window says that the bookmark was not added; only when none runs
+  does it write the file itself.
 - **Tor windows**: Tor's own program still listens on a port of 127.0.0.1 (SOCKS), as the web
   engine has no other way to it. WolfLite itself doesn't.
 
@@ -362,8 +377,8 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
   `engine()` (`main.rs`) may depend on the window or its port.
 - **A port that another program has on all addresses** (0.0.0.0) can be taken on 127.0.0.1 all
   the same on Windows. `on_all_addresses` (`port.rs`) looks first.
-- **One that hangs**: a second start says so and ends, as on Linux, whether all of it hangs or
-  only its window. For the second, `/api/window/start` asks the window first, like the channel
+- **One that hangs**: a second start says so and ends, whether all of it hangs (as on Linux) or
+  only its window (on Linux that counts as busy, and the address waits). For the second, `/api/window/start` asks the window first, like the channel
   does (`is_staying`): the port is still tried when the channel gave no answer.
 - **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every
   process that is started from then on belongs to it, whatever its name and its parent.

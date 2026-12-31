@@ -336,12 +336,14 @@ fn bad_path(current: &Path) -> std::path::PathBuf {
 }
 
 const MARKER: &str = "update-pending";
-/// A new build that has not stayed up this many starts in a row is rolled back.
+/// When this many starts of a new build were counted and none has stayed up, it is rolled back:
+/// this one is the start that does so, after the others have failed.
 pub const MAX_UNHEALTHY_STARTS: u32 = 3;
 
 /// Written just before relaunching into a freshly installed build. While it
 /// exists the previous build is kept (as `<exe>.old`) so we can go back.
 pub fn mark_pending(data_dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    forget_notes(data_dir); // (they are about another version)
     std::fs::write(data_dir.join(MARKER), format!("starts=0\nfrom={from}\nto={to}\n"))
 }
 
@@ -363,44 +365,187 @@ pub enum Startup {
     RolledBack,
 }
 
-/// Call first thing at startup. Counts this start, and if the freshly installed
+/// Call this first of all in a process that starts WolfLite. A start is counted when it is known
+/// how it went ([`startup_check`]), and one that crashes before that never gets there. So while
+/// an update is on probation, each start leaves a note (an empty file whose name says which
+/// process it is), and [`start_is_over`] takes it away. If the process of a note is gone, that
+/// start has failed, and is counted here.
+///
+/// `RolledBack` as in [`startup_check`], but never while another WolfLite with a note runs or
+/// starts: that one may be this very version, and well.
+pub fn begin_start(data_dir: &Path, binary: &Path) -> Startup {
+    let marker = data_dir.join(MARKER);
+    let Ok(text) = std::fs::read_to_string(&marker) else { return Startup::Normal };
+    let (mut failed, mut others) = (false, false);
+    for (note, process, is_counted) in notes(data_dir) {
+        if runs(&note, &process) {
+            others = true;
+        // (Of several starts at once, only the one that removes it counts it. And several that
+        // ended together, as when the computer is switched off, are one failure.)
+        } else if std::fs::remove_file(&note).is_ok() && !is_counted {
+            failed = true;
+        }
+    }
+    if failed {
+        let (before, rest) = counted(&text);
+        let starts = before.saturating_add(1);
+        let _ = std::fs::write(&marker, format!("starts={starts}\n{rest}"));
+        if starts.saturating_add(1) >= MAX_UNHEALTHY_STARTS && !others {
+            return go_back(data_dir, binary);
+        }
+    }
+    leave_note(data_dir);
+    Startup::Probation
+}
+
+/// This start did not crash: another WolfLite took over, or a message says why it can't start, or
+/// it ends as usual.
+pub fn start_is_over(data_dir: &Path) {
+    if let Some(me) = this_process() {
+        let _ = std::fs::remove_file(data_dir.join(format!("{NOTE}{me}")));
+        let _ = std::fs::remove_file(data_dir.join(format!("{NOTE}{me}{COUNTED}")));
+    }
+}
+
+/// Does another WolfLite of a version on probation run, and was counted? Then it is the one to be
+/// judged, and not a start that can't reach it.
+pub fn another_is_judged(data_dir: &Path) -> bool {
+    let me = this_process();
+    notes(data_dir).iter().any(|(note, process, is_counted)| *is_counted && me.as_ref() != Some(process) && runs(note, process))
+}
+
+const NOTE: &str = "update-start-";
+/// The end of a note's name once [`startup_check`] has counted that start. It then only says
+/// that this WolfLite runs.
+const COUNTED: &str = ".counted";
+
+/// Each note: the file, the process, and whether that start is counted already.
+fn notes(data_dir: &Path) -> Vec<(std::path::PathBuf, String, bool)> {
+    let of = |e: std::fs::DirEntry| {
+        let name = e.file_name().into_string().ok()?;
+        let process = name.strip_prefix(NOTE)?;
+        let counted = process.strip_suffix(COUNTED);
+        Some((e.path(), counted.unwrap_or(process).to_string(), counted.is_some()))
+    };
+    std::fs::read_dir(data_dir).into_iter().flatten().flatten().filter_map(of).collect()
+}
+fn forget_notes(data_dir: &Path) {
+    for (note, ..) in notes(data_dir) {
+        let _ = std::fs::remove_file(note);
+    }
+}
+
+/// Linux: a process is its number and when it started, so another one that gets the same number
+/// later is not taken for it. (No file is locked for this: not every file system can.)
+#[cfg(target_os = "linux")]
+fn process(pid: &str) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "7 (any name) S 1 ...": the state is the 3rd field, the time the 22nd
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let ended = matches!(fields.next()?, "Z" | "X");
+    let started = fields.nth(18)?;
+    (!ended).then(|| format!("{pid}-{started}"))
+}
+#[cfg(target_os = "linux")]
+fn this_process() -> Option<String> {
+    process(&std::process::id().to_string())
+}
+#[cfg(target_os = "linux")]
+fn runs(_note: &Path, it: &str) -> bool {
+    process(it.split('-').next().unwrap_or("")).as_deref() == Some(it)
+}
+#[cfg(target_os = "linux")]
+fn leave_note(data_dir: &Path) {
+    if let Some(me) = this_process() {
+        let _ = std::fs::File::create(data_dir.join(format!("{NOTE}{me}")));
+    }
+}
+
+/// Elsewhere the process keeps its note locked, and the system lets go of it when the process
+/// ends, however it ends.
+#[cfg(not(target_os = "linux"))]
+fn this_process() -> Option<String> {
+    Some(std::process::id().to_string())
+}
+#[cfg(not(target_os = "linux"))]
+fn runs(note: &Path, _it: &str) -> bool {
+    // (if it can't be known, nothing is counted)
+    std::fs::File::open(note).map_or(true, |f| f.try_lock().is_err())
+}
+#[cfg(not(target_os = "linux"))]
+fn leave_note(data_dir: &Path) {
+    // (locked before it has its name: without the lock it would be a failed start)
+    let new = data_dir.join(format!("update-new-{}", std::process::id()));
+    let Ok(f) = std::fs::File::create(&new) else { return };
+    if f.try_lock().is_err() || std::fs::rename(&new, data_dir.join(format!("{NOTE}{}", std::process::id()))).is_err() {
+        let _ = std::fs::remove_file(&new);
+        return;
+    }
+    std::mem::forget(f);
+}
+
+/// Call this as soon as it is known that this process is the one that runs, or that it can't
+/// start; not if another one that runs already has taken over what it was started for. Counts this start, and if the freshly installed
 /// build has now failed to become healthy [`MAX_UNHEALTHY_STARTS`] times in a
 /// row, puts the previous build back.
 pub fn startup_check(data_dir: &Path, binary: &Path) -> Startup {
     let marker = data_dir.join(MARKER);
     let Ok(text) = std::fs::read_to_string(&marker) else { return Startup::Normal };
-    let starts: u32 = text
-        .lines()
-        .find_map(|l| l.strip_prefix("starts="))
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0)
-        + 1;
+    let (before, rest) = counted(&text);
+    let starts = before.saturating_add(1);
     if starts >= MAX_UNHEALTHY_STARTS {
-        let old = old_path(binary);
-        if old.is_file() {
-            let bad = bad_path(binary);
-            let _ = std::fs::remove_file(&bad);
-            // current (bad) -> .bad, .old -> current; undo if the second step fails
-            if std::fs::rename(binary, &bad).is_ok() {
-                if std::fs::rename(&old, binary).is_ok() {
-                    let _ = std::fs::remove_file(&marker);
-                    return Startup::RolledBack;
-                }
-                let _ = std::fs::rename(&bad, binary);
-            }
-        }
-        // nothing to go back to: stop counting so we do not keep retrying
-        let _ = std::fs::remove_file(&marker);
-        return Startup::Normal;
+        return go_back(data_dir, binary);
     }
-    let rest: String = text.lines().filter(|l| !l.starts_with("starts=")).map(|l| format!("{l}\n")).collect();
     let _ = std::fs::write(&marker, format!("starts={starts}\n{rest}"));
+    if let Some(note) = this_process().map(|me| data_dir.join(format!("{NOTE}{me}"))) {
+        let _ = std::fs::rename(&note, note.with_extension(&COUNTED[1..]));
+    }
     Startup::Probation
+}
+
+/// Puts the previous build back. `Normal` if there is none.
+fn go_back(data_dir: &Path, binary: &Path) -> Startup {
+    let marker = data_dir.join(MARKER);
+    let old = old_path(binary);
+    if old.is_file() {
+        let bad = bad_path(binary);
+        let _ = std::fs::remove_file(&bad);
+        // current (bad) -> .bad, .old -> current; undo if the second step fails
+        if std::fs::rename(binary, &bad).is_ok() {
+            if std::fs::rename(&old, binary).is_ok() {
+                let _ = std::fs::remove_file(&marker);
+                forget_notes(data_dir);
+                return Startup::RolledBack;
+            }
+            let _ = std::fs::rename(&bad, binary);
+        }
+    }
+    // nothing to go back to: stop counting so we do not keep retrying
+    let _ = std::fs::remove_file(&marker);
+    forget_notes(data_dir);
+    Startup::Normal
+}
+
+/// A start that [`startup_check`] has counted did not fail after all: WolfLite was closed as
+/// usual, only too early for [`confirm_healthy`]. The build stays on probation, and the starts
+/// that failed before still count.
+pub fn take_back_start(data_dir: &Path) {
+    let marker = data_dir.join(MARKER);
+    let Ok(text) = std::fs::read_to_string(&marker) else { return };
+    let (starts, rest) = counted(&text);
+    let _ = std::fs::write(&marker, format!("starts={}\n{rest}", starts.saturating_sub(1)));
+}
+
+/// What a marker says: how many starts, and its other lines.
+fn counted(text: &str) -> (u32, String) {
+    let starts = text.lines().find_map(|l| l.strip_prefix("starts=")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    (starts, text.lines().filter(|l| !l.starts_with("starts=")).map(|l| format!("{l}\n")).collect())
 }
 
 /// The new build has proven itself: forget the probation and delete the old copy.
 pub fn confirm_healthy(data_dir: &Path, binary: &Path) {
     let _ = std::fs::remove_file(data_dir.join(MARKER));
+    forget_notes(data_dir);
     cleanup_old(binary);
 }
 
@@ -581,6 +726,137 @@ mod tests {
         assert_eq!(startup_check(&dir, &exe), Startup::Normal);
         cleanup_old(&exe);
         assert!(!bad_path(&exe).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_it_early_is_not_a_failure() {
+        let (dir, exe) = rollback_sandbox("closed");
+        take_back_start(&dir);
+        assert!(!dir.join(MARKER).exists(), "nothing is on probation");
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        for _ in 0..2 * MAX_UNHEALTHY_STARTS {
+            assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+            take_back_start(&dir);
+        }
+        assert_eq!(pending_version(&dir).as_deref(), Some("0.2.0"));
+        assert!(old_path(&exe).is_file(), "not proven yet either");
+        // starts that fail add up, also with others in between
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        take_back_start(&dir);
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert_eq!(startup_check(&dir, &exe), Startup::RolledBack);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"OLD-GOOD");
+        // one that has been put back is not touched
+        take_back_start(&dir);
+        assert!(!dir.join(MARKER).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As a start leaves it that crashed: its process is gone.
+    fn crashed(dir: &Path, process: &str) {
+        std::fs::write(dir.join(format!("{NOTE}{process}")), "").unwrap();
+    }
+    fn starts(dir: &Path) -> u32 {
+        counted(&std::fs::read_to_string(dir.join(MARKER)).unwrap()).0
+    }
+
+    #[test]
+    fn a_new_build_that_crashes_before_it_is_counted_is_rolled_back() {
+        let (dir, exe) = rollback_sandbox("crash");
+        assert_eq!(begin_start(&dir, &exe), Startup::Normal);
+        assert!(notes(&dir).is_empty(), "nothing is on probation");
+        crashed(&dir, "4000000000-0"); // of an earlier update
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        assert_eq!(begin_start(&dir, &exe), Startup::Probation);
+        assert_eq!(starts(&dir), 0);
+        start_is_over(&dir);
+        crashed(&dir, "4000000001-1");
+        assert_eq!(begin_start(&dir, &exe), Startup::Probation);
+        assert_eq!((starts(&dir), notes(&dir).len()), (1, 1), "counted once, and only this one's note is left");
+        start_is_over(&dir);
+        assert!(notes(&dir).is_empty());
+        assert_eq!(begin_start(&dir, &exe), Startup::Probation);
+        assert_eq!(starts(&dir), 1, "a start that is over is no failure");
+        start_is_over(&dir);
+        crashed(&dir, "4000000002-2");
+        assert_eq!(begin_start(&dir, &exe), Startup::RolledBack);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"OLD-GOOD");
+        assert!(!dir.join(MARKER).exists() && notes(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_build_that_runs_is_not_rolled_back_by_starts_next_to_it() {
+        let (dir, exe) = rollback_sandbox("beside");
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        // This process is the one that runs.
+        assert_eq!(begin_start(&dir, &exe), Startup::Probation);
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert_eq!(starts(&dir), 1);
+        assert!(!another_is_judged(&dir), "only this one is");
+        crashed(&dir, &format!("4000000000-1{COUNTED}"));
+        assert!(!another_is_judged(&dir), "that one has ended");
+        for i in 0..4 {
+            assert_eq!(begin_start(&dir, &exe), Startup::Probation);
+            crashed(&dir, &format!("400000000{i}-1"));
+        }
+        assert_eq!(std::fs::read(&exe).unwrap(), b"NEW-BUGGY");
+        confirm_healthy(&dir, &exe);
+        assert!(!dir.join(MARKER).exists() && notes(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_counts_once_and_several_that_end_together_count_as_one() {
+        let (dir, exe) = rollback_sandbox("once");
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        // It ran, and crashed before its time was up.
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        crashed(&dir, &format!("4000000000-1{COUNTED}"));
+        assert_eq!(begin_start(&dir, &exe), Startup::Probation);
+        assert_eq!((starts(&dir), notes(&dir).len()), (1, 1));
+        start_is_over(&dir);
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        for i in 0..5 {
+            crashed(&dir, &format!("400000000{i}-1"));
+        }
+        assert_eq!(begin_start(&dir, &exe), Startup::Probation);
+        assert_eq!((starts(&dir), notes(&dir).len()), (1, 1));
+        // Nothing to go back to: it is not tried again and again.
+        start_is_over(&dir);
+        std::fs::remove_file(old_path(&exe)).unwrap();
+        crashed(&dir, "4000000007-1");
+        assert_eq!(begin_start(&dir, &exe), Startup::Normal);
+        assert!(!dir.join(MARKER).exists() && notes(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_told_from_a_later_one_with_its_number() {
+        let me = this_process().unwrap();
+        assert!(runs(Path::new(""), &me) && !runs(Path::new(""), &format!("{me}0")) && !runs(Path::new(""), ""));
+        // (one that has ended, and that nobody asked about yet)
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id().to_string();
+        let it = process(&pid).unwrap();
+        child.kill().unwrap();
+        for _ in 0..100 {
+            if process(&pid).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!runs(Path::new(""), &it));
+        child.wait().unwrap();
+        let (dir, _) = rollback_sandbox("other");
+        let parent = process(&std::os::unix::process::parent_id().to_string()).unwrap();
+        crashed(&dir, &parent);
+        assert!(!another_is_judged(&dir), "it is only starting");
+        crashed(&dir, &format!("{parent}{COUNTED}"));
+        assert!(another_is_judged(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

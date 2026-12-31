@@ -1,9 +1,11 @@
 //! A Unix socket, in a folder that only this user can enter.
 
 use crate::Name;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,7 +16,7 @@ fn me() -> u32 {
 
 /// Where it may be, best first. Who looks for one tries them all: a program that wasn't started
 /// from the desktop may not have been told XDG_RUNTIME_DIR.
-fn folders() -> Vec<PathBuf> {
+pub(crate) fn folders() -> Vec<PathBuf> {
     let told = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute());
     let usual = PathBuf::from(format!("/run/user/{}", me()));
     // (with `sudo` it can be another user's, where we should leave nothing)
@@ -45,10 +47,13 @@ fn peer(s: &UnixStream) -> io::Result<u32> {
     if got == 0 { Ok(uid) } else { Err(io::Error::last_os_error()) }
 }
 
-pub fn connect(name: &Name) -> io::Result<Stream> {
+/// `place`: see [`Listener::write_down`]. (Only the folder counts, and it has to pass as any other.)
+pub fn connect(name: &Name, place: Option<&Path>) -> io::Result<Stream> {
+    let written = place.and_then(|f| std::fs::read(f).ok()).map(|p| PathBuf::from(OsString::from_vec(p)));
+    let first = written.as_deref().and_then(Path::parent).map(Path::to_path_buf);
     let mut why = io::Error::from(io::ErrorKind::NotFound);
-    for dir in folders().iter().filter(|d| is_ours_alone(d)) {
-        match UnixStream::connect(socket(dir, name)) {
+    for dir in first.into_iter().chain(folders()).filter(|d| is_ours_alone(d)) {
+        match UnixStream::connect(socket(&dir, name)) {
             Ok(s) if peer(&s)? == me() => return Ok(Stream(s)),
             Ok(_) => why = io::ErrorKind::PermissionDenied.into(),
             Err(e) => why = e,
@@ -60,7 +65,12 @@ pub fn connect(name: &Name) -> io::Result<Stream> {
 pub struct Stream(UnixStream);
 impl Stream {
     pub fn read(&mut self, into: &mut [u8], patience: Duration) -> io::Result<usize> {
-        self.0.set_read_timeout(Some(patience))?;
+        match self.0.set_read_timeout(Some(patience)) {
+            // (macOS, once the other end has closed. What it said is still there to be read, and
+            // nothing has to be waited for.)
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {}
+            set => set?,
+        }
         loop {
             match self.0.read(into) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -87,7 +97,8 @@ pub struct Listener {
     served: bool,
 }
 impl Listener {
-    pub fn open(name: &Name) -> io::Result<Listener> {
+    /// `alone`: nobody else can be using the name. If not, and somebody does, it is `AddrInUse`.
+    pub fn open(name: &Name, alone: bool) -> io::Result<Listener> {
         let mut why = io::Error::from(io::ErrorKind::NotFound);
         for dir in folders() {
             let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
@@ -97,18 +108,34 @@ impl Listener {
             }
             clean_up(&dir);
             let path = socket(&dir, name);
-            // Whoever left it there has ended: we have the lock. (Of a name nobody had before
-            // there is none.)
+            // Whoever left it there has ended: we have the lock, or nobody answers. (Of a name
+            // nobody had before there is none.)
+            if !alone && UnixStream::connect(&path).is_ok() {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
             let _ = std::fs::remove_file(&path);
             match UnixListener::bind(&path) {
                 Ok(socket) => {
                     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
                     return Ok(Listener { socket, path, served: false });
                 }
-                Err(e) => why = e,
+                // (somebody did so just now)
+                Err(e) if !alone && std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) => return Err(e),
+                Err(e) => why = io::Error::other(format!("{}: {e}", path.display())),
             }
         }
         Err(why)
+    }
+    /// Who starts WolfLite with another XDG_RUNTIME_DIR than ours, or with none, would look for
+    /// the socket elsewhere: `place`, in the data folder, says where it is. (Without it they
+    /// look where they would have a socket themselves.)
+    pub fn write_down(&self, place: &Path) {
+        let new = place.with_extension("socket-new");
+        let _ = std::fs::remove_file(&new);
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new);
+        if let Err(e) = made.and_then(|mut f| f.write_all(self.path.as_os_str().as_bytes())).and_then(|_| std::fs::rename(&new, place)) {
+            eprintln!("WolfLite: {}: {e}", place.display());
+        }
     }
     pub fn accept(&mut self) -> io::Result<Stream> {
         let (s, _) = self.socket.accept()?;
