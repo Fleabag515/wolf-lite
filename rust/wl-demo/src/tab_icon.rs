@@ -51,9 +51,13 @@ fn place_v4(ip: Ipv4Addr) -> Place {
 fn place(host: &str) -> Option<Place> {
     if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         let ip: Ipv6Addr = ip.parse().ok()?;
-        return Some(match (ip.to_ipv4_mapped(), ip.segments()[0]) {
+        // (the forms with an IPv4 address at their end; ::1 and :: count as 0.0.0.x)
+        let v4 = match ip.segments() {
+            [0, 0, 0, 0, 0, 0 | 0xffff, a, b] | [0x64, 0xff9b, 0, 0, 0, 0, a, b] => Some(Ipv4Addr::from((a as u32) << 16 | b as u32)),
+            _ => None,
+        };
+        return Some(match (v4, ip.segments()[0]) {
             (Some(ip), _) => place_v4(ip),
-            _ if ip.is_loopback() || ip.is_unspecified() => Place::Here,
             (_, 0xfc00..=0xfdff | 0xfe80..=0xfebf) => Place::Near,
             _ => Place::Internet,
         });
@@ -191,6 +195,8 @@ pub struct TabIcon {
     mark: u64,
     /// How many changes are left, as of when.
     left: Option<(f32, Instant)>,
+    /// What the page has said since there were none left.
+    waiting: Option<Option<Arc<str>>>,
 }
 
 fn next_mark() -> u64 {
@@ -203,21 +209,30 @@ impl TabIcon {
     pub fn set(&mut self, site: String, address: Option<&str>, now: Instant) -> bool {
         let same = self.site == site;
         if same && self.mark != 0 && self.address.as_deref() == address {
+            self.waiting = None;
             return false;
         }
         let left = self.left.filter(|_| same).map_or(CHANGES, |(n, t)| (n + now.saturating_duration_since(t).as_secs_f32() / SECONDS_EACH).min(CHANGES));
         if left < 1.0 {
+            self.waiting = Some(address.map(Into::into));
             return false;
         }
-        *self = TabIcon { site, address: address.map(Into::into), mark: next_mark(), left: Some((left - 1.0, now)) };
+        *self = TabIcon { site, address: address.map(Into::into), mark: next_mark(), left: Some((left - 1.0, now)), waiting: None };
         true
+    }
+
+    /// Takes the last one that came too soon, if it no longer does. (The page won't say it again.)
+    pub fn catch_up(&mut self, now: Instant) {
+        if let Some(address) = self.waiting.take() {
+            self.set(self.site.clone(), address.as_deref(), now);
+        }
     }
 
     /// For a tab that comes back, with what was written down for it (which can be anything).
     pub fn remembered(url: &str, icon: &str) -> Self {
         let Some(site) = origin_of(url) else { return Self::default() };
         let address = icon_addresses(url, icon, crate::tor::port().is_some(), |_| true).map(Into::into);
-        TabIcon { site, address, mark: next_mark(), left: None }
+        TabIcon { site, address, mark: next_mark(), left: None, waiting: None }
     }
 
     /// The number of the icon for the page at `url`. None: nothing is known yet.
@@ -309,13 +324,14 @@ mod tests {
         }
     }
 
+    /// (By its address. Where that redirects to is up to the web engine: see `loadPicture` in chrome.html.)
     #[test]
     fn a_website_can_not_have_the_toolbar_ask_this_computer_or_the_network_it_is_in() {
-        const HERE: [&str; 15] = [
-            "127.0.0.1", "127.0.0.1:8090", "127.8.9.1", "127.1", "2130706433", "0x7f000001", "0.0.0.0", "localhost", "a.localhost", "localhost.", "127.0.0.1.", "[::1]", "[::]", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]",
+        const HERE: [&str; 17] = [
+            "127.0.0.1", "127.0.0.1:8090", "127.8.9.1", "127.1", "2130706433", "0x7f000001", "0.0.0.0", "localhost", "a.localhost", "localhost.", "127.0.0.1.", "[::1]", "[::]", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "[::7f00:1]", "[64:ff9b::7f00:1]",
         ];
-        const NEAR: [&str; 16] = [
-            "192.168.1.1", "10.0.0.1", "172.16.0.1", "172.31.255.1", "169.254.1.1", "100.64.0.1", "[fe80::1]", "[febf::1]", "[fc00::1]", "[fd12::1]", "[::ffff:192.168.1.1]", "[::ffff:a00:1]", "router", "nas.local", "x.internal", "x.home.arpa",
+        const NEAR: [&str; 18] = [
+            "192.168.1.1", "10.0.0.1", "172.16.0.1", "172.31.255.1", "169.254.1.1", "100.64.0.1", "[fe80::1]", "[febf::1]", "[fc00::1]", "[fd12::1]", "[::ffff:192.168.1.1]", "[::ffff:a00:1]", "[::c0a8:101]", "[64:ff9b::a00:1]", "router", "nas.local", "x.internal", "x.home.arpa",
         ];
         for host in HERE.into_iter().chain(NEAR) {
             for page in [SITE, PLAIN, "https://8.8.8.8/"] {
@@ -323,7 +339,7 @@ mod tests {
             }
         }
         // Next to these there are ordinary ones.
-        for host in ["172.32.0.1", "100.128.0.1", "[2001::1]", "notlocalhost.test", "local.test", "localhost.test"] {
+        for host in ["172.32.0.1", "100.128.0.1", "[2001::1]", "[64:ff9b::808:808]", "[::ffff:808:808]", "notlocalhost.test", "local.test", "localhost.test"] {
             assert!(may(SITE, &format!("https://{host}/i.png")), "{host}");
         }
         // A page there can have its own ...
@@ -360,6 +376,17 @@ mod tests {
         assert_eq!(i.mark, before);
         assert!(i.set(site(), Some(&icon(21)), t + Duration::from_millis(5100)));
         assert!(!i.set(site(), None, t + Duration::from_millis(5200)) && i.mark > before);
+        // The last one that came too soon is there later, unless the page took it back.
+        let shown = |i: &TabIcon| i.candidates("https://a.test", false)[0].clone();
+        assert!(!i.set(site(), Some(&icon(30)), t + Duration::from_millis(5300)) && !i.set(site(), Some(&icon(31)), t + Duration::from_millis(5400)));
+        i.catch_up(t + Duration::from_millis(9000));
+        assert_eq!(shown(&i), icon(21));
+        i.catch_up(t + Duration::from_millis(10300));
+        assert_eq!(shown(&i), icon(31));
+        let mark = i.mark;
+        assert!(!i.set(site(), Some(&icon(32)), t + Duration::from_millis(10400)) && !i.set(site(), Some(&icon(31)), t + Duration::from_millis(10500)));
+        i.catch_up(t + Duration::from_secs(60));
+        assert_eq!((shown(&i), i.mark), (icon(31), mark));
         // Another site has all of its own.
         assert!((0..10).all(|n| i.set("https://b.test".into(), Some(&icon(n)), t)));
         // That there is none is news too, the first time.

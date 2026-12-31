@@ -1093,7 +1093,10 @@ impl Components {
     }
 
     fn tabs_in(&self, win: u64) -> Vec<TabInfo> {
-        self.tabs.lock().unwrap().iter().filter(|t| t.win == win).map(TabInfo::shown).collect()
+        let mut tabs = self.tabs.lock().unwrap();
+        // (the toolbar asks for these at least twice a second)
+        tabs.iter_mut().for_each(|t| t.site_icon.catch_up(Instant::now()));
+        tabs.iter().filter(|t| t.win == win).map(TabInfo::shown).collect()
     }
     fn active_in(&self, win: u64) -> Option<u64> {
         self.tabs.lock().unwrap().iter().find(|t| t.win == win && t.active).map(|t| t.id)
