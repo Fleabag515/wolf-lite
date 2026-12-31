@@ -91,11 +91,12 @@
   // querySelectorAll, as an array. WebKitGTK never lets go of a document in which that found
   // something, not even when its frame is gone, so frames there are searched without it.
   function find(root, q) {
-    if (!shell || !framed) return [].slice.call(root.querySelectorAll(q));
+    function safe(n) { return isForm(n) ? window.Element.prototype : n; } // (a field can have such a name)
+    if (!shell || !framed) return [].slice.call(safe(root).querySelectorAll.call(root, q));
     var tops = root.host ? [].slice.call(root.children) : [root], found = [];
     tops.forEach(function (t) {
       if (root.host) found.push(t);
-      [].forEach.call(t.getElementsByTagName("*"), function (e) { found.push(e); });
+      [].forEach.call(safe(t).getElementsByTagName.call(t, "*"), function (e) { found.push(e); });
     });
     return q === "*" ? found : found.filter(function (e) { return window.Element.prototype.matches.call(e, q); });
   }
@@ -757,7 +758,6 @@
     var t0 = Date.now();
     missed = false;
     epoch++; // (for what is away from the page now)
-    calm = new WeakMap();
     listen();
     seenChanges(function () {
       prune();
@@ -798,7 +798,6 @@
   // followed at once.
   var often = new WeakMap();
   function noteChange(el, name) {
-    calm = new WeakMap();
     if (changed.get(el) === false || isOdd(el)) return; // (it is about to be looked at)
     var names = often.get(el), now = Date.now();
     if (!names) often.set(el, names = {});
@@ -861,7 +860,6 @@
   // (a color in a variable can be used anywhere in the element, and one of <html> anywhere)
   function recolored(el, now, was) {
     var vars = varsIn(now) !== varsIn(was);
-    calm = new WeakMap();
     if (vars && isPage(el)) newVars();
     else if (vars || el.namespaceURI === SVG_NS) noteChange(el, "style");
     if (varsIn(now, true) !== varsIn(was, true)) follow(el);
@@ -911,7 +909,7 @@
       }
     });
     if (document.hidden && added.size + changed.size > 500) { missed = true; added.clear(); changed.clear(); }
-    if (added.size || missed) { calm = new WeakMap(); soon(); }
+    if (added.size || missed) soon();
     if (restyled) recheckSoon();
   }
   // What an animation writes comes just before a frame is drawn, and waiting for the next one
@@ -953,18 +951,15 @@
   // a field you type in, a button that stays pressed, a wider window, the system's dark look.
   function chain(el) { var c = []; for (; el; el = up(el)) c.push(el); return c; }
   // The mouse. What it went into (the biggest part around it that is small) is tried out, at
-  // most every 0.1 s; if it has other colors under the mouse it is `lit`, until the mouse is
-  // somewhere else.
-  // `calm`: what the mouse was over, with the part that was tried out for it in vain. That isn't
-  // done again until something changes in the page.
-  var entered = new Map(), lit = new Set(), calm = new WeakMap(), hoverAt = 0, hovering = false;
+  // most every 0.1 s; if it has other colors under the mouse it is `lit`: checked again each time
+  // the mouse goes on to something else in it, until it has left.
+  var entered = new Set(), lit = new Set(), hoverAt = 0, hovering = false;
   function pointed(e) {
     if (!obs) return;
     if (e.type === "mouseover") {
       var from = e.relatedTarget ? chain(e.relatedTarget) : [];
-      var over = e.composedPath()[0], el = chain(over).filter(function (x) { return x.nodeType === 1 && from.indexOf(x) < 0 && !isOdd(x) && count(x) <= SMALL; }).pop();
-      var tried = calm.get(over);
-      if (el && !(tried && tried.contains(el))) entered.set(el, over);
+      var el = chain(e.composedPath()[0]).filter(function (x) { return x.nodeType === 1 && from.indexOf(x) < 0 && !isOdd(x) && count(x) <= SMALL; }).pop();
+      if (el) entered.add(el);
     } else if (e.relatedTarget) return; // (mouseout: only when it leaves the page)
     if (hovering || !entered.size && !lit.size) return;
     hovering = true;
@@ -975,10 +970,10 @@
     hovering = false;
     hoverAt = Date.now();
     if (!obs) return;
-    lit.forEach(function (el) { if (!el.isConnected || !el.matches(":hover")) { lit.delete(el); changed.set(el, false); } });
-    entered.forEach(function (over, el) {
-      if (!el.isConnected || !el.matches(":hover") || isInnerSvg(el)) return;
-      if (differs(el)) { lit.add(el); changed.set(el, false); } else if (over.matches(":hover")) calm.set(over, el);
+    lit.forEach(function (el) { changed.set(el, false); if (!el.isConnected || !el.matches(":hover")) lit.delete(el); });
+    entered.forEach(function (el) {
+      if (!el.isConnected || !el.matches(":hover") || isInnerSvg(el) || Array.from(lit).some(function (l) { return l.contains(el); })) return;
+      if (differs(el)) { lit.add(el); changed.set(el, false); }
     });
     entered.clear();
     if (!changed.size) return;
@@ -1012,7 +1007,6 @@
   function used(e) {
     var t = obs && e.composedPath()[0];
     if (!t || t.nodeType !== 1) return;
-    calm = new WeakMap();
     changed.set((e.type === "change" && up(t)) || t, false);
     soon();
   }
