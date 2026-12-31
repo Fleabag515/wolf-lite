@@ -354,16 +354,28 @@ what the engine does (`tab_events.rs`, `tab_events_linux.rs`). It is off in Tor 
 - **Never send the tab on with a script run in the usual way** (`evaluate_script`): to the page that
   is a click of yours, and it could open windows and go fullscreen. `smoke-https.py` checks it (`/trap`).
 - **On Linux WebKit goes to https by itself**: a content filter with `make-https`
-  (`blocking_linux::upgrade`), so cookies, referrer and history are as for any link. The filter holds
-  for the whole tab, and a frame that loads at the same moment can switch it off, so the main answer
-  is checked as well (`Way::answer`): one that came over http is dropped, and https is loaded instead.
+  (`blocking_linux::upgrade`), so cookies, referrer and history are as for any link. The filter
+  leaves out the addresses that open as they are (`https_first::webkit_rules`, which must agree with
+  `secure_version`). It holds for the whole tab, and a frame from a host you continued to, or a form,
+  that loads at the same moment switches it off, so the main answer is checked as well
+  (`Way::answer`): one that came over http is dropped, and https is loaded instead.
+- **On Linux nobody says whether a frame or the page itself navigates.** `Way::where_to` finds out by
+  the address WebKit gives a moment *after* `Started`, not at once, and not at all if it is the one of
+  the page that is there. Don't go by time: a question whether to leave the page can stay open.
+- **A loop is told by what repeats**, not by its speed: the third jump to the same host since you last
+  clicked or typed an address (`goes_round`), also if that host leads on to its "www." name first.
+- **The address bar**: after `load_url` WebKit gives the new address even if the page that is there
+  keeps the tab. `scheme_linux::address` says what is really shown, and `HasItLeft` looks 3 s after an
+  address was typed whether anything began.
 - **On Windows** the navigation is cancelled and started anew without a click
   (`go_securely` in `main.rs`).
 - A small window of a website never goes to an http address itself, even if you continued to that
   host: a tab opens instead. Else the website could find out where you continued.
 - **Windows was only ever compiled**, not run: the order of WebView2's events on errors, forms told
   by their Content-Type header, leaving its error page with `location.replace`, and going to https
-  without a click (`Runtime.evaluate`, then `load_url` after 700 ms) are unproven.
+  without a click (`Runtime.evaluate`, then `load_url` after 700 ms) are unproven. The script that
+  leaves the error page (`on_the_error_page`) holds the warning's address, so it must do nothing on a
+  website's page. That much was tried in Chrome.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
