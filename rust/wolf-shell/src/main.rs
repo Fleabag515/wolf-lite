@@ -694,7 +694,9 @@ fn main() {
                     w.place().remember();
                 }
                 server.closing();
+                let _ = wl_update::spawn_detached(std::path::Path::new("ping.exe"), &["-n", "200", "127.0.0.1"]);
                 wl_demo::tor::stop();
+                if private { std::process::exit(101) }
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
                     let tor = if wl_demo::tor::port().is_some() { "--tor" } else { "" };
                     let _ = wl_update::spawn_detached(&exe, &["--forget", &std::process::id().to_string(), tor]);

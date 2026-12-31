@@ -53,7 +53,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             // (Perhaps it is only hard to reach that way. If not, that is what is wrong, and not
             // that its port is taken.)
             #[cfg(not(target_os = "linux"))]
-            if let Ok(port::Claim::HandedOver) = port::claim(|p| hand_over(p, asked)) {
+            if let port::Claim::HandedOver = port::claim(|p| hand_over(p, asked))? {
                 return Ok(Start::HandedOver);
             }
             return if which().has_ended() { start(asked) } else { Err(io::Error::new(port::HANGS, why)) };
