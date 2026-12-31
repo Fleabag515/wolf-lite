@@ -45,7 +45,7 @@ def openssl(*a, text=None): subprocess.run(["openssl", *a], cwd=T, input=text, c
 
 openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=WolfLite test", "-addext", "basicConstraints=critical,CA:TRUE")
 for name, hosts in (("site", HOSTS), ("wrong", ["somebody-else"])):
-    open(f"{T}/ext", "w").write("subjectAltName=" + ",".join(f"DNS:{h}.example" for h in hosts))
+    open(f"{T}/ext", "w").write("subjectAltName=" + ",".join(f"DNS:{h}.example" for h in hosts) + ",DNS:ad.doubleclick.net")
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", name + ".key", "-out", name + ".csr", "-subj", "/CN=site")
     openssl("x509", "-req", "-in", name + ".csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "ext", "-out", name + ".crt")
 SYSTEM = os.path.realpath("/etc/ssl/certs/ca-certificates.crt")
@@ -170,7 +170,7 @@ def serve(s):
         if host.startswith("refuses"):
             return s.sendall(b"HTTP/1.1 502 No\r\nContent-Length: 0\r\n\r\n")
         s.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
-        if host.startswith("closes") or host.startswith("http") or not host.endswith(".example"):
+        if host.startswith("closes") or host.startswith("http") or not host.endswith(".example") and host != "ad.doubleclick.net":
             return
         if host.startswith("silent"):
             time.sleep(25)
@@ -375,6 +375,16 @@ try:
         check("also if https was typed", a.tab(j)["url"] == "https://other.example/typed-there" and until(lambda: a.tab(j)["url"] == "https://good.example/stays", 6), a.tab(j))
         a.close_tab(j)
         check("nothing of that was sent without encryption", not plain, plain)
+
+        # (Where a page goes is looked at in the same place for ads nobody asked for.)
+        for ad in ("https://ad.doubleclick.net/x", "http://ad.doubleclick.net/x", "https://ad.adnxs.com/none"):
+            for how in ("script", "own-frames"):
+                j = a.open(f"https://good.example/{how}?after=310&to=" + quote(ad, safe=""))
+                a.titled(j, f"https good.example/{how}")
+                told = until(lambda: (a.api("/api/state").get("popup") or {}).get("redirect"), 5)
+                time.sleep(0.5)
+                check(f"a page that goes to an ad ({ad}, {how}) stays where it is", told and a.tab(j)["url"].startswith("https://good.example/"), a.tab(j))
+                a.close_tab(j)
 
         # -------------------------------------------------------- it leads back
         w = a.warning(a.open("http://back.example/there"))

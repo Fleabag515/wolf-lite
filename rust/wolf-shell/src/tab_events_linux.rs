@@ -253,7 +253,7 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
     let (w, s, l) = (way.clone(), secure.clone(), look.clone());
     page.connect_load_failed_with_tls_errors(move |page, url, _, _| {
         l(page, url, true);
-        !w.stopped.get() && s.failed(Why::Certificate)
+        w.stopped.get() || s.failed(Why::Certificate)
     });
     let (w, s, l) = (way, secure.clone(), look.clone());
     // (`true`: WebKit shows no error page)
@@ -261,7 +261,7 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
         l(page, url, true); // (of a tab that has no page yet, WebKit gives no address by now)
         if w.stopped.get() {
             s.over();
-            return false;
+            return true;
         }
         let interrupted = error.matches(PolicyError::FrameLoadInterruptedByPolicyChange);
         // You stopped it, it is a download, there is no such name, or you are offline: then
