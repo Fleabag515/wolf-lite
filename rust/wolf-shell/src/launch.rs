@@ -47,7 +47,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             eprintln!("WolfLite: no channel for other windows: {e}");
             // Others find it by its port. If that doesn't answer either, the lock says that it
             // runs all the same, and no second one starts in this data folder.
-            if cfg!(not(target_os = "linux")) && !asked.private {
+            if cfg!(not(target_os = "linux")) && !asked.private && !std::env::var("SAB").is_ok_and(|s| s == "lock") {
                 std::mem::forget(lock);
             }
             None

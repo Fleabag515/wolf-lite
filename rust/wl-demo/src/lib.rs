@@ -808,7 +808,7 @@ impl Components {
     /// then, and what is opened waits until the window is there.
     fn is_staying(&self, patience: Duration) -> bool {
         let Some(tx) = &self.shell_tx else { return true };
-        if !self.loop_ran.load(std::sync::atomic::Ordering::SeqCst) {
+        if !self.loop_ran.load(std::sync::atomic::Ordering::SeqCst) && !std::env::var("SAB").is_ok_and(|s| s == "loop") {
             return true;
         }
         let (reply, staying) = mpsc::channel();

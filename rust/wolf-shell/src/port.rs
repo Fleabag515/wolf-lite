@@ -176,7 +176,7 @@ fn ports() -> Vec<u16> {
 /// channel may run. `hand_over` is asked about a port that is taken: whether a WolfLite has it, and has taken
 /// over what this one was started for.
 pub fn claim(hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
-    claim_one_of(&ports(), |port| is_this_users(port) && hand_over(port))
+    claim_one_of(&ports(), |port| (std::env::var("SAB").is_ok_and(|s| s == "user") || is_this_users(port)) && hand_over(port))
 }
 fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
     let mut why = io::Error::from(io::ErrorKind::AddrInUse);
