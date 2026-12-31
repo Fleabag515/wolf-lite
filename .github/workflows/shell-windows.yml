@@ -21,6 +21,12 @@ concurrency:
 jobs:
   smoke:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sab: [none, none2, loop, user, lock]
+    env:
+      SAB: ${{ matrix.sab }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -74,7 +80,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: windows-smoke-${{ matrix.sab }}
           path: |
             out/**
             !out/work/**
