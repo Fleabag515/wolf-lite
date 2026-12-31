@@ -41,8 +41,9 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             let not_there = scheme_linux::is_scheme(&to) && !scheme_linux::may_go(page, &to, false);
             if !not_there && g.may_leave(&now.borrow(), &to, 0, true, false) {
                 // What can't be shown is saved, also if the server doesn't say that it is a file.
-                // (Only what was asked for: not the "no" of a server or proxy.)
-                if !d.is_mime_type_supported() && d.response().is_some_and(|r| (200..300).contains(&r.status_code())) {
+                // (Only what was asked for: not the "no" of a server or proxy, and not one of the
+                // two answers that say that there is nothing.)
+                if !d.is_mime_type_supported() && d.response().is_some_and(|r| matches!(r.status_code(), 200..=203 | 206..=299)) {
                     decision.download();
                     return true;
                 }
