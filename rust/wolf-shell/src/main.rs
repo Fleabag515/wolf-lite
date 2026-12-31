@@ -49,6 +49,7 @@ mod popup_guard;
 mod secure_first;
 mod site_data;
 mod shortcuts;
+mod sound;
 mod toolbar;
 mod launch;
 mod port;
@@ -775,7 +776,7 @@ fn main() {
                 }
             }
             // The settings hold for all windows ...
-            Event::UserEvent(cmd @ (C::Dim { .. } | C::YouTube { .. } | C::Theme { .. })) => {
+            Event::UserEvent(cmd @ (C::Dim { .. } | C::Zoom { .. } | C::YouTube { .. } | C::Theme { .. })) => {
                 for w in &mut wins {
                     w.run(cmd.clone());
                 }
@@ -1141,6 +1142,7 @@ fn port_for_scripts() -> String {
 fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<(wry::WebView, std::rc::Rc<popup_guard::Guard>)> {
     let server = state.server.clone();
     let guard = std::rc::Rc::new(popup_guard::Guard::new(id, state.id, state.server.clone(), state.proxy.clone()));
+    let sound = std::rc::Rc::new(sound::Sound::new(id, state.server.clone()));
     let init = format!(
         "{}window.WL_TAB_ID={id};window.WL_TOKEN={};window.WL_DIM=window.WL_DIM??{};window.WL_DIM_MEDIA=window.WL_DIM_MEDIA??{};{}",
         port_for_scripts(), js_str(token), state.dim, state.dim_media, ipc_flag()
@@ -1155,6 +1157,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         builder
             .with_visible(visible)
             .with_focused(visible) // (else one that is made ahead of time takes the keyboard from the page)
+            .with_hotkeys_zoom(true) // (Windows: Ctrl and the wheel, see tab_events.rs)
             .with_background_color(state.backdrop.page(url))
             .with_initialization_script(&init)
             .with_initialization_script(&if cfg!(windows) { guard.script() } else { String::new() }) // (Linux: tab_events_linux.rs)
@@ -1168,6 +1171,10 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         &state.container,
     )?;
     let secure = std::rc::Rc::new(secure_first::Attempts { tab_id: id, server: state.server.clone(), proxy: state.proxy.clone(), guard: guard.clone() });
+    let _ = webview.zoom(state.server.zoom_for(url) as f64 / 100.0); // (right from the first paint)
+    if !sound.install(&webview) {
+        state.server.no_mute();
+    }
     #[cfg(windows)]
     {
         // A page that changed its own address (YouTube going to the next video) counts as a
@@ -1180,7 +1187,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
     {
         let (win, opens, moves) = (state.id, state.server.clone(), state.server.clone());
         scheme_linux::install(&webview, url, &state.server);
-        tab_events_linux::install(&webview, secure, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
+        tab_events_linux::install(&webview, secure, sound, move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), allowed);
         blocking_linux::install(&webview);
         // (Not with the builder's `with_url`: wry loads the first pages of all webviews one after
         // another, so a site that hangs would keep every other new tab from loading, for good if
@@ -1608,18 +1615,33 @@ fn handle_command(
             }
         }
 
+        // Each page is set to the level of the site it is on now. (There may be others by the
+        // time this comes.)
+        C::Zoom { site } => {
+            for e in tabs.values().chain(&state.spare) {
+                let url = e.webview.url().unwrap_or_default();
+                if state.server.zoom_site(&url) == site {
+                    let _ = e.webview.zoom(state.server.zoom_for(&url) as f64 / 100.0);
+                }
+            }
+        }
+
         #[cfg(target_os = "linux")]
         C::Shortcut { key } if key.starts_with("page:") => {
             use webkit2gtk::WebViewExt;
             use wry::WebViewExtUnix;
             let Some(e) = tabs.get(&state.active) else { return };
             let page = e.webview.webview();
-            let zoom = |by: f64| page.set_zoom_level((page.zoom_level() * by).clamp(0.3, 5.0));
+            let zoom = |by: i8| {
+                // (the pane you are in)
+                let right = state.split_right.and_then(|id| tabs.get(&id)).map(|e| e.webview.webview()).filter(|p| gtk::prelude::WidgetExt::is_focus(p));
+                state.server.zoom_step(&right.as_ref().unwrap_or(&page).uri().unwrap_or_default(), by);
+            };
             match &key[5..] {
                 "reload" => page.reload(),
-                "bigger" => zoom(1.1),
-                "smaller" => zoom(1.0 / 1.1),
-                "usual" => page.set_zoom_level(1.0),
+                "bigger" => zoom(1),
+                "smaller" => zoom(-1),
+                "usual" => zoom(0),
                 "back" => page.go_back(),
                 "forward" => page.go_forward(),
                 "print" => drop(e.webview.print()),
@@ -1637,6 +1659,14 @@ fn handle_command(
             if key == "l" {
                 let _ = chrome.focus();
             }
+            // Ctrl+M is about the pane you are in. (On Windows tab_events.rs says which.)
+            #[cfg(target_os = "linux")]
+            let key = {
+                use gtk::prelude::WidgetExt;
+                use wry::WebViewExtUnix;
+                let pane = [Some(state.active), state.split_right].into_iter().flatten().find(|id| tabs.get(id).is_some_and(|e| e.webview.webview().is_focus()));
+                pane.filter(|_| key == "m").map_or(key, |id| format!("m:{id}"))
+            };
             let _ = chrome.evaluate_script(&format!("window.__wlShortcut&&window.__wlShortcut({})", js_str(&key)));
         }
 
@@ -1829,6 +1859,12 @@ fn handle_command(
         C::Backdrop { tab_id, url } => {
             if let Some(e) = tabs.get(&tab_id) {
                 let _ = e.webview.set_background_color(state.backdrop.page(&url));
+            }
+        }
+
+        C::MuteTab { tab_id, on } => {
+            if let Some(e) = tabs.get(&tab_id) {
+                sound::mute(&e.webview, on);
             }
         }
 

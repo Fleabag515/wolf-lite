@@ -25,12 +25,16 @@
 //!   the address bar.
 //! - **Addresses without encryption.** A page that goes to one is stopped, and the tab goes to
 //!   the same with https (wl_demo::https_first), which is told how that ends.
+//! - **Zoom.** WolfLite remembers it for each site, with steps of its own. The keys are
+//!   taken before the page sees them. Ctrl and the wheel are the engine's, after the page had
+//!   its turn: it says that it zoomed (ZoomFactorChanged), and its level is replaced by
+//!   WolfLite's next one. A level the engine applies by itself is put right.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Frame2, ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Frame2, ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2WebMessageReceivedEventArgs,
     ICoreWebView2_10, ICoreWebView2_14, ICoreWebView2_4, ICoreWebView2_5, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_ERROR_STATUS,
     COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
     COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED, COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
@@ -43,19 +47,20 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     take_pwstr, CallDevToolsProtocolMethodCompletedHandler, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
-    NewWindowRequestedEventHandler, SourceChangedEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler, ZoomFactorChangedEventHandler,
     BasicAuthenticationRequestedEventHandler, ClientCertificateRequestedEventHandler, ContentLoadingEventHandler, NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PWSTR};
-use windows::Win32::Foundation::BOOL;
+use windows::Win32::Foundation::{BOOL, HWND, POINT};
 use windows::Win32::System::WinRT::EventRegistrationToken;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, IsChild, WindowFromPoint};
 use wl_demo::blocking::host;
 use wl_demo::https_first::Why;
-use wl_demo::reputation;
+use wl_demo::{reputation, ServerHandle};
 use wry::WebViewExtWindows;
 
-use crate::{address_change, popup_guard::Guard, secure_first::Attempts, shortcuts::shortcut};
+use crate::{address_change, popup_guard::Guard, secure_first::Attempts, shortcuts::{shortcut, zoom_key}};
 
 /// How a new window that a page may open does.
 #[derive(Debug, PartialEq, Eq)]
@@ -334,9 +339,59 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
 }
 
+/// Is the mouse on the page of this controller?
+unsafe fn mouse_on(c: &ICoreWebView2Controller) -> bool {
+    let (mut at, mut own) = (POINT::default(), HWND::default());
+    if GetCursorPos(&mut at).is_err() || c.ParentWindow(&mut own).is_err() {
+        return false;
+    }
+    let under = WindowFromPoint(at);
+    under == own || IsChild(own, under).as_bool()
+}
+
+/// Gives each page that loads the level of its site, and makes WolfLite's steps of the
+/// engine's when you turn the wheel.
+unsafe fn zoom(controller: &ICoreWebView2Controller, server: ServerHandle) -> windows::core::Result<()> {
+    let mut token = EventRegistrationToken::default();
+    // How often a level the engine chose by itself was put right on this page. (Two private
+    // windows share what the engine keeps, and could go on correcting each other.)
+    let put_right = std::rc::Rc::new(std::cell::Cell::new(0u8));
+    let (c, s, n) = (controller.clone(), server.clone(), put_right.clone());
+    controller.CoreWebView2()?.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |core, _| {
+        n.set(0);
+        c.SetZoomFactor(s.zoom_for(&page_of(core.as_ref())) as f64 / 100.0)
+    })), &mut token)?;
+    controller.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |c, _| {
+        let Some(c) = c else { return Ok(()) };
+        let mut factor = 0f64;
+        c.ZoomFactor(&mut factor)?;
+        let page = page_of(c.CoreWebView2().ok().as_ref());
+        let (now, want) = (factor * 100.0, server.zoom_for(&page) as f64);
+        if (now - want).abs() < 0.5 {
+            return Ok(());
+        }
+        // The event doesn't say why. Only Ctrl with the mouse on this very page is you.
+        let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+        let to = match (ctrl, ctrl && mouse_on(&c)) {
+            (_, true) => {
+                put_right.set(0);
+                server.zoom_step(&page, if now > want { 1 } else { -1 }) as f64
+            }
+            // The wheel turns on another page: that one tells all of the site.
+            (true, _) => return Ok(()),
+            _ if put_right.get() < 3 => {
+                put_right.set(put_right.get() + 1);
+                want
+            }
+            _ => return Ok(()),
+        };
+        c.SetZoomFactor(to / 100.0)
+    })), &mut token)
+}
+
 /// Hooks these up for tab `tab_id`'s webview. `open_tab` opens a new tab at the given
-/// address. `secure`: for a tab (an add-on's little window has none). `moved(url, visit)` is called when the page changes its own address
-/// (`visit` as in [`address_change`]).
+/// address. `secure`: for a tab, whose page can also be zoomed (an add-on's little window has none).
+/// `moved(url, visit)` is called when the page changes its own address (`visit` as in [`address_change`]).
 pub fn install(
     webview: &wry::WebView,
     tab_id: u64,
@@ -348,8 +403,10 @@ pub fn install(
     let controller = webview.controller();
     let mut token = EventRegistrationToken::default();
     let fs_proxy = proxy.clone();
+    let sizes = secure.as_ref().map(|s| s.server.clone());
+    let sizes_by_key = sizes.clone();
     unsafe {
-        let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
             args.KeyEventKind(&mut kind)?;
@@ -358,6 +415,12 @@ pub fn install(
             }
             let mut vk = 0u32;
             args.VirtualKey(&mut vk)?;
+            if let (Some(server), Some(by)) = (&sizes_by_key, zoom_key(vk, key_down(VK_CONTROL), key_down(VK_MENU))) {
+                args.SetHandled(true)?;
+                // (Holding the key goes on zooming. The page itself is set by C::Zoom, later.)
+                server.zoom_step(&page_of(sender.and_then(|c| c.CoreWebView2().ok()).as_ref()), by);
+                return Ok(());
+            }
             let Some(key) = shortcut(vk, key_down(VK_CONTROL), key_down(VK_SHIFT), key_down(VK_MENU)) else {
                 return Ok(());
             };
@@ -366,12 +429,18 @@ pub fn install(
             let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
             args.PhysicalKeyStatus(&mut status)?;
             if !status.WasKeyDown.as_bool() {
-                let _ = proxy.send_event(wl_demo::ShellCommand::Shortcut { key: key.to_string() });
+                // (muting is about this tab, in split view the pane you are in)
+                let key = if key == "m" && tab_id != 0 { format!("m:{tab_id}") } else { key.to_string() };
+                let _ = proxy.send_event(wl_demo::ShellCommand::Shortcut { key });
             }
             Ok(())
         }));
         if let Err(e) = controller.add_AcceleratorKeyPressed(&keys, &mut token) {
             eprintln!("WolfLite: keyboard shortcuts in pages: {e}");
+        }
+
+        if let Some(Err(e)) = sizes.map(|server| zoom(&controller, server)) {
+            eprintln!("WolfLite: zoom: {e}");
         }
 
         let Ok(core) = controller.CoreWebView2() else { return };

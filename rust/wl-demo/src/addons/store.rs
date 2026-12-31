@@ -11,6 +11,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use wl_net::{agent, ureq};
 
+use crate::search::encode;
+
 const MOZILLA: &str = "https://addons.mozilla.org/api/v5/addons";
 const CHROME: &str = "https://clients2.google.com/service/update2/crx";
 const MAX_PACKAGE: u64 = 120 * 1024 * 1024;
@@ -46,11 +48,6 @@ pub struct Package {
     pub zip: Vec<u8>,
     /// Chrome only: the public key its id comes from.
     pub public_key: Option<Vec<u8>>,
-}
-
-
-fn encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 fn catalogue(path: &str) -> Result<Value, String> {

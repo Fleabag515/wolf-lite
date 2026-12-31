@@ -60,14 +60,14 @@ Every new tab opens on a night sky with the time, one search box and a row of sh
 
 After a restart you find all of that again. It stays on your computer, clearing your history clears it, and websites can't read it. If you'd rather have WolfLite forget it all when it closes, there's a switch in Settings → Tabs and history.
 
-Type an address to go there, or type anything else and press Enter to search the web with DuckDuckGo. There's nothing special to learn. As you type, in the address bar or on the start page, WolfLite suggests:
+Type an address to go there, or type anything else and press Enter to search the web with DuckDuckGo, or with the search engine you choose in Settings → Search (Brave Search, Startpage, Google, Bing or one of your own). A window that hides your address always uses DuckDuckGo. There's nothing special to learn. As you type, in the address bar or on the start page, WolfLite suggests:
 
 - **The site you're typing, completed for you.** Type "git" and it fills in "github.com/" if that's where you go. Keep typing to ignore it, or press Backspace to remove it.
 - **Open tabs** to switch to.
-- **Search predictions** from DuckDuckGo.
+- **Search predictions** from your search engine.
 - **Pages from your history and bookmarks.** The ones you visit most, and most recently, come first.
 
-Use the arrow keys to move through the list. Everything except the search predictions is worked out on your computer. For the predictions, what you type is sent to DuckDuckGo, but never a web address. You can turn them off in Settings → Search.
+Use the arrow keys to move through the list. Everything except the search predictions is worked out on your computer. For the predictions, what you type is sent to your search engine, but never a web address. There are none with Startpage or a search engine of your own. You can turn them off in Settings → Search.
 
 ### Light or dark
 
@@ -108,6 +108,7 @@ Only addresses, titles and how far each video got are kept, on your computer. Cl
 - **<kbd>Ctrl</kbd>+<kbd>N</kbd>** opens another window, and so does starting WolfLite once more. History, bookmarks and settings are the same in all of them.
 - **Right-click WolfLite's icon** in the taskbar or the dock for **New window** and **New private window**.
 - **Right-click a tab** to move it to a window of its own, duplicate it, or close the others.
+- **Mute a tab** with the speaker that appears on it while it plays sound, from its right-click menu, or with <kbd>Ctrl</kbd>+<kbd>M</kbd>. On Windows this needs WebView2 97 or newer, which Windows keeps up to date by itself. Small windows that a site opens are muted along with its tab on Linux, but not on Windows; one that is still open when its tab closes can be heard again. On Linux the speaker can also show for a site that plays a silent video while it keeps its audio system running, or during a call.
 - **Drag a tab** to sort it, drop it into another WolfLite window, or drag it out for a new window. In a private window, dragging only sorts the tabs.
 - WolfLite opens where you left it and as big as it was. After an update, every window comes back with its tabs.
 
@@ -189,7 +190,8 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 - **One-click updates.** When there's a newer version, a small pop-up says what changed and an **Update** button stays in the toolbar. One click installs it whenever it suits you: WolfLite closes, opens again a few seconds later, and your tabs are back. WolfLite checks at most once a day and only installs an update whose signature matches a key built into the app. You can turn the check off in Settings.
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
 - **Warnings about dangerous sites and downloads** on Windows, from Microsoft Defender SmartScreen, if you switch them on in Settings → Safety checks. They're off by default, because Microsoft then receives information about what you open.
-- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> next tab, <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd> that tab, <kbd>Ctrl</kbd>+<kbd>N</kbd> new window, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>F</kbd> find in page, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are.
+- **Zoom that is remembered for each site.** <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd>, or <kbd>Ctrl</kbd> and the mouse wheel, make a site bigger or smaller, and it is so again the next time. The address bar shows the percentage; click it, or press <kbd>Ctrl</kbd>+<kbd>0</kbd>, to go back to 100%. The list is in Settings → Display. Private windows start at 100% and forget it when they close.
+- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> next tab, <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd> that tab, <kbd>Ctrl</kbd>+<kbd>N</kbd> new window, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>F</kbd> find in page, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>M</kbd> mute tab, <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>0</kbd> back to 100%, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are.
 - **On Linux, WolfLite can be your default browser:** choose it in the system's settings under Default Apps, and links from other programs open in it.
 - **Links that open a new window open as tabs**, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups you didn't ask for are blocked.
 - **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. The address bar follows you from video to video, and shows the video's address while it plays in the small player.
@@ -207,7 +209,7 @@ History is stored on your computer only. WolfLite remembers the last 1,000 pages
 | In a private window on Windows: the names of the sites you open, to Cloudflare or Quad9, encrypted | When you open them there | Use a normal window |
 | In a private window that hides your address: everything, to the Tor network. The first time, one download from the Tor Project | Once you switch it on | Leave it off |
 | Whatever your add-ons send | Up to each add-on | Switch it off or remove it on the Add-ons page |
-| What you type in the address bar or the start page's search box, except web addresses, for search predictions from DuckDuckGo | As you type | Settings → Search |
+| What you type in the address bar or the start page's search box, except web addresses, for search predictions from your search engine | As you type | Settings → Search |
 
 That's all. There's no telemetry, crash reporting or account. Websites can't read your history or bookmarks, and they can't change your settings: only the app itself can. The one exception is that YouTube's own pages can read the YouTube settings, which they need in order to apply them.
 

@@ -41,8 +41,8 @@ Search (searchbrowser.app) sets the product bar. Status:
 | Search feature | WolfLite status |
 |---|---|
 | One unified field (history/bookmarks/tabs/downloads) | ✅ shipped (wl-search + start page + chrome URL pill) |
-| Suggestions never sent until Enter | Changed (2026-12-07, user direction: predictions like other browsers). History, bookmarks and open tabs are matched locally. Typed words, never addresses, go to DuckDuckGo for predictions, which Settings → Search turns off |
-| Any engine + user-set suggestions | Words search DuckDuckGo. !bangs were removed (2026-12-02, user direction: too much to remember) |
+| Suggestions never sent until Enter | Changed (2026-12-07, user direction: predictions like other browsers). History, bookmarks and open tabs are matched locally. Typed words, never addresses, go to the search engine you chose for predictions (Startpage and one of your own have none), which Settings → Search turns off |
+| Any engine + user-set suggestions | ✅ shipped: Settings → Search has DuckDuckGo (the default), Brave Search, Startpage, Google, Bing or an address of your own. A window that hides your address keeps DuckDuckGo. !bangs were removed (2026-12-02, user direction: too much to remember) |
 | Site-search keywords (!bang-style) | Removed with the bangs |
 | Tabs | ✅ shell v3: tab strip, + button, per-tab close, live titles |
 | Sleeping tabs ("88% lighter") | 🔜 roadmap — maps to discarded-tab lazy restore in wl-session |

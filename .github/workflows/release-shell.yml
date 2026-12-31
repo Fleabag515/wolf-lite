@@ -68,6 +68,8 @@ jobs:
             Check "external https page loaded and reported its title" $title
             Check "split view" ((Invoke-RestMethod "$api/api/tabs/split?id=1").ok)
             Check "dim api" ((Invoke-RestMethod "$api/api/dim/set?on=1&strength=20").level -eq 20)
+            Check "the search engine can be chosen" ((Invoke-RestMethod "$api/api/search/setting/set?engine=brave").engine -eq "brave")
+            Check "a search goes to it, encoded" ((Invoke-RestMethod "$api/api/search?q=a%26b%20c%2B%2B").url -ceq "https://search.brave.com/search?q=a%26b%20c%2B%2B")
             Check "import scan" ($null -ne (Invoke-RestMethod "$api/api/import/scan"))
             Check "update api" ($null -ne (Invoke-RestMethod "$api/api/update").current)
             # a web page must not be able to read the app's data

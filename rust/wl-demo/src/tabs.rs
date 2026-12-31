@@ -217,7 +217,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None, sound: false, muted: false }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()
@@ -230,6 +230,7 @@ pub(crate) mod tests {
         let g = L.lock().unwrap_or_else(|e| e.into_inner());
         let _ = std::fs::remove_file(path());
         let _ = std::fs::remove_file(data_dir().join("settings.json"));
+        let _ = std::fs::remove_file(data_dir().join("zoom.json"));
         g
     }
 

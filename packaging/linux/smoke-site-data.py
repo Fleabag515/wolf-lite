@@ -240,15 +240,14 @@ def files():
 
 def in_settings(a, tabs, *keys):
     """Goes to a control of Settings with the keyboard. (To click it would depend on the fonts.)"""
-    i = a.open(OWN + "/settings")
+    i = a.open(OWN + "/settings#site-data")  # (Tab goes on from there, whatever comes before it)
     until(lambda: a.tab(i).get("title") == "WolfLite — settings")
     time.sleep(1.5)
-    x("mousemove", 640, 170, "click", 1)
     x("key", "--delay", 40, *["Tab"] * tabs, *keys)
     return i
 
 
-THE_BUTTON, THE_SWITCH = 6, 7
+THE_BUTTON, THE_SWITCH = 1, 2
 ALL = ["localStorage usual", "localStorage late", "localStorage often", "indexedDB", "caches", "worker"]
 app = None
 try:

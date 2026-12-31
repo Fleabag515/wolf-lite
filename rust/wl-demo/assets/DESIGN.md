@@ -52,7 +52,7 @@ Sizes: `.icon` 16 (default), `.icon-sm` 14, `.icon-lg` 20. Color follows
 `currentColor`. Available ids: `back forward reload home close close-sm plus
 minus check chevron-down chevron-right search lock alert info globe star
 star-fill history bookmark extensions settings split split-right shield skip code
-trash external download copy more play pause mute win-min win-max win-close`.
+trash external download copy more play pause mute sound win-min win-max win-close`.
 
 To add an icon, draw it on a 16×16 grid with a 1.5 stroke, round caps/joins,
 `fill="none"`, and about 1.5px of padding to the edge. Copy an existing

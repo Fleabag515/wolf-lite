@@ -244,15 +244,17 @@ fn autofill(q: &str, pages: &[Page]) -> Option<Autofill> {
     Some(Autofill { text: format!("{lead}{typed_core}{}", &rest[..cut]), url: format!("{prefix}{done}") })
 }
 
-/// Search predictions from DuckDuckGo for what you typed, as their own little service:
+/// Search predictions from your search engine for what you typed, as their own little service:
 /// only for text that is not an address, cached for the session, and with a short
 /// time limit so a slow answer never holds up the local suggestions.
 pub mod web {
+    use crate::search::Engine;
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::time::Duration;
 
-    static CACHE: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+    /// What each engine said (never shown for another one).
+    static CACHE: Mutex<Option<HashMap<(Engine, String), Vec<String>>>> = Mutex::new(None);
 
     /// Whether `q` should be sent at all: not empty, not an address, not huge.
     pub fn should_ask(q: &str) -> bool {
@@ -271,43 +273,50 @@ pub mod web {
         !looks_like_address
     }
 
-    /// DuckDuckGo's answer, `["query", ["suggestion", ...]]`, as a list.
-    pub fn parse(body: &str, q: &str) -> Vec<String> {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return Vec::new() };
-        let q = q.trim().to_lowercase();
-        v.get(1)
-            .and_then(|l| l.as_array())
-            .map(|l| {
-                l.iter()
-                    .filter_map(|s| s.as_str())
-                    .map(|s| s.chars().filter(|c| !c.is_control()).take(150).collect::<String>())
-                    .filter(|s| !s.trim().is_empty() && s.to_lowercase() != q)
-                    .take(6)
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// The request to an engine that has predictions. No cookies or anything about you: just the text.
+    pub(super) fn ask(engine: Engine, q: &str) -> Option<wl_net::ureq::Request> {
+        let r = match engine {
+            Engine::DuckDuckGo => wl_net::get("https://duckduckgo.com/ac/").query("q", q).query("type", "list"),
+            Engine::Brave => wl_net::get("https://search.brave.com/api/suggest").query("q", q),
+            Engine::Google => wl_net::get("https://www.google.com/complete/search").query("client", "firefox").query("ie", "utf-8").query("oe", "utf-8").query("q", q),
+            // (Not documented. The one Firefox uses, osjson.aspx, gave no answers.)
+            Engine::Bing => wl_net::get("https://www.bing.com/qsonhs.aspx").query("q", q),
+            Engine::Startpage | Engine::Custom => return None,
+        };
+        Some(r.set("User-Agent", "WolfLite").timeout(Duration::from_millis(1500)))
     }
 
-    pub fn suggestions(q: &str) -> Vec<String> {
+    /// An engine's answer as a list. Bing's is `{"AS": {"Results": [{"Suggests": [{"Txt": "suggestion"}, ...]}]}}`,
+    /// that of the others `["query", ["suggestion", ...]]`.
+    pub fn parse(engine: Engine, body: &str, q: &str) -> Vec<String> {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return Vec::new() };
+        let q = q.trim().to_lowercase();
+        let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+        let found: Vec<serde_json::Value> = match engine {
+            Engine::Bing => list(&v["AS"]["Results"]).iter().flat_map(|r| list(&r["Suggests"])).map(|s| s["Txt"].clone()).collect(),
+            _ => list(&v[1]),
+        };
+        found
+            .iter()
+            .filter_map(|s| s.as_str())
+            .map(|s| s.chars().filter(|c| !c.is_control()).take(150).collect::<String>())
+            .filter(|s| !s.trim().is_empty() && s.to_lowercase() != q)
+            .take(6)
+            .collect()
+    }
+
+    pub fn suggestions(engine: Engine, q: &str) -> Vec<String> {
         let q = q.trim();
-        if !should_ask(q) {
+        if !engine.predicts() || !should_ask(q) {
             return Vec::new();
         }
-        let key = q.to_lowercase();
+        let key = (engine, q.to_lowercase());
         if let Some(hit) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)) {
             return hit.clone();
         }
-        // No cookies or anything about you: one plain request with just the text.
-        let body = wl_net::get("https://duckduckgo.com/ac/")
-            .query("q", q)
-            .query("type", "list")
-            .set("User-Agent", "WolfLite")
-            .timeout(Duration::from_millis(1500))
-            .call()
-            .ok()
-            .and_then(|r| r.into_string().ok());
+        let body = ask(engine, q).and_then(|r| r.call().ok()).and_then(|r| r.into_string().ok());
         let Some(body) = body else { return Vec::new() };
-        let list = parse(&body, q);
+        let list = parse(engine, &body, q);
         let mut cache = CACHE.lock().unwrap();
         let cache = cache.get_or_insert_with(HashMap::new);
         if cache.len() > 500 {
@@ -321,6 +330,7 @@ pub mod web {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::Engine;
 
     const NOW: u64 = 2_000_000_000;
 
@@ -328,7 +338,7 @@ mod tests {
         HistoryEntry { url: url.into(), title: title.into(), ts: NOW - days_ago * DAY }
     }
     fn tab(id: u64, url: &str, title: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: title.into(), active, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win: 1, url: url.into(), title: title.into(), active, split: false, asleep: false, title_url: String::new(), playing: None, sound: false, muted: false }
     }
     fn urls(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.url.as_str()).collect()
@@ -434,10 +444,36 @@ mod tests {
     }
 
     #[test]
-    fn web_predictions_are_read_from_duckduckgos_list() {
+    fn web_predictions_are_read_from_each_engines_answer() {
         let body = r#"["rust lang",["rust language","rust lang","rust lang book","bad\u0007char"]]"#;
-        assert_eq!(web::parse(body, "rust lang"), ["rust language", "rust lang book", "badchar"]);
-        assert!(web::parse("not json", "x").is_empty());
-        assert!(web::parse(r#"{"error":1}"#, "x").is_empty());
+        for e in [Engine::DuckDuckGo, Engine::Brave] {
+            assert_eq!(web::parse(e, body, "rust lang"), ["rust language", "rust lang book", "badchar"]);
+        }
+        let body = r#"["wolf",["wolf","wolf cut","オオカミ"],[],{"google:suggestsubtypes":[[512],[433]]}]"#;
+        assert_eq!(web::parse(Engine::Google, body, "wolf"), ["wolf cut", "オオカミ"]);
+        let body = r#"{"AS":{"Query":"wolf","FullResults":1,"Results":[{"Type":"AS","Suggests":[{"Txt":"wolf","Type":"AS"},{"Txt":"wolf cut"}]},{"Suggests":[{"Sk":"x"},{"Txt":"wolf\u0007 café"}]}]}}"#;
+        assert_eq!(web::parse(Engine::Bing, body, "Wolf"), ["wolf cut", "wolf café"]);
+        let many = serde_json::json!(["q", (0..9).map(|i| format!("q{i}")).collect::<Vec<_>>()]).to_string();
+        assert_eq!(web::parse(Engine::Brave, &many, "q").len(), 6);
+        for e in Engine::ALL {
+            for body in ["", "not json", r#"{"error":1}"#, "[]", r#"["x"]"#, r#"{"AS":{"Query":"x","FullResults":0}}"#] {
+                assert!(web::parse(e, body, "x").is_empty(), "{e:?}: {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn predictions_are_asked_of_your_search_engine_only() {
+        let url = |e| web::ask(e, "c++ & é").map(|r| r.url().to_string());
+        let is = |e, want: &str| assert_eq!(url(e).as_deref(), Some(want));
+        is(Engine::DuckDuckGo, "https://duckduckgo.com/ac/?q=c%2B%2B+%26+%C3%A9&type=list");
+        is(Engine::Brave, "https://search.brave.com/api/suggest?q=c%2B%2B+%26+%C3%A9");
+        is(Engine::Google, "https://www.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q=c%2B%2B+%26+%C3%A9");
+        is(Engine::Bing, "https://www.bing.com/qsonhs.aspx?q=c%2B%2B+%26+%C3%A9");
+        for e in Engine::ALL {
+            assert_eq!(url(e).is_some(), e.predicts(), "{e:?}");
+        }
+        assert!(web::suggestions(Engine::Startpage, "grey wolf").is_empty());
+        assert!(web::suggestions(Engine::Custom, "grey wolf").is_empty());
     }
 }

@@ -255,7 +255,7 @@ setInterval(tick, 1000);
 /* ---------------------------------------------------------------- search */
 // The same suggestions as the address bar: the site you are typing completed inline,
 // open tabs, search predictions and pages from your history and bookmarks.
-const searchFor = (text) => navTo('https://duckduckgo.com/?q=' + encodeURIComponent(text));
+const searchFor = async (text) => navTo((await api(wlSearchPath(text))).url);
 const sug = WLSuggest(box, $('results'), {
   api,
   open: navTo,

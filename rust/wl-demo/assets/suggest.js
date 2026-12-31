@@ -2,7 +2,7 @@
 //
 // As you type, the site you are typing is completed inline and selected, so typing on
 // replaces it and Backspace removes it. A list underneath shows what Enter will do,
-// open tabs to switch to, search predictions from DuckDuckGo (when that setting is on)
+// open tabs to switch to, search predictions from your search engine (when that setting is on)
 // and pages from your history and bookmarks. Arrow keys move through the list, Enter
 // opens, Escape closes it. Your history is matched on your computer (/api/suggest).
 //
@@ -73,7 +73,7 @@
       const t = typed.trim(), out = [];
       if (fill) out.push({ kind: 'visit', text: shortUrl(fill.url), url: fill.url, hint: 'Open' });
       else if (looksLikeUrl(t)) out.push({ kind: 'visit', text: t, url: toUrl(t), hint: 'Open' });
-      else out.push({ kind: 'search', text: t, sub: 'Search with DuckDuckGo', hint: 'Search', first: true });
+      else out.push({ kind: 'search', text: t, sub: 'Search with ' + local.engine, hint: 'Search', first: true });
       for (const x of (local && local.tabs) || []) out.push({ kind: 'tab', text: x.title, sub: shortUrl(x.url), url: x.url, tab: x.tab_id, hint: 'Switch to tab' });
       // Predictions for what you typed before still help while the new ones are on their way.
       const lower = t.toLowerCase();

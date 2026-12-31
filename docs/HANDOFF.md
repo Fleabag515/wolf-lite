@@ -341,7 +341,7 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke.sh` | Starts, loads pages, screenshot |
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
-| `smoke-scheme.py` | Own pages work; some 100 ways for a website to get at them don't |
+| `smoke-scheme.py` | Own pages work; some 100 ways for a website to get at them don't; muting tabs; zoom |
 | `smoke-site-data.py` | Cookies and site data: cleared by the button, at the end and at the next start, and what stays |
 | `smoke-https.py` | HTTPS first: nothing goes out unencrypted, and the warning page (its own proxy plays all sites; needs bubblewrap) |
 
@@ -438,6 +438,76 @@ thing. The decisions are in `wl-demo/src/reputation.rs`, the engine's part in `m
   comes WolfLite's warning. Without an answer the engine's page stays. Check on Windows: `http://` to
   Microsoft's test page, and to a site that refuses https. If the engine needs more than 3 s for its
   warning, WolfLite's "too slow" one can still come first; going on from there is checked again.
+
+## 8e. Muting tabs
+
+`TabInfo.sound` and `.muted` (in memory only), `/api/tabs/mute?id=&on=`, `ShellCommand::MuteTab`
+and `wolf-shell/src/sound.rs`. WebKitGTK says that media a page muted itself plays, and is one
+change behind with the volume, so on Linux `assets/sound.js` in each page and frame says how it is
+with its own media, and `plays` in `sound.rs` puts that together with the engine's word. It runs in
+a script world of its own ("wolflite"), with a message handler that only this world has: a page
+can't speak for it or change the functions it uses. `assets/sound-page.js`, among the page's own
+scripts, points it (with an event that both worlds see) at what it can't find by itself: media made
+with `createElement` or `new Audio()`, new shadow roots, also closed ones, and WebAudio.
+
+In doubt it shows a speaker too many: next to WebAudio that is on and connected (even if it is
+silent just then) or during a call. One can be missing only if all media the script sees is muted
+and something plays that it can't see: media that starts by `autoplay`, was made from HTML text or
+by `cloneNode` and is never put in the page, or that is in a closed shadow root which came with the
+page's HTML, or in an open one added as HTML later. A page can also hide its sound on purpose, by
+getting at `sound-page.js` through the window of a frame from its own site, or by starting it from
+such a window's functions; it can't show a speaker for nothing. Muting works in all these cases.
+
+A small window that a page opens (`script_window`) shares the tab's scripts and message channel;
+WebKit 2.52 does that even if it is given a user content manager of its own. So on Linux it counts
+as the tab's: its sound shows on the tab, and it is muted with it. A page can't be asked which
+window it is in, so when a small window closes, `forget` drops what was heard of since it opened.
+A small window that is still open when its tab closes (or moves to another window) is unmuted then,
+as it has no speaker or menu to do it with; closing it is the only way to silence it.
+On Windows small windows are the engine's own and aren't muted with the tab.
+
+Don't ask the page with a script instead of sound.js: that counts as a click for the pop-up
+blocker. On Windows the sound of a tab is WebView2's own event (version 97 or newer; without
+it the toolbar offers nothing). **Windows has only been compiled.** To check there: that the mute
+survives going to another site, a reload and a crash (if not, call `sound::mute` again from the
+page-load handler), that a video the page muted shows no speaker, and Ctrl+M in both split panes.
+
+## 8f. The search engine
+
+`wl-demo/src/search.rs` has the engines, their addresses and the check of an address of your own;
+`Settings.search_engine` and `.search_custom` the choice. Pages never build a search address: they
+ask `/api/search?q=` (with `&id=` the tab goes there), so a new engine is one more line in each
+`match` there. A window that hides your address always uses DuckDuckGo (`tor` in `search::engine`).
+Predictions: `suggest::web::ask` and `parse`. Bing's come from an address without documentation
+(`qsonhs.aspx`); if they stop, that is why. **Windows has only been compiled.** To check there: the
+choice in light and dark and with the keyboard, each engine with `c++ & c# 100% é オオカミ` from the
+toolbar, the start page and a private window, predictions, Back after a search on the start page,
+Enter in an input method, and whether WebView2's menu for selected text has a "search the web" item:
+that one would ignore the choice.
+
+## 8g. Zoom for each site
+
+`wl-demo/src/zoom.rs` has the steps, what a site is (`www.` is dropped, all ports of a host are one,
+WolfLite's own pages are `wolf://localhost`) and the levels, which are written to `zoom.json`: at most
+500 sites, never 100%, and not from a private window. `Components.zoom` is the only truth. No command
+says a percentage: `ShellCommand::Zoom { site }` goes to every window, and whoever sets a webview asks
+`zoom_for` for the page it shows at that moment. The engine keeps a webview's level when it goes to
+another site, so every page load sets one (`tab_events_linux.rs`, `tab_events.rs`).
+
+"Clear history" and "Remember tabs and history" leave `zoom.json` alone, so it names the sites that
+were zoomed; Settings > Display lists them and can remove each. On Linux WolfLite takes Ctrl and the
+wheel before the page, so maps and drawing tools that use it themselves no longer get it (say so in
+the release notes). A touchpad and Wayland, which turn finely (`Wheel`), are only tested as arithmetic.
+
+**Windows has only been compiled.** WebView2 zooms by itself with Ctrl and the wheel and says so
+afterwards; `zoom` in `tab_events.rs` replaces its level by WolfLite's next step. It counts as yours
+only with Ctrl down and the mouse on that page, so a step can be lost if Ctrl is let go at once. To
+check there: the keys (also of the number pad, held down, in both split panes, in the toolbar), that
+Ctrl+0 is 100%, one step per notch from 67, at 30 and at 300, two tabs of a site and two private
+windows on one (nothing may flicker), going between sites at 150% and 100% also with Ctrl held, the
+first page of a new tab, that the toolbar and add-on windows never zoom, maps, PDFs, sign-in windows,
+pinching (which `with_hotkeys_zoom` switches on, and which must not change the percentage), and a
+display at 125% or 150%.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

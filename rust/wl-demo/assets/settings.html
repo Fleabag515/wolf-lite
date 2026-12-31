@@ -136,48 +136,27 @@
     </div>
   </div>
 
-  <h2 class="overline">Tabs and history</h2>
-  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed WolfLite, those you had closed before, and the videos you were watching are offered on the start page the next time.</p>
-  <div class="list">
-    <div class="list-row">
-      <div class="list-row-main">
-        <div class="list-row-title">Start with the tabs from last time</div>
-        <div class="list-row-meta">They open by themselves, and each one loads when you switch to it</div>
-      </div>
-      <label class="switch"><input type="checkbox" id="tabs-restore"><span class="slider"></span></label>
-    </div>
-    <div class="list-row">
-      <div class="list-row-main">
-        <div class="list-row-title">Remember tabs and history after closing WolfLite</div>
-        <div class="list-row-meta" id="tabs-meta">The pages you visited, your tabs and how far each video got, kept only on this computer. Clearing your history clears them too</div>
-      </div>
-      <label class="switch"><input type="checkbox" id="tabs-remember"><span class="slider"></span></label>
-    </div>
-  </div>
-
-  <h2 class="overline" id="site-data" style="scroll-margin-top: var(--space-6)">Cookies and site data</h2>
-  <p class="page-note">Websites keep these on your computer to know you again, for example to keep you signed in.</p>
-  <p class="page-note" id="sd-why" hidden></p>
-  <div class="list" id="sd-list" hidden>
-    <div class="list-row">
-      <div class="list-row-main">
-        <div class="list-row-title">Everything websites have stored</div>
-        <div class="list-row-meta" id="sd-meta" role="status">Cookies, site storage and cached files of all websites. Your bookmarks, history, add-ons and WolfLite's settings stay</div>
-      </div>
-      <button class="btn secondary btn-sm" id="sd-clear">Clear cookies and site data</button>
-    </div>
-    <div class="list-row">
-      <div class="list-row-main">
-        <div class="list-row-title">Clear cookies and site data when WolfLite closes</div>
-        <div class="list-row-meta" id="sd-close-meta" role="status">You are signed out of websites each time. If WolfLite was ended before it could do this, it does it at the next start</div>
-      </div>
-      <label class="switch"><input type="checkbox" id="sd-close" aria-label="Clear cookies and site data when WolfLite closes"><span class="slider"></span></label>
-    </div>
-  </div>
-
   <h2 class="overline">Search</h2>
   <p class="page-note">As you type in the address bar or on the start page, WolfLite suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
   <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Search engine</div>
+        <div class="list-row-meta" id="se-note">Google and Bing keep a record of searches.</div>
+        <div class="list-row-meta" id="se-err" role="status"></div>
+      </div>
+      <select id="se" aria-label="Search engine" aria-describedby="se-note" style="width: 180px; flex: 0 0 auto;"></select>
+    </div>
+    <div class="list-row" id="se-own-head" hidden>
+      <div class="list-row-main">
+        <div class="list-row-title">Address of your search engine</div>
+        <div class="list-row-meta" id="se-own-meta" role="status"></div>
+      </div>
+    </div>
+    <div class="list-row" id="se-own" hidden>
+      <input type="text" id="se-address" class="input" placeholder="https://example.com/search?q=%s" aria-label="Address of your search engine" aria-describedby="se-own-meta" spellcheck="false" autocomplete="off">
+      <button id="se-save" class="btn secondary btn-sm">Save</button>
+    </div>
     <div class="list-row">
       <div class="list-row-main">
         <div class="list-row-title">Search predictions</div>
@@ -222,6 +201,13 @@
       </div>
       <label class="switch"><input type="checkbox" id="dim-media"><span class="slider"></span></label>
     </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Zoom</div>
+        <div class="list-row-meta" id="zoom-meta"></div>
+      </div>
+    </div>
+    <ul class="exceptions" id="zoom-sites"></ul>
   </div>
 
   <h2 class="overline" id="youtube">YouTube</h2>
@@ -310,6 +296,45 @@
     <div class="list-row" id="yt-err" hidden><div class="list-row-meta" style="color: var(--danger)" role="status"></div></div>
   </div>
 
+  <h2 class="overline">Tabs and history</h2>
+  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed WolfLite, those you had closed before, and the videos you were watching are offered on the start page the next time.</p>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Start with the tabs from last time</div>
+        <div class="list-row-meta">They open by themselves, and each one loads when you switch to it</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="tabs-restore"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Remember tabs and history after closing WolfLite</div>
+        <div class="list-row-meta" id="tabs-meta">The pages you visited, your tabs and how far each video got, kept only on this computer. Clearing your history clears them too</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="tabs-remember"><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <h2 class="overline" id="site-data" style="scroll-margin-top: var(--space-6)">Cookies and site data</h2>
+  <p class="page-note">Websites keep these on your computer to know you again, for example to keep you signed in.</p>
+  <p class="page-note" id="sd-why" hidden></p>
+  <div class="list" id="sd-list" hidden>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Everything websites have stored</div>
+        <div class="list-row-meta" id="sd-meta" role="status">Cookies, site storage and cached files of all websites. Your bookmarks, history, add-ons and WolfLite's settings stay</div>
+      </div>
+      <button class="btn secondary btn-sm" id="sd-clear">Clear cookies and site data</button>
+    </div>
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title">Clear cookies and site data when WolfLite closes</div>
+        <div class="list-row-meta" id="sd-close-meta" role="status">You are signed out of websites each time. If WolfLite was ended before it could do this, it does it at the next start</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="sd-close" aria-label="Clear cookies and site data when WolfLite closes"><span class="slider"></span></label>
+    </div>
+  </div>
+
   <h2 class="overline">Secure connections</h2>
   <p class="page-note" id="sec-note">A secure connection (https) keeps others on the way, such as the owner of the Wi-Fi you use, from reading or changing what a site shows you and what you type. A form that a site sends to an address without one goes out as it is.</p>
   <div class="list" id="sec-list">
@@ -322,19 +347,24 @@
     </div>
   </div>
 
-  <h2 class="overline">Content blocking</h2>
-  <p class="page-note">Requests to about 120 ad and tracking networks are stopped before they leave your computer. If a site doesn't work properly because of that, add it here.</p>
-  <div class="list">
+  <h2 class="overline">Safety checks</h2>
+  <p class="page-note" id="ss-none" hidden>Checks of sites against lists of known phishing and malware sites are not available on Linux.</p>
+  <div class="list" id="ss" hidden>
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title">Sites where nothing is blocked</div>
-        <div class="list-row-meta">Reload the site after adding it</div>
+        <div class="list-row-title">Check sites and downloads with Microsoft Defender SmartScreen</div>
+        <div class="list-row-meta" id="ss-meta">When on, Windows checks the sites you visit and the files you download against Microsoft's lists, so Microsoft receives information about them, together with an identifier of your computer. When off, nothing is sent for this, and WolfLite does not warn about known phishing or malware sites.</div>
+        <div class="list-row-meta" id="ss-when">A change takes effect after WolfLite restarts. Private windows use it too, from the next one you open; windows that hide your address never do. The Windows setting "SmartScreen for Microsoft Edge" has to be on as well.</div>
       </div>
+      <label class="switch"><input type="checkbox" id="ss-on" aria-label="Check sites and downloads with Microsoft Defender SmartScreen" aria-describedby="ss-meta ss-when"><span class="slider"></span></label>
     </div>
-    <ul class="exceptions" id="exceptions"></ul>
-    <div class="list-row">
-      <input type="text" id="new-exc" class="input" placeholder="example.com" aria-label="Site to exclude">
-      <button id="add-exc" class="btn secondary btn-sm">Add</button>
+    <div class="list-row" id="ss-restart" hidden>
+      <div class="list-row-main">
+        <div class="list-row-title">Restart WolfLite to apply this</div>
+        <div class="list-row-meta" id="ss-restart-meta" role="status">The websites you have open come back. Downloads that are still running stop.</div>
+        <div class="list-row-meta" id="ss-restart-out" hidden>You will be signed out of websites.</div>
+      </div>
+      <button class="btn btn-sm" id="ss-restart-now">Restart now</button>
     </div>
   </div>
 
@@ -356,24 +386,19 @@
     <ul class="exceptions" id="pop-sites"></ul>
   </div>
 
-  <h2 class="overline">Safety checks</h2>
-  <p class="page-note" id="ss-none" hidden>Checks of sites against lists of known phishing and malware sites are not available on Linux.</p>
-  <div class="list" id="ss" hidden>
+  <h2 class="overline">Content blocking</h2>
+  <p class="page-note">Requests to about 120 ad and tracking networks are stopped before they leave your computer. If a site doesn't work properly because of that, add it here.</p>
+  <div class="list">
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title">Check sites and downloads with Microsoft Defender SmartScreen</div>
-        <div class="list-row-meta" id="ss-meta">When on, Windows checks the sites you visit and the files you download against Microsoft's lists, so Microsoft receives information about them, together with an identifier of your computer. When off, nothing is sent for this, and WolfLite does not warn about known phishing or malware sites.</div>
-        <div class="list-row-meta" id="ss-when">A change takes effect after WolfLite restarts. Private windows use it too, from the next one you open; windows that hide your address never do. The Windows setting "SmartScreen for Microsoft Edge" has to be on as well.</div>
+        <div class="list-row-title">Sites where nothing is blocked</div>
+        <div class="list-row-meta">Reload the site after adding it</div>
       </div>
-      <label class="switch"><input type="checkbox" id="ss-on" aria-label="Check sites and downloads with Microsoft Defender SmartScreen" aria-describedby="ss-meta ss-when"><span class="slider"></span></label>
     </div>
-    <div class="list-row" id="ss-restart" hidden>
-      <div class="list-row-main">
-        <div class="list-row-title">Restart WolfLite to apply this</div>
-        <div class="list-row-meta" id="ss-restart-meta" role="status">The websites you have open come back. Downloads that are still running stop.</div>
-        <div class="list-row-meta" id="ss-restart-out" hidden>You will be signed out of websites.</div>
-      </div>
-      <button class="btn btn-sm" id="ss-restart-now">Restart now</button>
+    <ul class="exceptions" id="exceptions"></ul>
+    <div class="list-row">
+      <input type="text" id="new-exc" class="input" placeholder="example.com" aria-label="Site to exclude">
+      <button id="add-exc" class="btn secondary btn-sm">Add</button>
     </div>
   </div>
 
@@ -558,15 +583,64 @@ $('save').onclick = async () => {
   on.onchange = async () => show(await api('/api/start-menu/set?on=' + (on.checked ? 1 : 0)));
 })();
 
+// The search engine, and the predictions that come from it
 (async () => {
-  const on = $('sg-on'), meta = $('sg-meta'), base = meta.textContent;
-  const show = d => {
-    on.checked = d.on;
-    meta.textContent = d.error ? 'Not saved: ' + d.error : base;
-    meta.style.color = d.error ? 'var(--danger)' : '';
+  const pick = $('se'), note = $('se-note'), err = $('se-err'), head = $('se-own-head'), own = $('se-own'), how = $('se-own-meta'), field = $('se-address');
+  const on = $('sg-on'), sg = $('sg-meta'), HOW = 'Put %s where the words go.';
+  const say = (el, text, bad) => { el.textContent = text; el.style.color = bad ? 'var(--danger)' : ''; };
+  let now;
+  const predictions = () => {
+    on.disabled = !now.predicts;
+    on.parentElement.style.opacity = now.predicts ? '' : '0.5';
+    say(sg, now.predicts ? `Sends what you type to ${now.label} to predict your search, the way other browsers do. Never sent: web addresses, your history or anything else.`
+      : `There are no predictions with ${now.engine === 'custom' ? 'a search engine of your own' : now.label}. Nothing you type is sent until you press Enter.`);
   };
-  show(await api('/api/suggest/setting'));
-  on.onchange = async () => show(await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0)));
+  // `custom`: the rows for an address of your own are there, whether it is in use yet or not.
+  const show = (d, custom = d.engine === 'custom') => {
+    now = d;
+    if (!pick.length) pick.append(...d.choices.map((c) => new Option(c.label, c.name)));
+    pick.hidden = d.tor;
+    pick.value = custom ? 'custom' : d.engine;
+    head.hidden = own.hidden = d.tor || !custom;
+    say(how, d.engine === 'custom' ? HOW : `${HOW} Until you save an address, searches go to ${d.label}.`);
+    if (d.tor) say(note, 'This window hides your address, so it always searches with DuckDuckGo.');
+    predictions();
+  };
+  // One change after the other, and only the last one is shown: the arrow keys can run through the list.
+  let queue = Promise.resolve(), turn = 0;
+  const step = (f) => { const n = ++turn; queue = queue.then(() => f(() => n === turn)); };
+  const ask = (q) => api('/api/search/setting/set?' + q).catch(() => ({ ...now, error: 'the app did not respond' }));
+  pick.onchange = () => {
+    const name = pick.value;
+    step(async (last) => {
+      const only = name === 'custom' && !now.custom;   // there is nothing to use yet
+      const d = only ? { ...now, error: null } : await ask('engine=' + name);
+      now = d;
+      if (!last()) return;
+      show(d, only || undefined);
+      say(err, d.error ? 'Not saved: ' + d.error : '', true);
+    });
+  };
+  const save = () => step(async () => {
+    const d = await ask('engine=custom&custom=' + encodeURIComponent(field.value));
+    show(d, true);
+    say(err, '');
+    if (d.error) return say(how, 'Not saved: ' + d.error, true);   // (what was typed stays)
+    field.value = d.custom;
+    say(how, 'Saved. ' + HOW);
+  });
+  $('se-save').onclick = save;
+  field.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) save(); };
+  on.onchange = async () => {
+    const d = await api('/api/suggest/setting/set?on=' + (on.checked ? 1 : 0));
+    on.checked = d.on;
+    predictions();
+    if (d.error) say(sg, 'Not saved: ' + d.error, true);
+  };
+  const [d, s] = await Promise.all([api('/api/search/setting'), api('/api/suggest/setting')]);
+  on.checked = s.on;
+  field.value = d.custom;
+  show(d);
 })();
 
 // Secure connections
@@ -631,6 +705,28 @@ $('save').onclick = async () => {
       button.disabled = on.disabled = false;
     }
   };
+})();
+
+// Zoom
+(async () => {
+  const show = (d) => {
+    $('zoom-meta').textContent = 'Ctrl and + or -, or Ctrl and the mouse wheel, make a site bigger or smaller. ' + (d.private
+      ? 'A private window forgets it when it closes'
+      : 'WolfLite remembers it for each site, also after it closes. Ctrl+0 goes back to 100% and forgets it');
+    $('zoom-sites').replaceChildren(...d.sites.map(({ site, percent }) => {
+      const li = document.createElement('li'), name = document.createElement('span'), size = document.createElement('span'), del = document.createElement('button');
+      const shown = site === d.own ? "WolfLite's own pages" : site;
+      name.textContent = shown;
+      name.style.cssText = 'flex: 1; min-width: 0; overflow-wrap: anywhere';
+      size.className = 'num';
+      size.textContent = percent + '%';
+      del.className = 'secondary'; del.dataset.del = site; del.title = 'Remove'; del.setAttribute('aria-label', 'Remove ' + shown);
+      del.onclick = async () => show(await api('/api/zoom/forget?site=' + encodeURIComponent(site)));
+      li.append(name, size, del);
+      return li;
+    }));
+  };
+  show(await api('/api/zoom'));
 })();
 
 // Tabs from last time

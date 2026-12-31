@@ -14,12 +14,27 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
         (0x57, false) => Some("w"),     // W: close tab
         (0x4C, false) => Some("l"),     // L: address bar
         (0x4E, false) => Some("n"),     // N: new window
+        (0x4D, false) => Some("m"),     // M: mute this tab
         (0x44, false) => Some("d"),     // D: bookmark this page
         (0x42, true) => Some("bar"),    // Shift+B: the bookmarks bar
         (0x4E | 0x50, true) => Some("private"), // Shift+N, Shift+P: a private window
         (0x09, false) => Some("next"),  // Tab: the next tab
         (0x09, true) => Some("prev"),
         (0x31..=0x39, false) => Some(["1", "2", "3", "4", "5", "6", "7", "8", "9"][vk as usize - 0x31]), // that tab; 9: the last
+        _ => None,
+    }
+}
+
+/// The zoom step a key in a page stands for (`vk`: a Windows virtual-key code).
+#[cfg(any(windows, test))]
+pub fn zoom_key(vk: u32, ctrl: bool, alt: bool) -> Option<i8> {
+    if !ctrl || alt {
+        return None;
+    }
+    match vk {
+        0xBB | 0x6B => Some(1),  // +, and that of the number pad
+        0xBD | 0x6D => Some(-1), // -
+        0x30 | 0x60 => Some(0),  // 0
         _ => None,
     }
 }
@@ -73,6 +88,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zoom_keys() {
+        assert_eq!([0xBB, 0x6B, 0xBD, 0x6D, 0x30, 0x60, 0x31].map(|vk| zoom_key(vk, true, false)), [Some(1), Some(1), Some(-1), Some(-1), Some(0), Some(0), None]);
+        for vk in [0xBB, 0x6B, 0xBD, 0x6D, 0x30, 0x60] {
+            assert_eq!((zoom_key(vk, false, false), zoom_key(vk, true, true)), (None, None), "{vk:x}");
+        }
+    }
+
+    #[test]
     fn the_toolbars_shortcuts_work_in_pages_and_nothing_else_is_taken() {
         assert_eq!(shortcut(0x54, true, false, false), Some("t"));
         assert_eq!(shortcut(0x57, true, false, false), Some("w"));
@@ -82,6 +105,8 @@ mod tests {
         assert_eq!((shortcut(0x44, true, false, false), shortcut(0x42, true, true, false)), (Some("d"), Some("bar")), "bookmarks");
         assert_eq!((shortcut(0x44, true, true, false), shortcut(0x42, true, false, false)), (None, None));
         assert_eq!((shortcut(0x4E, true, true, false), shortcut(0x50, true, true, false)), (Some("private"), Some("private")));
+        assert_eq!(shortcut(0x4D, true, false, false), Some("m"), "mute");
+        assert_eq!((shortcut(0x4D, false, false, false), shortcut(0x4D, true, true, false), shortcut(0x4D, true, false, true)), (None, None, None));
         assert_eq!(shortcut(0x50, true, false, false), None, "Ctrl+P prints");
         assert_eq!(shortcut(0x57, true, true, false), None, "Ctrl+Shift+W is something else");
         assert_eq!(shortcut(0x4C, true, false, true), None, "Ctrl+Alt (AltGr) types a character");

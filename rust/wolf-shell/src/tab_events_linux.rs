@@ -2,14 +2,19 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
+use gtk::gdk::{ModifierType, ScrollDirection};
+use gtk::glib::Propagation;
 use gtk::{gio, glib, prelude::*};
 use webkit2gtk::{LoadEvent, NavigationAction, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialogType, SettingsExt, URIRequest, URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
 use wry::WebViewExtUnix;
 
 use wl_demo::https_first::{same, secure_version, Why};
+use wl_demo::zoom::Wheel;
 
 use crate::secure_first::Attempts;
+use crate::sound::Sound;
 use crate::{blocking_linux, scheme_linux};
 
 /// Where the page, or a frame in it, is about to go. (WebKit doesn't say which of them.)
@@ -115,7 +120,7 @@ const SOON: std::time::Duration = std::time::Duration::from_millis(300);
 /// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
 /// page changes its own address (`visit` as in [`crate::address_change`]).
 /// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, sound: Rc<Sound>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
     let page = webview.webview();
     let guard = secure.guard.clone();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
@@ -127,6 +132,27 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
     if let Some(m) = page.user_content_manager() {
         m.add_script(&UserScript::new(&guard.script(), UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
     }
+    // Ctrl and the wheel zoom. (This is asked before the page is, and the page doesn't scroll.)
+    let (s, wheel) = (secure.server.clone(), RefCell::new(Wheel::default()));
+    page.connect_scroll_event(move |page, e| {
+        if !e.state().contains(ModifierType::CONTROL_MASK) || e.state().contains(ModifierType::MOD1_MASK) {
+            return Propagation::Proceed;
+        }
+        let by = match e.direction() {
+            ScrollDirection::Up => 1,
+            ScrollDirection::Down => -1,
+            ScrollDirection::Smooth if e.is_stop() => {
+                wheel.take();
+                0
+            }
+            ScrollDirection::Smooth => wheel.borrow_mut().turn(e.delta().1, Instant::now()),
+            _ => 0,
+        };
+        if by != 0 {
+            s.zoom_step(&page.uri().unwrap_or_default(), by);
+        }
+        Propagation::Stop
+    });
     // Ctrl+click and the middle button open a link in a new tab.
     let open = open_tab.clone();
     // The address of the page that is there.
@@ -172,7 +198,7 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
         let (Some(mut action), true) = (action, kind == PolicyDecisionType::NavigationAction) else { return false };
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let again = matches!(action.navigation_type(), NavigationType::BackForward | NavigationType::Reload);
-        let aside = action.mouse_button() == 2 || action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
+        let aside = action.mouse_button() == 2 || action.modifiers() & ModifierType::CONTROL_MASK.bits() != 0;
         if action.navigation_type() == NavigationType::LinkClicked && aside && (url.starts_with("http") || scheme_linux::shows_own(page) && wl_demo::own::path(&url).is_some()) {
             open(url);
         } else if scheme_linux::is_scheme(&url) && !scheme_linux::may_go(page, &url, again) {
@@ -222,6 +248,10 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
                 w.next.take(); // (what the page before it was about to do is over)
                 came.set(true);
                 s.server.secure_arrived(s.tab_id, &to);
+                // (the level of the page before stays otherwise)
+                if !to.is_empty() {
+                    page.set_zoom_level(s.server.zoom_for(&to) as f64 / 100.0);
+                }
                 *shown.borrow_mut() = to;
             }
             LoadEvent::Finished if !came.replace(false) => {
@@ -304,7 +334,7 @@ pub fn install(webview: &wry::WebView, secure: Rc<Attempts>, open_tab: impl Fn(S
             }
             return None;
         }
-        Some(script_window(page, url, &secure, open_tab.clone()).upcast())
+        Some(script_window(page, url, &secure, sound.clone(), open_tab.clone()).upcast())
     });
 }
 
@@ -322,10 +352,11 @@ pub fn close_script_windows() {
 
 /// One that a script opens: with a size it is a small window of its own, such as those for
 /// signing in, which talk to the page they came from. Without, it is a tab as well.
-fn script_window(from: &WebView, url: String, secure: &Attempts, open_tab: impl Fn(String) + Clone + 'static) -> WebView {
+fn script_window(from: &WebView, url: String, secure: &Attempts, sound: Rc<Sound>, open_tab: impl Fn(String) + Clone + 'static) -> WebView {
     let guard = secure.guard.clone();
     let opener = from.uri().unwrap_or_default();
     let page = WebView::with_related_view(from);
+    sound.small_window(from, &page);
     let same = from.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()).map(|w| w.size());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.add(&page);

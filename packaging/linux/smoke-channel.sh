@@ -50,13 +50,32 @@ all_on() {
   check "$W: five starts at once all end well" [ $done = 5 ]
   check "$W: each address is open once" [ "$(curl -s "http://127.0.0.1:$P/api/tabs" | grep -o "\"url\":\"https://five.invalid/$P-[1-5]" | sort -u | wc -l)" = 5 ]
 
+  # How big a site is, which a private window neither knows nor writes down
+  curl -s "http://127.0.0.1:$P/api/tabs/new?url=https%3A%2F%2Fzoomed.invalid%2F" > /dev/null
+  check "$W: a site is zoomed" has "$P" "/api/zoom/step?by=1" '"here":110'
+  check "$W: and written down" until_ok 10 grep -qs zoomed.invalid "$WOLFLITE_DATA_DIR/zoom.json"
+  cp "$WOLFLITE_DATA_DIR/zoom.json" "$T/zoom.before"
+
   # A private window, and what it asks the one it was opened from
+  check "$W: a search engine is chosen" has "$P" "/api/search/setting/set?engine=brave" '"engine":"brave"'
   timeout 20 "$BIN" --private-window https://private.invalid/ > /dev/null 2>&1
   until_ok 40 one_private && ok "$W: a private window opens" || { bad "$W: no private window"; return; }
   local A Q; A=$(privates); until_ok 40 test -n "$(port_of "$A")"; sleep 1; Q=$(port_of "$A")
   check "$W: with the address" until_ok 40 has "$Q" /api/tabs private.invalid
   check "$W: that only it knows" bash -c "! curl -s http://127.0.0.1:$P/api/tabs | grep -q private.invalid"
   check "$W: SmartScreen is not for it to choose" has "$Q" "/api/smartscreen/set?on=1" 'chosen in a normal window'
+  check "$W: it has the search engine you chose" has "$Q" /api/search/setting '"engine":"brave"'
+  check "$W: another one chosen in it" has "$Q" "/api/search/setting/set?engine=google" '"engine":"google"'
+  check "$W: counts there" has "$Q" /api/search/setting '"engine":"google"'
+  check "$W: but not in the one it was opened from" has "$P" /api/search/setting '"engine":"brave"'
+  check "$W: and isn't saved" grep -q '"search_engine": "brave"' "$WOLFLITE_DATA_DIR/settings.json"
+  check "$W: a site is zoomed in it" has "$Q" "/api/zoom/step?by=1" '"here":110'
+  curl -s "http://127.0.0.1:$Q/api/tabs/new?url=https%3A%2F%2Fzoomed.invalid%2F" > /dev/null
+  check "$W: one zoomed outside of it is at 100% there" has "$Q" /api/zoom '"here":100'
+  check "$W: and not on its list" bash -c "! curl -s http://127.0.0.1:$Q/api/zoom | grep -q zoomed.invalid"
+  sleep 3
+  check "$W: its zoom isn't written down" cmp -s "$WOLFLITE_DATA_DIR/zoom.json" "$T/zoom.before"
+  check "$W: nor known outside of it" bash -c "! curl -s http://127.0.0.1:$P/api/zoom | grep -q private.invalid"
   check "$W: a bookmark made in it" has "$Q" "/api/bookmarks/add?title=Kept&url=https%3A%2F%2Fkept.invalid%2F$P" '"ok":true'
   check "$W: is there in the one it was opened from" has "$P" "/api/bookmarks/check?url=https%3A%2F%2Fkept.invalid%2F$P" '"bookmarked":true'
 
@@ -79,6 +98,8 @@ all_on() {
   check "$W: killed, its socket is still there" sockets 1
   start
   check "$W: it starts again" until_ok 80 wolflite_on "$P"
+  check "$W: the zoomed site is remembered" has "$P" /api/zoom zoomed.invalid
+  check "$W: until it is forgotten" bash -c "! curl -s 'http://127.0.0.1:$P/api/zoom/forget?site=zoomed.invalid' | grep -q zoomed.invalid"
   timeout 20 "$BIN" "https://again.invalid/$P" > /dev/null 2>&1
   check "$W: and is found again" until_ok 10 has "$P" /api/tabs "again.invalid/$P"
   # Closed and started in the same moment: the new one waits, and runs

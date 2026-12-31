@@ -23,10 +23,12 @@ pub mod https_first;
 pub mod own;
 pub mod popups;
 pub mod reputation;
+pub mod search;
 pub mod site_data;
 pub mod suggest;
 pub mod tabs;
 pub mod tor;
+pub mod zoom;
 use wl_sponsorblock::{
     active_mute_segment, active_skip_segment, hash_prefix, next_skip_target, now_unix, SbClient,
     SegmentCache, SkipConfig, DEFAULT_PREFIX_CHARS,
@@ -107,7 +109,7 @@ pub struct Settings {
     /// Windows: keep a Start menu shortcut so WolfLite shows up in Start search.
     #[serde(default = "default_true")]
     pub start_menu: bool,
-    /// Address bar: search predictions from DuckDuckGo as you type (not for addresses).
+    /// Address bar: search predictions from your search engine as you type (not for addresses).
     #[serde(default = "default_true")]
     pub search_suggestions: bool,
     /// Keep the tabs that are open, and the ones closed lately, after WolfLite closes.
@@ -136,6 +138,12 @@ pub struct Settings {
     /// Clear what websites have stored when WolfLite closes (site_data.rs).
     #[serde(default)]
     pub clear_on_close: bool,
+    /// The search engine (see [`search`]).
+    #[serde(default)]
+    pub search_engine: search::Engine,
+    /// The address of a search engine of your own, with %s where the words go. Empty: none.
+    #[serde(default)]
+    pub search_custom: String,
     /// The update whose pop-up you put away, and until when.
     #[serde(default)]
     pub update_later: Option<UpdateLater>,
@@ -284,6 +292,8 @@ impl Default for Settings {
             clear_on_close: false,
             update_later: None,
             marks_in: 0,
+            search_engine: search::Engine::DuckDuckGo,
+            search_custom: String::new(),
         }
     }
 }
@@ -296,6 +306,10 @@ impl Settings {
     pub fn load() -> Self {
         let mut s: Self = load_json(&Self::path());
         s.youtube = s.youtube.sanitized();
+        s.search_custom = search::custom(&s.search_custom).unwrap_or_default();
+        if s.search_engine == search::Engine::Custom && s.search_custom.is_empty() {
+            s.search_engine = search::Engine::DuckDuckGo;
+        }
         s
     }
 
@@ -430,8 +444,12 @@ pub enum ShellCommand {
     /// Page dimming level in percent for every tab (0 = off), and whether images
     /// and video are dimmed too.
     Dim { level: u8, media: bool },
+    /// The pages of this site have another size now (all windows). See `ServerHandle::zoom_for`.
+    Zoom { site: String },
     /// Back / forward / reload the given tab (sent natively, never through the page).
     TabAction { tab_id: u64, action: String },
+    /// Mute the tab's page, or let it be heard again.
+    MuteTab { tab_id: u64, on: bool },
     /// Run JavaScript in one tab's webview (used by the page-to-app bridge).
     EvalScript { tab_id: u64, js: String },
     /// New YouTube settings (JSON) for every open tab's youtube.js.
@@ -507,11 +525,15 @@ pub struct TabInfo {
     /// so its address says nothing about what you are watching.
     #[serde(skip)]
     pub playing: Option<String>,
+    /// It plays sound that can be heard, or could be if the tab weren't muted.
+    pub sound: bool,
+    /// You muted it. Lasts until the tab closes, and isn't written down.
+    pub muted: bool,
 }
 
 impl TabInfo {
     fn start_page(id: u64, win: u64, start_url: &str) -> TabInfo {
-        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None, sound: false, muted: false }
     }
     /// The address to show, copy, bookmark and come back to: the video in YouTube's small
     /// player, or else the page.
@@ -644,6 +666,8 @@ pub struct Components {
     /// YouTube videos played this session, most recent first.
     pub watched: Mutex<Vec<Watched>>,
     pub settings: Mutex<Settings>,
+    /// How big the pages of each site are. (Never held together with another lock here.)
+    zoom: Mutex<zoom::Levels>,
     /// Open tabs (chrome UI state); the native shell owns the webviews.
     pub tabs: Mutex<Vec<TabInfo>>,
     pub next_tab_id: Mutex<u64>,
@@ -686,6 +710,8 @@ pub struct Components {
     clearing: std::sync::atomic::AtomicBool,
     /// Why that failed when WolfLite started, if it did.
     clear_failed: Mutex<Option<String>>,
+    /// The engine can't mute a tab.
+    no_mute: std::sync::atomic::AtomicBool,
     /// Counts what happened, for those who wait for it (/api/state).
     news: (Mutex<u64>, std::sync::Condvar),
     pub update: Mutex<UpdateState>,
@@ -756,7 +782,7 @@ impl Components {
             let win = at as u64 + 1;
             // (a file from before there were several windows only says which one was in front)
             let front = (t.front || again.active == Some(i)) && !open.iter().any(|o| o.win == win && o.active);
-            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None });
+            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None, sound: false, muted: false });
         }
         for win in 1..=windows.len().max(1) as u64 {
             if !open.iter().any(|t| t.win == win && t.active) {
@@ -772,6 +798,7 @@ impl Components {
             history: Mutex::new(if is_private() { Vec::new() } else { HistoryFiles::load(remember, start_url.trim_end_matches("start"), &old_ports) }),
             watched: Mutex::new(watched),
             settings: Mutex::new(settings),
+            zoom: Mutex::new(if is_private() { Default::default() } else { zoom::Levels::load() }),
             next_tab_id: Mutex::new(open.len() as u64),
             tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
@@ -793,6 +820,7 @@ impl Components {
             start_url: start_url.to_string(),
             old_ports,
             ready_tab: Default::default(),
+            no_mute: Default::default(),
             update: Mutex::new(UpdateState::default()),
             shell_tx,
         });
@@ -805,6 +833,7 @@ impl Components {
                 let Some(c) = c.upgrade() else { break };
                 c.save_tabs(false);
                 c.save_visits(false);
+                c.save_zoom(false);
             });
             // Background update check: shortly after start, then at most daily.
             let c = Arc::clone(&comps);
@@ -929,7 +958,7 @@ impl Components {
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
+            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None, sound: false, muted: false });
         }
         self.show_tab(id);
         id
@@ -987,10 +1016,10 @@ impl Components {
 
     /// Shows a tab in its window, loading it first if it is still asleep.
     fn show_tab(&self, id: u64) {
-        let (win, asleep) = {
+        let (win, muted, asleep) = {
             let mut tabs = self.tabs.lock().unwrap();
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
-            (t.win, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
+            (t.win, t.muted, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
         };
         let Some(url) = asleep else {
             self.tell(win, ShellCommand::ActivateTab { tab_id: id });
@@ -998,6 +1027,9 @@ impl Components {
         };
         let url = self.aim(id, &url, "");
         self.tell(win, ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
+        if muted {
+            self.tell(win, ShellCommand::MuteTab { tab_id: id, on: true });
+        }
         // In split view a tab that is made now takes the left pane; re-assert the layout
         // so the right pane stays visible (FIFO after NewTab).
         let right = self.split_with.lock().unwrap().get(&win).copied();
@@ -1022,7 +1054,7 @@ impl Components {
                 // A single tab goes back to its old place, a whole set to the end.
                 let old_place = (n == 1).then(|| tabs.iter().enumerate().filter(|(_, x)| x.win == win).nth(t.at).map(|(i, _)| i)).flatten();
                 let at = old_place.unwrap_or(tabs.len());
-                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
+                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None, sound: false, muted: false });
             }
         }
         if let Some(id) = show {
@@ -1100,10 +1132,10 @@ impl Components {
                 tabs.insert(at, tab);
                 return Some(id);
             }
-            let (from, title, new) = (tabs[i].win, tabs[i].title.clone(), self.new_tab_id());
+            let (from, title, muted, new) = (tabs[i].win, tabs[i].title.clone(), tabs[i].muted, self.new_tab_id());
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
             let at = place(&tabs);
-            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None });
+            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None, sound: false, muted });
             (from, new)
         };
         self.show_tab(new);
@@ -1113,6 +1145,32 @@ impl Components {
         }
         self.tell(win, ShellCommand::WindowFront);
         Some(new)
+    }
+
+    /// A tab begins to play sound that can be heard, or no longer does.
+    fn sounds(&self, id: u64, on: bool) {
+        let changed = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).is_some_and(|t| std::mem::replace(&mut t.sound, on) != on);
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// Mutes a tab, or lets it be heard again. False if there is no such tab.
+    fn mute(&self, id: u64, on: bool) -> bool {
+        let (win, asleep) = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return false };
+            t.muted = on;
+            (t.win, t.asleep)
+        };
+        if !asleep { // (else `show_tab` does it: there is nothing to mute yet)
+            self.tell(win, ShellCommand::MuteTab { tab_id: id, on });
+        }
+        true
+    }
+
+    fn can_mute(&self) -> bool {
+        !self.no_mute.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Is a mouse button still down? No, if the shell can't tell.
@@ -1128,12 +1186,66 @@ impl Components {
         self.news.1.notify_all();
     }
 
+    /// What the size of the page at `url` is kept under.
+    fn zoom_site(&self, url: &str) -> String {
+        zoom::site(url, self.start_url.trim_end_matches("start"))
+    }
+    /// How big it is shown, in percent.
+    fn zoom_for(&self, url: &str) -> u16 {
+        self.zoom.lock().unwrap().of(&self.zoom_site(url))
+    }
+    /// The shell is told which site, not how big: it asks when it is about to set it, for the
+    /// page that is there by then. It is told even if nothing changed, which puts a page right
+    /// that isn't as big as it should be.
+    fn zoom_changed(&self, site: String) {
+        if let Some(tx) = &self.shell_tx {
+            let _ = tx.send(ShellCommand::Zoom { site });
+        }
+        self.touch();
+    }
+    fn zoom_set(&self, site: &str, percent: u16) {
+        self.zoom.lock().unwrap().set(site, percent);
+        self.zoom_changed(site.to_string());
+    }
+    /// One step bigger (by > 0) or smaller, or (0) back to 100%, for the site of the page at `url`.
+    fn zoom_step(&self, url: &str, by: i8) -> u16 {
+        let site = self.zoom_site(url);
+        if site.is_empty() {
+            return 100;
+        }
+        let to = {
+            let mut levels = self.zoom.lock().unwrap();
+            let to = zoom::next(levels.of(&site), by);
+            levels.set(&site, to);
+            to
+        };
+        self.zoom_changed(site);
+        to
+    }
+    /// Writes the levels down if there is something new (`closing`: or if the last try failed).
+    fn save_zoom(&self, closing: bool) {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        if is_private() {
+            return;
+        }
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()); // (the newest is written last)
+        let Some(file) = self.zoom.lock().unwrap().to_write(closing) else { return };
+        match write_atomic(&data_dir().join("zoom.json"), &file) {
+            Ok(()) => self.zoom.lock().unwrap().written(),
+            Err(e) => eprintln!("WolfLite: could not save the zoom levels: {e}"),
+        }
+    }
+    /// The address of the page in front (as it is, not as it is shown).
+    fn front_url(&self, win: u64) -> String {
+        self.tabs.lock().unwrap().iter().find(|t| t.win == win && t.active).map(|t| t.url.clone()).unwrap_or_default()
+    }
+
     fn toolbar_state(&self, win: u64) -> serde_json::Value {
         let (bar, marks) = (self.marks_bar(), self.bookmarks.lock().unwrap().rev);
         let front = self.tabs.lock().unwrap().iter().find(|t| t.win == win && t.active).map(|t| (t.id, t.url.clone()));
         // (is there a page from the address of the tab in front? see https_first.rs)
         let attempt = front.and_then(|(id, url)| self.https.lock().unwrap().bar(id, &url));
-        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win), "attempt": attempt })
+        serde_json::json!({ "run": self.run, "tabs": self.tabs_in(win), "windows": self.windows.lock().unwrap().len(), "dim": self.dim_state(), "update": self.update_state(), "marks": marks, "bar": bar, "private": is_private(), "popup": self.blocked_in(win), "attempt": attempt, "zoom": self.zoom_for(&self.front_url(win)), "can_mute": self.can_mute() })
     }
 
     /// What was blocked on the page in front.
@@ -1158,6 +1270,54 @@ impl Components {
         if let Err(e) = st.save() {
             eprintln!("WolfLite: could not save settings: {e}");
         }
+    }
+
+    /// Sends a tab to `url`. False: there is no such tab.
+    fn navigate(&self, id: u64, url: &str) -> bool {
+        let there = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| (std::mem::replace(&mut tab.url, url.to_string()), tab.win, tab.asleep));
+        // (one that is asleep goes there when it wakes up)
+        if let Some((shown, there, false)) = &there {
+            let url = self.aim(id, url, shown);
+            self.tell(*there, ShellCommand::NavigateTab { tab_id: id, url });
+        }
+        there.is_some()
+    }
+
+    /// The search engine setting as the pages see it. `set`: change it first (`engine`, `custom`).
+    /// `tor`: in a window that hides your address, which has no choice.
+    fn search_setting(&self, tor: bool, set: Option<(Option<&str>, Option<&str>)>) -> serde_json::Value {
+        use search::Engine;
+        let mut st = self.settings.lock().unwrap();
+        let change = |(engine, custom): (Option<&str>, Option<&str>)| -> Result<Settings, String> {
+            if tor {
+                return Err("a window that hides your address always searches with DuckDuckGo".into());
+            }
+            let mut new = st.clone();
+            new.search_engine = engine.and_then(Engine::named).ok_or("unknown search engine")?;
+            if new.search_engine == Engine::Custom {
+                if let Some(address) = custom {
+                    new.search_custom = search::custom(address)?;
+                }
+                if new.search_custom.is_empty() {
+                    return Err("add the address of your search engine first".into());
+                }
+            }
+            new.save().map_err(|e| format!("could not save settings: {e}"))?;
+            Ok(new)
+        };
+        let error = match set.map(change) {
+            Some(Ok(new)) => {
+                *st = new;
+                None
+            }
+            Some(Err(e)) => Some(e),
+            None => None,
+        };
+        let engine = search::engine(&st, tor);
+        serde_json::json!({
+            "engine": engine, "custom": st.search_custom, "label": search::shown(&st, tor), "predicts": engine.predicts(), "tor": tor,
+            "choices": Engine::ALL.map(|e| serde_json::json!({ "name": e, "label": e.label() })), "error": error,
+        })
     }
 
     fn dim_state(&self) -> serde_json::Value {
@@ -2212,6 +2372,22 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "ok": true, "activate": activate }))
         }
 
+        // Mutes a tab (?on=1), or lets it be heard again (?on=0).
+        "/api/tabs/mute" => {
+            if !comps.can_mute() {
+                return json_err("this version of the web engine can't mute tabs");
+            }
+            let on = match query_get(&params, "on") {
+                Some("0") => false,
+                Some("1") => true,
+                _ => return json_err("on must be 0 or 1"),
+            };
+            if !comps.mute(query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0), on) {
+                return json_err("no such tab");
+            }
+            json_ok(serde_json::json!({ "ok": true, "muted": on }))
+        }
+
         // ?id=TAB goes to window ?win=, to place ?index= there (see `move_tab`).
         "/api/tabs/move" => {
             let num = |k| query_get(&params, k).and_then(|v| v.parse::<u64>().ok());
@@ -2404,15 +2580,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         "/api/tabs/navigate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let url = query_get(&params, "url").unwrap_or("");
-            let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
-                (std::mem::replace(&mut tab.url, url.to_string()), tab.win, tab.asleep)
-            });
-            // (one that is asleep goes there when it wakes up)
-            if let Some((shown, there, false)) = there {
-                let url = comps.aim(id, url, &shown);
-                comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
-            }
+            comps.navigate(id, query_get(&params, "url").unwrap_or(""));
             json_ok(serde_json::json!({ "ok": true }))
         }
 
@@ -2467,9 +2635,11 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                     return json_err("the drag was cancelled");
                 }
             }
+            let mut muted = false;
             let url = match moved {
                 Some(id) => {
                     let tab = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).cloned();
+                    muted = tab.as_ref().is_some_and(|t| t.muted);
                     tab.map(|t| comps.kept(&t).url)
                 }
                 None => query_get(&params, "url").filter(|u| is_openable_url(u)).map(str::to_string),
@@ -2479,6 +2649,9 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 return json_ok(serde_json::json!({ "ok": sent }));
             }
             let new = comps.open_window(url, at);
+            if let Some(tab) = comps.active_in(new).filter(|_| muted) {
+                comps.mute(tab, true);
+            }
             if let Some(id) = moved {
                 comps.close(id, false);
             }
@@ -2635,16 +2808,41 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 let tabs = comps.shown_tabs();
                 suggest::local(q, &history, &bookmarks.all(), &tabs, now_secs())
             };
-            let web = comps.settings.lock().unwrap().search_suggestions && suggest::web::should_ask(q);
-            json_ok(serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web }))
+            let tor = tor::port().is_some();
+            let st = comps.settings.lock().unwrap();
+            let web = st.search_suggestions && search::engine(&st, tor).predicts() && suggest::web::should_ask(q);
+            json_ok(serde_json::json!({ "q": q, "autofill": local.autofill, "tabs": local.tabs, "pages": local.pages, "web": web, "engine": search::shown(&st, tor) }))
         }
 
-        // Search predictions from DuckDuckGo, only while that setting is on.
+        // Search predictions from your search engine, only while that setting is on.
         "/api/suggest/web" => {
             let q = query_get(&params, "q").unwrap_or("").to_string();
-            let on = comps.settings.lock().unwrap().search_suggestions;
-            let items = if on { suggest::web::suggestions(&q) } else { Vec::new() };
+            let (on, engine) = {
+                let st = comps.settings.lock().unwrap();
+                (st.search_suggestions, search::engine(&st, tor::port().is_some()))
+            };
+            let items = if on { suggest::web::suggestions(engine, &q) } else { Vec::new() };
             json_ok(serde_json::json!({ "q": q, "items": items }))
+        }
+
+        // The address that searches for ?q= with your search engine. With &id= the tab goes there.
+        "/api/search" => {
+            let q = query_get(&params, "q").unwrap_or("").trim();
+            if q.is_empty() {
+                return json_err("nothing to search for");
+            }
+            let url = search::address(&comps.settings.lock().unwrap(), tor::port().is_some(), q);
+            let Some(id) = query_get(&params, "id") else { return json_ok(serde_json::json!({ "url": url })) };
+            if !id.parse().is_ok_and(|id| comps.navigate(id, &url)) {
+                return json_err("no such tab");
+            }
+            json_ok(serde_json::json!({ "ok": true, "url": url }))
+        }
+
+        // The search engine: GET state, /set?engine=NAME[&custom=ADDRESS] to change.
+        "/api/search/setting" | "/api/search/setting/set" => {
+            let set = (route == "/api/search/setting/set").then(|| (query_get(&params, "engine"), query_get(&params, "custom")));
+            json_ok(comps.search_setting(tor::port().is_some(), set))
         }
 
         // The search predictions setting: GET state, /set?on=0|1 to change.
@@ -2936,6 +3134,21 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             let mut state = comps.dim_state();
             state["error"] = save_error.into();
             json_ok(state)
+        }
+
+        // How big each site is shown. /step changes that of the page in front (by=1, -1, or 0
+        // for 100%), /forget that of the site it names.
+        "/api/zoom" | "/api/zoom/step" | "/api/zoom/forget" => {
+            match (route, query_get(&params, "by")) {
+                ("/api/zoom/step", Some("1")) => drop(comps.zoom_step(&comps.front_url(win), 1)),
+                ("/api/zoom/step", Some("-1")) => drop(comps.zoom_step(&comps.front_url(win), -1)),
+                ("/api/zoom/step", Some("0")) => drop(comps.zoom_step(&comps.front_url(win), 0)),
+                ("/api/zoom/step", _) => return json_err("by must be 1, -1 or 0"),
+                ("/api/zoom/forget", _) => comps.zoom_set(query_get(&params, "site").unwrap_or(""), 100),
+                _ => {}
+            }
+            let sites = comps.zoom.lock().unwrap().kept();
+            json_ok(serde_json::json!({ "sites": sites, "here": comps.zoom_for(&comps.front_url(win)), "own": own::BASE, "private": is_private() }))
         }
 
         // Updates: GET state (no network), /check runs a check now,
@@ -3273,6 +3486,15 @@ impl ServerHandle {
         self.comps.page_says(tab_id, title, None);
         self.comps.touch();
     }
+    /// Does the tab play sound?
+    pub fn tab_plays(&self, tab_id: u64, on: bool) {
+        self.comps.sounds(tab_id, on);
+    }
+    /// This engine can't mute a tab: the toolbar doesn't offer it.
+    pub fn no_mute(&self) {
+        self.comps.no_mute.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.comps.touch();
+    }
     /// A link that opens a new window.
     /// (The shell only passes on one to WolfLite's own pages if it is in one of them.)
     pub fn open_in_new_tab(&self, win: u64, url: String) {
@@ -3400,6 +3622,18 @@ impl ServerHandle {
         (if st.dim_on { st.dim_strength } else { 0 }, st.dim_media)
     }
 
+    /// What the size of the page at `url` is kept under, how big it is shown (in percent), and
+    /// changing that by a step (see zoom.rs).
+    pub fn zoom_site(&self, url: &str) -> String {
+        self.comps.zoom_site(url)
+    }
+    pub fn zoom_for(&self, url: &str) -> u16 {
+        self.comps.zoom_for(url)
+    }
+    pub fn zoom_step(&self, url: &str, by: i8) -> u16 {
+        self.comps.zoom_step(url, by)
+    }
+
     /// Should this request be stopped? `page` is the one in the tab that makes it;
     /// `behind_the_scenes`: a script of the page makes it (see blocking.rs).
     pub fn blocker(&self) -> impl Fn(&str, &str, bool) -> bool + Clone + 'static {
@@ -3430,6 +3664,7 @@ impl ServerHandle {
     pub fn closing(&self) {
         self.comps.save_tabs(true);
         self.comps.save_visits(true);
+        self.comps.save_zoom(true);
     }
 }
 
@@ -3604,7 +3839,7 @@ pub(crate) mod tests {
         assert_eq!(gate("/api/youtube", h, Some("https://evil.example"), site), Ok(true));
         assert_eq!(gate("/api/report-title", h, None, site), Ok(true));
         // everything else under /api/: closed to web pages
-        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/update/apply", "/api/settings", "/api/site-data", "/api/site-data/set", "/api/site-data/clear", "/api/smartscreen/set", "/api/restart"] {
+        for r in ["/api/history", "/api/history/clear", "/api/bookmarks", "/api/import/run", "/api/tabs/close", "/api/tabs/mute", "/api/zoom", "/api/zoom/step", "/api/zoom/forget", "/api/update/apply", "/api/settings", "/api/site-data", "/api/site-data/set", "/api/site-data/clear", "/api/smartscreen/set", "/api/restart"] {
             assert!(gate(r, h, Some("https://evil.example"), site).is_err(), "{r}");
             assert!(gate(r, h, None, Some("cross-site")).is_err(), "{r} cross-site no origin");
             assert!(gate(r, h, None, Some("same-site")).is_err(), "{r} same-site");
@@ -3637,7 +3872,7 @@ pub(crate) mod tests {
             for r in PAGE_API {
                 assert_eq!(gate(r, "https://www.youtube.com"), Ok(false), "{r}");
             }
-            for r in ["/api/history", "/api/tab-token", "/api/youtube/set", "/api/state", "/start", "/", ""] {
+            for r in ["/api/history", "/api/tab-token", "/api/youtube/set", "/api/state", "/api/tabs/mute", "/start", "/", ""] {
                 assert!(gate(r, "https://www.youtube.com").is_err() && gate(r, "http://127.0.0.1:8090").is_err(), "{r}");
             }
         }
@@ -4618,6 +4853,192 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn muting_a_tab_tells_the_shell_and_the_toolbar() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let muted = || get("/api/state")["tabs"][0]["muted"].clone();
+        assert_eq!(muted(), false);
+        let r = get("/api/tabs/mute?id=1&on=1");
+        assert_eq!((&r["ok"], &r["muted"]), (&true.into(), &true.into()));
+        assert_eq!(muted(), true);
+        assert_eq!(sent(), ["MuteTab { tab_id: 1, on: true }"]);
+        for (bad, why) in [("id=1", "on must be 0 or 1"), ("id=1&on=2", "on must be 0 or 1"), ("id=99&on=0", "no such tab"), ("on=0", "no such tab")] {
+            assert_eq!(get(&format!("/api/tabs/mute?{bad}"))["error"], why, "{bad}");
+        }
+        assert_eq!((muted(), sent().len()), (true.into(), 0));
+        assert_eq!(get("/api/tabs/mute?id=1&on=0")["muted"], false);
+        assert_eq!((muted(), sent()), (false.into(), vec!["MuteTab { tab_id: 1, on: false }".to_string()]));
+    }
+
+    #[test]
+    fn each_site_has_its_own_size_in_all_its_tabs_and_keeps_it() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let shown = || get("/api/state")["zoom"].clone();
+        let sites = |d: &serde_json::Value| d["sites"].as_array().unwrap().iter().map(|s| format!("{} {}", s["site"].as_str().unwrap(), s["percent"])).collect::<Vec<_>>();
+        get("/api/tabs/new?url=https%3A%2F%2Fwww.a.test%2F1");
+        get("/api/tabs/new?url=https%3A%2F%2Fb.test%2F");
+        get("/api/tabs/activate?id=2");
+        sent();
+        assert_eq!(shown(), 100);
+        let d = get("/api/zoom/step?by=1");
+        assert_eq!((&d["here"], sites(&d), &d["own"], &d["private"]), (&110.into(), vec!["a.test 110".to_string()], &own::BASE.into(), &false.into()));
+        assert_eq!(sent(), [r#"Zoom { site: "a.test" }"#], "once, and for every window");
+        assert_eq!(shown(), 110);
+        get("/api/tabs/activate?id=3");
+        assert_eq!(shown(), 100, "another site");
+        assert_eq!((server.zoom_step("http://a.test:8080/x", 1), server.zoom_step("", 1), server.zoom_for("https://a.test/")), (125, 100, 125));
+        get("/api/tabs/activate?id=2");
+        sent();
+        for bad in ["?by=2", "", "?by=", "?by=+1"] {
+            assert_eq!(get(&format!("/api/zoom/step{bad}"))["error"], "by must be 1, -1 or 0", "{bad}");
+        }
+        assert_eq!((shown(), sent().len()), (125.into(), 0));
+
+        // Clearing the history leaves it, and it is there the next time.
+        get("/api/history/clear");
+        server.comps.save_zoom(false);
+        let kept = zoom::Levels::load();
+        assert_eq!((kept.of("a.test"), kept.kept().len()), (125, 1));
+
+        // WolfLite's own pages are one site. Back at 100%, a site is forgotten.
+        get("/api/tabs/activate?id=1");
+        assert_eq!(sites(&get("/api/zoom/step?by=-1")), ["a.test 125", "wolf://localhost 90"]);
+        assert_eq!(sites(&get("/api/zoom/step?by=0")), ["a.test 125"]);
+        assert_eq!(shown(), 100);
+        sent();
+        assert!(sites(&get("/api/zoom/forget?site=a.test")).is_empty());
+        assert_eq!(sent(), [r#"Zoom { site: "a.test" }"#], "its tabs follow");
+        server.closing();
+        assert!(zoom::Levels::load().kept().is_empty());
+    }
+
+    #[test]
+    fn no_website_can_see_or_change_the_size_of_sites() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        server.zoom_step("https://a.test/", 1);
+        for p in ["/api/zoom", "/api/zoom/step?by=1", "/api/zoom/forget?site=a.test"] {
+            let web = Request { origin: Some("https://evil.example".into()), site: Some("cross-site".into()), ..Request::new(p) };
+            for r in [web, Request::from_page(p, "https://a.test"), Request::from_scheme(p, true, None, String::new()), Request::from_scheme(p, false, Some(own::key()), String::new())] {
+                assert_eq!(server.answer(&r).status, 403, "{r:?}");
+            }
+        }
+        assert_eq!((server.zoom_for("https://a.test/"), server.zoom_for("http://127.0.0.1:1/start")), (110, 100));
+    }
+
+    #[test]
+    fn the_toolbar_hears_of_sound_only_when_it_changes() {
+        let _turn = tabs::tests::turn();
+        let (_, _sent, server) = start_with_window();
+        let state = || json_of(&server.answer(&Request::new("/api/state")));
+        let quiet = state();
+        server.tab_plays(1, true);
+        let loud = state();
+        assert_ne!(loud["mark"], quiet["mark"]);
+        assert_eq!((&quiet["tabs"][0]["sound"], &loud["tabs"][0]["sound"]), (&false.into(), &true.into()));
+        let news = || *server.comps.news.0.lock().unwrap();
+        let before = news();
+        server.tab_plays(1, true);
+        server.tab_plays(99, true);
+        assert_eq!((news(), state()), (before, loud), "nothing new");
+        // It may stop while it is muted.
+        server.comps.mute(1, true);
+        server.tab_plays(1, false);
+        let t = &state()["tabs"][0];
+        assert_eq!((&t["sound"], &t["muted"]), (&false.into(), &true.into()));
+    }
+
+    #[test]
+    fn a_muted_tab_stays_muted_in_another_window() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let muted = |id: &serde_json::Value| get(&format!("/api/tabs?id={id}"))["tabs"][0]["muted"].clone();
+        for u in ["a", "b"] {
+            get(&format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F")); // 2, 3
+        }
+        get("/api/tabs/mute?id=2&on=1");
+        sent();
+        // A window of its own.
+        let win = get("/api/window/new?move=2")["win"].clone();
+        let new = get(&format!("/api/tabs?win={win}"))["tabs"][0]["id"].clone();
+        assert_eq!(muted(&new), true);
+        let all = sent();
+        let at = |what: String| all.iter().position(|c| c.contains(&what)).unwrap_or_else(|| panic!("{what}: {all:?}"));
+        assert!(at(format!("window {win} with {new} ")) < at(format!("in {win}: MuteTab {{ tab_id: {new}, on: true }}")), "{all:?}");
+        // And back.
+        let back = get(&format!("/api/tabs/move?win=1&id={new}&index=0"))["tab_id"].clone();
+        assert_eq!(muted(&back), true);
+        let all = sent();
+        assert_eq!(all[..2], [format!("load {back} https://a.test/"), format!("MuteTab {{ tab_id: {back}, on: true }}")]);
+        // One that isn't muted sends nothing about it.
+        let win = get("/api/window/new?move=3")["win"].clone();
+        let new = get(&format!("/api/tabs?win={win}"))["tabs"][0]["id"].clone();
+        let back = get(&format!("/api/tabs/move?win=1&id={new}&index=0"))["tab_id"].clone();
+        assert_eq!(muted(&back), false);
+        assert!(!sent().iter().any(|c| c.contains("MuteTab")));
+    }
+
+    #[test]
+    fn a_muted_tab_that_sleeps_is_muted_once_it_loads() {
+        let _turn = tabs::tests::turn();
+        let (_, _sent, server) = start_with_window();
+        let ask = |s: &ServerHandle, p: &str| json_of(&s.answer(&Request::new(p)));
+        for u in ["a", "b", "c"] {
+            ask(&server, &format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F"));
+        }
+        server.closing();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| ask(&server, p);
+        get("/api/tabs/reopen?all=1&instead=1"); // 2, 3 and 4, which is in front
+        sent();
+        get("/api/tabs/mute?id=2&on=1");
+        get("/api/tabs/mute?id=3&on=1");
+        assert_eq!(sent(), [""; 0], "there is no page yet");
+        get("/api/tabs/split?id=2");
+        assert_eq!(sent(), ["load 2 https://a.test/", "MuteTab { tab_id: 2, on: true }", "split 4 Some(2)"]);
+        get("/api/tabs/activate?id=3");
+        assert_eq!(sent(), ["load 3 https://b.test/", "MuteTab { tab_id: 3, on: true }", "split 3 Some(2)"]);
+    }
+
+    #[test]
+    fn muting_is_not_written_down() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        get("/api/tabs/new?url=https%3A%2F%2Fa.test%2F"); // 2
+        server.tab_plays(2, true);
+        get("/api/tabs/mute?id=2&on=1");
+        server.comps.save_tabs(false);
+        let saved = std::fs::read_to_string(data_dir().join("tabs.json")).unwrap();
+        assert!(saved.contains("a.test") && !saved.contains("\"muted\"") && !saved.contains("\"sound\""), "{saved}");
+        // A second one of the same page, and it closed and opened again, are new.
+        sent();
+        get("/api/tabs/new?url=https%3A%2F%2Fa.test%2F"); // 3
+        get("/api/tabs/close?id=2");
+        get("/api/tabs/reopen");
+        let tabs = get("/api/tabs")["tabs"].as_array().unwrap().clone();
+        assert_eq!(tabs.iter().filter(|t| t["url"] == "https://a.test/").count(), 2);
+        assert!(tabs.iter().all(|t| t["muted"] == false && t["sound"] == false), "{tabs:?}");
+        assert!(!sent().iter().any(|c| c.contains("MuteTab")));
+    }
+
+    #[test]
+    fn an_engine_that_cannot_mute() {
+        let _turn = tabs::tests::turn();
+        let (_, sent, server) = start_with_window();
+        let get = |p: &str| json_of(&server.answer(&Request::new(p)));
+        assert_eq!(get("/api/state")["can_mute"], true);
+        server.no_mute();
+        assert_eq!(get("/api/state")["can_mute"], false);
+        assert_eq!(get("/api/tabs/mute?id=1&on=1")["error"], "this version of the web engine can't mute tabs");
+        assert_eq!((get("/api/tabs")["tabs"][0]["muted"].clone(), sent().len()), (false.into(), 0));
+    }
+
+    #[test]
     fn a_tab_opened_while_wolflite_is_starting_is_loaded_once() {
         let _turn = tabs::tests::turn();
         // Requests are answered before the window is there and asks for its first tab.
@@ -4775,6 +5196,116 @@ Sec-Fetch-Site: cross-site
         assert_eq!(json("/api/suggest/web?q=wolf+facts")["items"], serde_json::json!([]), "off: nothing is asked");
         assert_eq!(json("/api/suggest/setting/set?on=1")["on"], true);
         assert!(get("/suggest.js", "").contains("WLSuggest"));
+        // They come from the search engine you chose, if it has any.
+        assert_eq!(json("/api/suggest?q=wolf")["engine"], "DuckDuckGo");
+        json("/api/search/setting/set?engine=startpage");
+        let v = json("/api/suggest?q=wolf+facts");
+        assert_eq!((&v["web"], &v["engine"]), (&false.into(), &"Startpage".into()), "it has none, though they are on");
+        assert_eq!(json("/api/suggest/setting")["on"], true);
+        assert_eq!(json("/api/suggest/web?q=wolf+facts")["items"], serde_json::json!([]));
+        assert_eq!(json("/api/search/setting/set?engine=duckduckgo")["error"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_search_engine_is_chosen_by_the_app_only_and_saved() {
+        use search::Engine;
+        let _turn = tabs::tests::turn();
+        let port = start_server();
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&get(p, ""))).unwrap();
+        let set = |q: &str| json(&format!("/api/search/setting/set?{q}"));
+        let saved = || {
+            let s = Settings::load();
+            (s.search_engine, s.search_custom)
+        };
+        let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
+        for p in ["/api/search?q=wolf", "/api/search/setting", "/api/search/setting/set?engine=bing"] {
+            assert!(get(p, page).starts_with("HTTP/1.1 403"), "{p}");
+        }
+        let v = json("/api/search/setting");
+        assert_eq!((&v["engine"], &v["custom"], &v["label"], &v["predicts"], &v["tor"], &v["error"]), (&"duckduckgo".into(), &"".into(), &"DuckDuckGo".into(), &true.into(), &false.into(), &serde_json::Value::Null));
+        assert_eq!(v["choices"].as_array().unwrap().len(), 6);
+        assert_eq!(v["choices"][1], serde_json::json!({ "name": "brave", "label": "Brave Search" }));
+
+        assert_eq!(set("engine=custom")["error"], "add the address of your search engine first");
+        assert_eq!(set("engine=brave")["label"], "Brave Search");
+        assert_eq!(saved(), (Engine::Brave, String::new()));
+        for (bad, why) in [
+            ("", "unknown search engine"),
+            ("engine=altavista", "unknown search engine"),
+            ("custom=https%3A%2F%2Fa.test%2F%25s", "unknown search engine"),
+            ("engine=custom&custom=http%3A%2F%2Fa.test%2F%25s", "the address has to start with https://"),
+            ("engine=custom&custom=https%3A%2F%2Fa.test%2F", "the address needs %s once, where the words go"),
+            ("engine=custom&custom=https%3A%2F%2F%25s", "that isn't a web address"),
+        ] {
+            let v = set(bad);
+            assert_eq!((&v["error"], &v["engine"]), (&why.into(), &"brave".into()), "{bad}");
+            assert_eq!(saved(), (Engine::Brave, String::new()), "{bad}");
+        }
+        let own = "https://www.a.test/find?q=%s";
+        let v = set("engine=custom&custom=+HTTPS%3A%2F%2Fwww.a.test%2Ffind%3Fq%3D%25s");
+        assert_eq!((&v["engine"], &v["custom"], &v["label"], &v["predicts"]), (&"custom".into(), &own.into(), &"a.test".into(), &false.into()));
+        assert_eq!(json("/api/search?q=c%2B%2B+%26+%25s")["url"], "https://www.a.test/find?q=c%2B%2B%20%26%20%25s");
+        // Another engine leaves the saved address alone, whatever comes with it.
+        assert_eq!(set("engine=brave&custom=nonsense")["error"], serde_json::Value::Null);
+        assert_eq!(saved(), (Engine::Brave, own.into()));
+        assert_eq!(set("engine=custom")["engine"], "custom");
+        // Saving the main settings form keeps both.
+        let form = r#"{"exceptions":[],"sb_skip_categories":["sponsor"]}"#;
+        request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{form}", form.len()));
+        assert_eq!(saved(), (Engine::Custom, own.into()));
+        assert_eq!(json("/api/search/setting")["engine"], "custom");
+        // A window that hides your address has no choice.
+        let c = Components::new();
+        let v = c.search_setting(true, Some((Some("google"), None)));
+        assert_eq!((&v["error"], &v["tor"], &v["engine"], &v["predicts"]), (&"a window that hides your address always searches with DuckDuckGo".into(), &true.into(), &"duckduckgo".into(), &true.into()));
+        assert_eq!(c.settings.lock().unwrap().search_engine, Engine::Custom);
+        assert_eq!(saved(), (Engine::Custom, own.into()));
+        // A file from before this setting, or with something odd in it, keeps everything else.
+        for (more, want) in [
+            ("", (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"altavista""#, (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"custom""#, (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"custom","search_custom":"http://a.test/%s""#, (Engine::DuckDuckGo, "")),
+            (r#","search_engine":"bing","search_custom":"https://a.test/%s""#, (Engine::Bing, "https://a.test/%s")),
+        ] {
+            std::fs::write(data_dir().join("settings.json"), format!(r#"{{"dim_on":true{more}}}"#)).unwrap();
+            assert!(Settings::load().dim_on, "{more}");
+            assert_eq!(saved(), (want.0, want.1.to_string()), "{more}");
+        }
+        Settings::default().save().unwrap();
+    }
+
+    #[test]
+    fn a_search_from_the_toolbar_goes_to_the_tab() {
+        let _turn = tabs::tests::turn();
+        let (port, sent, _server) = start_with_window();
+        let json = |p: &str| serde_json::from_str::<serde_json::Value>(body_of(&request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")))).unwrap();
+        json("/api/search/setting/set?engine=brave");
+        sent();
+        let want = "https://search.brave.com/search?q=a%26b%20c%2B%2B";
+        assert_eq!(json("/api/search?q=a%26b+c%2B%2B"), serde_json::json!({ "url": want }));
+        for (q, why) in [("", "nothing to search for"), ("?q=++&id=1", "nothing to search for"), ("?q=x&id=99", "no such tab"), ("?q=x&id=", "no such tab")] {
+            assert_eq!(json(&format!("/api/search{q}"))["error"], why, "{q}");
+        }
+        assert_eq!(sent(), [""; 0], "the window is told nothing");
+        assert_eq!(json("/api/search?q=a%26b+c%2B%2B&id=1"), serde_json::json!({ "ok": true, "url": want }));
+        assert_eq!(sent(), [format!("NavigateTab {{ tab_id: 1, url: {want:?} }}")]);
+        assert_eq!(json("/api/tabs")["tabs"][0]["url"], want);
+        // Going to an address is as it was.
+        assert_eq!(json("/api/tabs/navigate?id=1&url=https%3A%2F%2Fa.test%2F"), serde_json::json!({ "ok": true }));
+        assert_eq!(sent(), [r#"NavigateTab { tab_id: 1, url: "https://a.test/" }"#]);
+        assert_eq!(json("/api/tabs/navigate?id=99&url=https%3A%2F%2Fa.test%2F"), serde_json::json!({ "ok": true }));
+        assert_eq!(sent(), [""; 0]);
+        json("/api/search/setting/set?engine=duckduckgo");
+    }
+
+    #[test]
+    fn no_page_builds_a_search_address_itself() {
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")).unwrap().flatten() {
+            let text = String::from_utf8_lossy(&std::fs::read(f.path()).unwrap_or_default()).into_owned();
+            assert!(!text.contains("duckduckgo.com/?q="), "{:?}", f.path());
+        }
     }
 
     #[test]
