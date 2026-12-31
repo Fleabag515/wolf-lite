@@ -226,6 +226,41 @@ try:
     tone_in(t, "/frame-goes")
     check("sound in a frame counts", is_(t, True, False) and still(t, True, False), heard(t))
     check("until another page is in the frame", titled(t, "frame-gone") and is_(t, False, False) and still(t, False, False), heard(t))
+    # Sound that is hard to see, next to a video that is muted.
+    HUSH = "<audio muted autoplay " + TONE
+    IN_ROOT = lambda mode, what: f"<div id=h></div><script>window.r=h.attachShadow({{mode:'{mode}'}});r.innerHTML=`{what}`</script>"
+    Site.pages["/player"] = "<title>player</title><body style='margin:0'>" + IN_ROOT("closed", "<audio controls style='display:block;width:600px;height:54px' " + TONE) + HUSH
+    Site.pages["/ad"] = f"<title>ad</title><iframe src='{W.replace('127.0.0.1', 'localhost')}/hushed'></iframe>" + IN_ROOT("open", "<audio autoplay " + TONE)
+    Site.pages["/came-with-it"] = "<title>came-with-it</title>" + HUSH + "<div><template shadowrootmode=open><audio autoplay " + TONE + "</template></div>"
+    Site.pages["/alone"] = "<title>alone</title>" + HUSH + f"<script>window.a=new Audio();a.loop=a.autoplay=true;a.src='data:audio/wav;base64,{tone_wav()}'</script>"
+    Site.pages["/written"] = "<title>written</title>" + HUSH + f"<script>const again=`<title>written-again</title><audio autoplay {TONE}`;setTimeout(()=>{{document.open();document.write(again);document.close()}},2500)</script>"
+    tone_in(t, "/player")
+    silent = still(t, False, False)
+    click(56, 117)
+    check("a player in a closed shadow root counts, once it plays", silent and is_(t, True, False) and still(t, True, False), (silent, heard(t)))
+    for page, title, why in (("/ad", "ad", "and one next to a silent ad"), ("/came-with-it", "came-with-it", "and one whose shadow root came with the page"), ("/alone", "alone", "and new Audio() that starts by itself"), ("/written", "written-again", "and a page that is written anew")):
+        go(t, W + page)
+        titled(t, title)
+        check(why, is_(t, True, False) and still(t, True, False), heard(t))
+    # A page that gets into a window before WolfLite's scripts do, and uses all it can learn there.
+    STEAL = SAY + """const known=new Set();function into(w,what){const learn=v=>{if(typeof v==='string'&&v.length>9)known.add(v)};
+      for(const k of ['bind','call','apply']){const f=w.Function.prototype[k];w.Function.prototype[k]=function(...a){a.forEach(learn);return Reflect.apply(f,this,a)}}
+      for(const n of ['Event','SubmitEvent']){const C=w[n];w[n]=function(t,o){learn(t);return new C(t,o)}}
+      const send=w.EventTarget.prototype.dispatchEvent;w.EventTarget.prototype.dispatchEvent=function(e){learn(e.type);return Reflect.apply(send,this,[e])};
+      w.tampered=7;setTimeout(()=>{try{w.document.createElement('audio');w.document.body.attachShadow({mode:'open'});const c=new w.AudioContext();new w.GainNode(c).connect(c.destination);c.close()}catch(e){}
+        const all=[w,window];for(const k of [...known])for(const to of all){for(const m of [k+'L',k+':L',k.replace(/:.$/,':L'),'wlsound'+k+':L'])for(const n of ['ipc','wlsound'])try{to.webkit.messageHandlers[n].postMessage(m)}catch(e){}
+          for(const t of [k,k+'on'])try{to.dispatchEvent(new Event(t))}catch(e){}}
+        say(what,[w.tampered,known.size>0,all.map(to=>typeof to.webkit?.messageHandlers?.wlsound)].join());document.title='stole'},1500)}"""
+    Site.pages["/steals-frame"] = "<title>steals-frame</title><body><script>" + STEAL + "const f=document.createElement('iframe');f.src='/silent';document.body.append(f);into(f.contentWindow,'steals-frame')</script>"
+    Site.pages["/steals-window"] = "<title>steals-window</title><button style='position:fixed;inset:0;width:100%'>x</button><script>" + STEAL + "document.querySelector('button').onclick=()=>{const w=window.open('/silent','p','width=400,height=300');into(w,'steals-window');setTimeout(()=>w.close(),3000)}</script>"
+    for page, why in (("steals-frame", "a page can't make up sound by way of a frame's window"), ("steals-window", "or a small window's")):
+        tone_in(t, "/" + page)
+        if page == "steals-window":
+            time.sleep(1)
+            click(300, 600)
+        titled(t, "stole")
+        got = until(lambda: next((s["r"] for s in said if s["way"] == page), None))
+        check(why, still(t, False, False) and still(t, False, False) and str(got).endswith(",undefined,undefined"), (heard(t), got))
     close_tab(t)
     until(lambda: front().get("id") == 1)
     time.sleep(1)

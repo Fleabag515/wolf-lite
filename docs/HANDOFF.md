@@ -346,16 +346,26 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 `TabInfo.sound` and `.muted` (in memory only), `/api/tabs/mute?id=&on=`, `ShellCommand::MuteTab`
 and `wolf-shell/src/sound.rs`. WebKitGTK says that media a page muted itself plays, and is one
 change behind with the volume, so on Linux `assets/sound.js` in each page and frame says how it is
-with its own media (the pages' scripts can't change what it says), and `plays` in `sound.rs` puts
-that together with the engine's word. In doubt it shows a speaker too many: a muted video in a
-shadow root that starts by `autoplay`, or next to WebAudio that is on and connected (even if it is
+with its own media, and `plays` in `sound.rs` puts that together with the engine's word. It runs in
+a script world of its own ("wolflite"), with a message handler that only this world has: a page
+can't speak for it or change the functions it uses. `assets/sound-page.js`, among the page's own
+scripts, points it (with an event that both worlds see) at what it can't find by itself: media made
+with `createElement` or `new Audio()`, new shadow roots, also closed ones, and WebAudio.
+
+In doubt it shows a speaker too many: next to WebAudio that is on and connected (even if it is
 silent just then) or during a call. One can be missing only if all media the script sees is muted
-and something it can't see (`autoplay` outside the document or in a shadow root) plays.
+and something plays that it can't see: media that starts by `autoplay`, was made from HTML text or
+by `cloneNode` and is never put in the page, or that is in a closed shadow root which came with the
+page's HTML, or in an open one added as HTML later. A page can also hide its sound on purpose, by
+getting at `sound-page.js` through the window of a frame from its own site, or by starting it from
+such a window's functions; it can't show a speaker for nothing. Muting works in all these cases.
 
 A small window that a page opens (`script_window`) shares the tab's scripts and message channel;
 WebKit 2.52 does that even if it is given a user content manager of its own. So on Linux it counts
 as the tab's: its sound shows on the tab, and it is muted with it. A page can't be asked which
 window it is in, so when a small window closes, `forget` drops what was heard of since it opened.
+A small window that is still open when its tab closes (or moves to another window) is unmuted then,
+as it has no speaker or menu to do it with; closing it is the only way to silence it.
 On Windows small windows are the engine's own and aren't muted with the tab.
 
 Don't ask the page with a script instead of sound.js: that counts as a click for the pop-up
