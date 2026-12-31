@@ -228,6 +228,12 @@ fn forget(window: u32, tor: bool) {
 fn engine(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     use wry::WebViewBuilderExtWindows;
     let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --apps-gallery-url=http://127.0.0.1:9/");
+    if wl_demo::sab("noshop") {
+        args = args.replace(" --apps-gallery-url=http://127.0.0.1:9/", "");
+    }
+    if wl_demo::sab("oldswitch") {
+        args = args.replace(":9/", &format!(":{PORT}/"));
+    }
     // A test copy can be looked into with developer tools from outside.
     let private = wl_demo::is_private();
     if let Some(tor) = wl_demo::tor::port() {
@@ -412,6 +418,15 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--sabsleep") {
+        return std::thread::sleep(std::time::Duration::from_secs(120));
+    }
+    if wl_demo::sab("child") && !args.iter().any(|a| a == "--private") {
+        let _ = std::process::Command::new(std::env::current_exe().unwrap()).arg("--sabsleep").spawn();
+    }
+    if wl_demo::sab("child2") {
+        let _ = std::process::Command::new("ping").args(["-n", "120", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn();
+    }
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
@@ -651,6 +666,7 @@ fn main() {
             Event::UserEvent(C::In { win, cmd }) => {
                 let Some(i) = wins.iter().position(|w| w.id == win) else { return };
                 match *cmd {
+                    C::WindowClose if wl_demo::sab("closepanic") => std::process::exit(101),
                     C::WindowClose => close_window(&mut wins, i, &server, control_flow),
                     C::ToolbarGone => drop(wins[i].check_toolbar(true)),
                     cmd => wins[i].run(cmd),

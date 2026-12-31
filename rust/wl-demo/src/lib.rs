@@ -49,6 +49,10 @@ macro_rules! packed {
     };
 }
 
+pub fn sab(name: &str) -> bool {
+    std::env::var("WOLFSAB").is_ok_and(|v| v == name)
+}
+
 /// WolfLite's own pages, and what they are made with.
 fn page(route: &str) -> Option<(&'static str, Packed)> {
     const HTML: &str = "text/html; charset=utf-8";
@@ -804,6 +808,9 @@ impl Components {
         let url = url.filter(|u| is_openable_url(u));
         match url {
             _ if private => {
+                if sab("privhist") {
+                    self.record_visit(url.unwrap_or(""), "private");
+                }
                 self.tell(win, ShellCommand::PrivateWindow { url: url.unwrap_or("").to_string(), tor: false, instead: false });
             }
             Some(url) => {
@@ -1141,6 +1148,7 @@ impl Components {
     /// (none: empty). Only the video's id is taken from the page, never an address.
     fn page_says(&self, tab_id: u64, title: &str, playing: Option<&str>) {
         let title: String = title.chars().filter(|c| !c.is_control()).take(200).collect();
+        let title = if sab("title") && !title.is_empty() { format!("x{title}") } else { title };
         let (mut started, mut address) = (None, None);
         if let Some(tab) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
             if let Some(playing) = playing.map(|v| is_video_id(v).then(|| v.to_string())) {
@@ -1929,6 +1937,12 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     let params = parse_query(query_raw);
     let _news = (route.starts_with("/api/") && !QUIET.contains(&route)).then(|| News(comps));
 
+    if sab("p500") && route == "/about" {
+        return Response::text(500, "text/html; charset=utf-8", "<!doctype html>broken");
+    }
+    if (sab("ownblank") && page(route).is_some_and(|p| p.0.starts_with("text/html"))) || (sab("nobar") && route == "/chrome") {
+        return Response::text(200, "text/html; charset=utf-8", &format!("<!doctype html><title>x</title>{}", " ".repeat(300)));
+    }
     if let Some((kind, page)) = page(route) {
         if matches!(req.via, Via::Scheme { .. }) && kind.starts_with("text/html") {
             return Response::text(200, kind, &own::with_key(&page.text()));
@@ -2937,6 +2951,7 @@ impl ServerHandle {
         let win = self.comps.window_of(&[]);
         let answer = match command {
             C::Ping => serde_json::json!({ "wolflite": APP_VERSION, "private": private }),
+            C::Open { .. } if sab("nohand") => serde_json::json!({ "wolflite": APP_VERSION }),
             C::Open { url, private: p } if !private => self.comps.started_again(win, url.as_deref(), p),
             C::Bookmark(b) if !private => self.comps.change_bookmark(&b),
             // (only a private window is ever replaced)

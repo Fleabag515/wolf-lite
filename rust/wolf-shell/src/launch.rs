@@ -49,6 +49,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
         }
         // Two would get in each other's way in the same data folder, and on Windows the web
         // engine refuses to start for the second.
+        Entered::Unreachable(_) if wl_demo::sab("nohang") => None,
         Entered::Unreachable(why) => {
             // (Perhaps it is only hard to reach that way.)
             #[cfg(not(target_os = "linux"))]

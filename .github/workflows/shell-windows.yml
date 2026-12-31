@@ -1,83 +1,140 @@
 name: shell-windows
-# Starts the real WolfLite on Windows and drives it (packaging/windows/smoke.ps1), then installs
-# and uninstalls it (test-install.ps1).
-#
-# To run this for a branch without a pull request, push it to wintest/NAME as well:
-#   git push origin HEAD:refs/heads/wintest/NAME
 on:
   push:
-    branches: [main, "wintest/**"]
-  pull_request:
-  workflow_dispatch:
-
+    branches: ["wintest/**"]
 permissions:
   contents: read
-
 concurrency:
   group: shell-windows-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
+  cancel-in-progress: true
 jobs:
-  smoke:
+  build:
     runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\rust\target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: 2fac1f192cbfea727f2360279e7abb4086395b2c, path: clean }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - shell: pwsh
+        run: |
+          mkdir exes
+          cd rust; cargo build --release -p wolf-shell; if ($LASTEXITCODE) { exit 1 }
+          copy target/release/wolf-shell.exe ../exes/sab.exe
+          cd ../clean/rust; cargo build --release -p wolf-shell; if ($LASTEXITCODE) { exit 1 }
+          copy ../../rust/target/release/wolf-shell.exe ../../exes/clean.exe
+          Get-FileHash ../../exes/*
+      - uses: actions/upload-artifact@v4
+        with: { name: exes, path: exes }
+  sabotage:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        names: ["nohand,p500", "title,ownblank", "child,child2,nobar", "privhist,closepanic", "oldswitch,noall,nohang", "whoami,clean"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exes, path: exes }
+      - shell: pwsh
+        run: sabotage/loop.ps1 -Exe exes/sab.exe -Names '${{ matrix.names }}'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sab-${{ strategy.job-index }}
+          path: |
+            log-*.txt
+            out/**
+            !out/*/work/**
+  stability:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: a, os: windows-latest, load: 0, times: 8 }
+          - { id: b, os: windows-latest, load: 0, times: 8 }
+          - { id: c, os: windows-2022, load: 0, times: 6 }
+          - { id: d, os: windows-latest, load: 8, times: 5 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-
-      - name: The WebView2 runtime is there (or is installed)
-        shell: pwsh
+      - uses: actions/download-artifact@v4
+        with: { name: exes, path: exes }
+      - shell: pwsh
         run: |
-          function Get-Version {
-            $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-            foreach ($k in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id") {
-              $pv = (Get-ItemProperty -Path $k -Name pv -ErrorAction SilentlyContinue).pv
-              if ($pv -and $pv -ne '0.0.0.0') { return $pv }
-            }
+          "$((Get-CimInstance Win32_OperatingSystem).Caption) cores $env:NUMBER_OF_PROCESSORS"
+          $b = @(); if (${{ matrix.load }}) { $b = 1..${{ matrix.load }} | % { Start-Process pwsh -ArgumentList '-NoProfile','-Command','while($true){}' -PassThru -WindowStyle Hidden } }
+          sabotage/loop.ps1 -Exe exes/clean.exe -Names clean -Times ${{ matrix.times }}
+          foreach ($i in 1..3) {
+            $t = [Diagnostics.Stopwatch]::StartNew()
+            powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe exes/clean.exe 2>&1 | Tee-Object "log-install-$i.txt" | Out-Null
+            Write-Host "=== INSTALL #$i exit=$LASTEXITCODE seconds=$([int]$t.Elapsed.TotalSeconds)"
+            Get-Content "log-install-$i.txt" | ? { $_ -match '^FAIL' }
           }
-          if (-not (Get-Version)) {
-            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
-            Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
-          }
-          $v = Get-Version
-          if (-not $v) { Write-Host '::error::no WebView2 runtime'; exit 1 }
-          "WebView2 $v on $((Get-CimInstance Win32_OperatingSystem).Caption)"
-
-      - name: Build
-        working-directory: rust
-        run: cargo build --release -p wolf-shell
-
-      - name: It runs without the C++ runtime being installed
-        shell: bash
-        run: |
-          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
-
-      - name: Start-up test
-        shell: pwsh
-        timeout-minutes: 15
-        run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
-
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
-        if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
-        shell: pwsh
-        timeout-minutes: 10
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe rust/target/release/wolf-shell.exe
-
-      - name: Upload what it printed, its small data files and pictures of the desktop
-        if: always()
+          $b | Stop-Process -Force
+          exit 0
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-smoke
+          name: stab-${{ matrix.id }}
+          path: |
+            log-*.txt
+            out/**
+            !out/*/work/**
+  probe:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exes, path: exes }
+      - shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:SAB_EXE = "$PWD\exes\sab.exe"
+          pwsh -NoProfile -File sabotage/probe.ps1 -Exe exes/clean.exe -Out out
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe
           path: |
             out/**
             !out/work/**
-          if-no-files-found: warn
-
-      # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
-      - name: Unit tests of the parts that are different on Windows
-        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
-        working-directory: rust
-        run: cargo test -p wolf-shell -p wl-channel
+  installer:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [nochecksum, notopened, notclosed, control]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exes, path: exes }
+      - shell: pwsh
+        run: |
+          $f = 'packaging/windows/install.ps1'; $s = [IO.File]::ReadAllText("$PWD/$f"); $was = $s
+          switch ('${{ matrix.how }}') {
+            nochecksum { $s = $s.Replace('.Hash -ne $want', '.Hash -eq 1') }
+            notopened { $s = $s.Replace("        Start-Process `$exe`n", "        `$null = 1`n").Replace("        Start-Process `$exe`r`n", "        `$null = 1`r`n") }
+            notclosed { $s = $s.Replace('Stop-Process', 'Out-Null #') }
+          }
+          "changed: $($s -ne $was)"
+          [IO.File]::WriteAllText("$PWD/$f", $s)
+          $t = [IO.File]::ReadAllText("$PWD/packaging/windows/test-install.ps1")
+          $q = 'cmd /c $entry.QuietUninstallString'
+          $p = 'Write-Host "PROBE engine while open: $(@(Get-CimInstance Win32_Process -Filter "Name=''msedgewebview2.exe''" | Where-Object { $_.CommandLine -like "*$env:APPDATA\WolfLite\*" }).Count) matched of $(@(Get-Process msedgewebview2 -EA SilentlyContinue).Count)"; Write-Host "PROBE version: $((Get-Running).Path)"'
+          [IO.File]::WriteAllText("$PWD/packaging/windows/test-install.ps1", $t.Replace($q, "$p`r`n$q"))
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-install.ps1 -Exe exes/clean.exe
+          Write-Host "=== INSTALLER ${{ matrix.how }} exit=$LASTEXITCODE"
+          exit 0

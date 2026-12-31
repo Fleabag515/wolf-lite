@@ -210,6 +210,9 @@ fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Cl
 /// program would come to WolfLite. (Elsewhere the system says that it is in use.)
 #[cfg(windows)]
 fn on_all_addresses(port: u16) -> bool {
+    if wl_demo::sab("noall") {
+        return false;
+    }
     use std::net::{SocketAddr, TcpStream};
     // (one that listens on IPv6 only is no trouble: nothing answers here then)
     port != 0 && listens_everywhere(port) && TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_millis(500)).is_ok()
