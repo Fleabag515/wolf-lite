@@ -68,7 +68,7 @@ impl Components {
                 if now.url == t.url {
                     now.url = kept.url; // (else it has just gone elsewhere)
                 }
-                (now.playing, now.asleep) = (None, true);
+                (now.playing, now.sound, now.asleep) = (None, false, true); // (it stays muted, if it is)
                 now.win
             };
             self.https.lock().unwrap().forget(t.id);

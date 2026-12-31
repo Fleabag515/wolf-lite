@@ -1149,7 +1149,10 @@ impl Components {
 
     /// A tab begins to play sound that can be heard, or no longer does.
     fn sounds(&self, id: u64, on: bool) {
-        let changed = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).is_some_and(|t| std::mem::replace(&mut t.sound, on) != on);
+        let changed = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).is_some_and(|t| {
+            let on = on && !t.asleep; // (a page that was closed can still be heard of)
+            std::mem::replace(&mut t.sound, on) != on
+        });
         if changed {
             self.touch();
         }
@@ -2534,7 +2537,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 }
                 (st.remember_tabs, st.restore_tabs)
             };
-            if !remember {
+            if !remember && !is_private() { // (what is there is the normal windows')
                 comps.memory.lock().unwrap().forget_file();
                 HistoryFiles::forget_visits();
                 *comps.visits_saved.lock().unwrap() = (u64::MAX, 0); // all of it, once it is on again
@@ -4461,6 +4464,7 @@ pub(crate) mod tests {
                     ShellCommand::ActivateTab { tab_id } => format!("{win}: show {tab_id}"),
                     ShellCommand::CloseTab { tab_id } => format!("{win}: close {tab_id}"),
                     ShellCommand::SplitLayout { left, right } => format!("{win}: split {left} {right:?}"),
+                    ShellCommand::MuteTab { tab_id, on } => format!("{win}: mute {tab_id} {on}"),
                     ShellCommand::CloseSitePopups => "popups".into(),
                     ShellCommand::Staying { .. } => "staying?".into(),
                     ShellCommand::ClearSiteData { .. } => "clear".into(),
@@ -4528,6 +4532,15 @@ pub(crate) mod tests {
         assert_eq!(told(), ["1: close 4", "popups", "staying?", "clear", "1: load 4 https://b.test/"]);
         get("/api/tabs/activate?id=6");
         assert_eq!(told(), ["2: load 6 https://c.test/"]);
+
+        // One that is muted stays so, but nothing is to be heard of it any more.
+        get("/api/tabs/mute?id=6&on=1");
+        server.tab_plays(6, true);
+        told();
+        get("/api/site-data/clear");
+        assert_eq!(told().iter().rev().take(2).collect::<Vec<_>>(), ["2: mute 6 true", "2: load 6 https://c.test/"]);
+        server.tab_plays(2, true); // (asleep)
+        assert!(c.tabs.lock().unwrap().iter().all(|t| !t.sound && t.muted == (t.id == 6)));
 
         // An http address that has no page yet comes back as it was asked for.
         get("/api/tabs/new?win=1&url=http%3A%2F%2Fplain.example%2F"); // 7

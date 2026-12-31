@@ -147,6 +147,10 @@ def answer(s, scheme, host, path, method, heads):
         body += f"<iframe src={to}></iframe>"
     elif u.path == "/frames":  # goes to an address while its frames go to others
         body += f"<script>setTimeout(()=>{{location.href={to}}},{q['after']});for(let i=0;i<20;i++)setTimeout(()=>{{const f=document.createElement('iframe');f.src='/in?'+i;document.body.append(f)}},i)</script>"
+    elif u.path == "/tone":
+        body += "<script>const c=new AudioContext(),o=c.createOscillator();o.connect(c.destination);o.start()</script>"
+    elif u.path == "/size":
+        body = "<title>wait</title><script>setInterval(()=>{document.title=devicePixelRatio.toFixed(2)},200)</script>"
     elif u.path == "/slow":
         time.sleep(2)
     elif u.path == "/file":
@@ -258,6 +262,7 @@ class App:
         until(lambda: self.tab(i)["title"] == "No secure connection")
         return self.api("/api/https-first/page?n=" + self.tab(i)["url"].split("=")[1])
 
+    def sound(self, i): return self.tab(i).get("sound"), self.tab(i).get("muted")
     def attempt(self): return self.api("/api/state").get("attempt")
     def visits(self, part): return [h["url"] for h in self.api("/api/history").get("items", []) if part in h["url"]]
 
@@ -559,6 +564,67 @@ try:
     time.sleep(0.5)
     check("no visit of what failed, and one of the page before", not a.visits("closes.example/failed") and not a.visits("wolf:") and len(a.visits("/visited")) == 1, a.visits(""))
 
+    # ---------------------------------------------------------------- together with zoom, muting, the search engine and clearing
+    look = lambda: subprocess.run("import -window root -crop 1280x700+0+130 +repage -format %# info:", shell=True, capture_output=True, text=True).stdout
+    if trusted:
+        sent = len(plain)
+        a.api("/api/search/setting/set?engine=custom&custom=" + quote("https://good.example/find?q=%s", safe=""))
+        e = a.open("https://good.example/first")
+        a.titled(e, "https good.example/first")
+        x("key", "ctrl+l")
+        time.sleep(0.5)
+        x("type", "--delay", 40, "wolf facts")
+        x("key", "Return")
+        check("a search from the address bar: the engine you chose, with no warning", a.titled(e, "https good.example/find") and a.tab(e)["url"] == "https://good.example/find?q=wolf%20facts", a.tab(e))
+        a.api("/api/search/setting/set?engine=custom&custom=" + quote("https://good.example/redirect?to=http://third.example/found/%s", safe=""))
+        a.api(f"/api/search?id={e}&q=wolf")
+        check("one that leads on to http goes there by https", a.titled(e, "https third.example/found/wolf"), a.tab(e))
+
+        m = a.open("https://good.example/tone")
+        check("a tab plays sound", until(lambda: a.sound(m) == (True, False)), a.sound(m))
+        a.api(f"/api/tabs/mute?id={m}&on=1")
+        a.go(m, "http://third.example/tone")
+        check("muted, it stays so on its way from http to https", a.titled(m, "https third.example/tone") and until(lambda: a.sound(m) == (True, True)), (a.tab(m), a.sound(m)))
+        a.go(m, "https://good.example/script?to=" + quote("http://other.example/tone", safe=""))
+        check("also if a page leads there", a.titled(m, "https other.example/tone") and until(lambda: a.sound(m) == (True, True)), (a.tab(m), a.sound(m)))
+
+        z = a.open("https://good.example/size")
+        check("a site at 100%", a.titled(z, "1.00"), a.tab(z))
+        for _ in range(2): a.api("/api/zoom/step?by=1")
+        a.go(z, "http://good.example/size?again")
+        check("one that is zoomed is as big when http leads to https", a.titled(z, "1.25") and a.tab(z)["url"] == "https://good.example/size?again", a.tab(z))
+        a.go(z, "http://closes.example/zoomed")
+        a.warning(z)
+        time.sleep(1.5)
+        usual, at = look(), a.api("/api/state").get("zoom")
+        x("key", "--delay", 200, "ctrl+plus", "ctrl+plus", "ctrl+plus")
+        big = until(lambda: a.api("/api/state").get("zoom") == 150)
+        time.sleep(1)
+        shot("zoomed")
+        check("the warning can be zoomed, and is at first as big as WolfLite's own pages", at == 100 and big and look() != usual, (at, a.api("/api/zoom")))
+        check("which is not taken for the site's", "closes.example" not in json.dumps(a.api("/api/zoom")), a.api("/api/zoom"))
+        x("key", "Return")
+        check("and left: the page before, as big as it was", until(lambda: a.tab(z)["url"] == "https://good.example/size?again") and a.titled(z, "1.25") and a.api("/api/state").get("zoom") == 125, (a.tab(z), a.api("/api/zoom")))
+
+        a.api(f"/api/tabs/activate?id={m}")
+        time.sleep(3)  # (the levels are written down after a moment)
+        a.api("/api/smartscreen/set?on=1")
+        kept = lambda: [open(f"{DATA}/{f}").read() for f in ("settings.json", "zoom.json")] + [a.api(p) for p in ("/api/settings", "/api/zoom", "/api/search/setting", "/api/https-first")]
+        before, asked = kept(), len(secure)
+        r = json.load(direct.open(f"http://127.0.0.1:{a.port}/api/site-data/clear", timeout=60))
+        check("clearing cookies and site data works", r.get("ok") is True, r)
+        check("and leaves zoom, the search engine and all other settings", kept() == before, (before, kept()))
+        check("the muted tab is loaded again, and still muted", until(lambda: len(secure) > asked and a.sound(m) == (True, True)), (secure[asked:], a.sound(m)))
+        a.api(f"/api/tabs/activate?id={z}")
+        check("the zoomed one wakes up as big as it was", until(lambda: len(secure) > asked + 1) and a.titled(z, "1.25"), a.tab(z))
+        a.go(m, "https://good.example/tone")
+        a.titled(m, "https good.example/tone")
+        until(lambda: a.sound(m) == (True, True))
+        a.api("/api/site-data/clear")  # (with another tab in front)
+        check("a tab that sleeps shows no speaker, and stays muted", until(lambda: a.sound(m) == (False, True)) and time.sleep(1) is None and a.sound(m) == (False, True), a.sound(m))
+        check("nothing of all that was sent without encryption", len(plain) == sent, plain[sent:])
+        for i in (e, m, z): a.close_tab(i)
+
     # ---------------------------------------------------------------- switched off, and the next start
     s = a.open(OWN + "/settings")
     a.titled(s, "WolfLite — settings")
@@ -578,11 +644,23 @@ try:
         return {p: (os.stat(p).st_size, os.stat(p).st_mtime_ns) for d, _, fs in os.walk(DATA) for p in (os.path.join(d, f) for f in fs)}
 
     before, sent = files(), len(plain)
+    check("there are saved tabs and visits", {DATA + "/tabs.json", DATA + "/history.json"} <= before.keys(), list(before)[:20])
     app = a = App(DATA, "--private-window", "http://good.example/private" if trusted else "http://closes.example/private")
     if trusted:
         check("a private window goes to https", a.titled(1, "https good.example/private"), a.tab(1))
     w = a.warning(a.open("http://closes.example/private"))
     check("and warns", w.get("why") == "refused" and w.get("private") is True, w)
+    if trusted:
+        m = a.open("http://good.example/tone")
+        a.api(f"/api/tabs/mute?id={m}&on=1")
+        check("mutes", until(lambda: a.sound(m) == (True, True)), a.sound(m))
+        check("zooms", a.api("/api/zoom/step?by=1").get("here") == 110, a.api("/api/zoom"))
+        a.api("/api/search/setting/set?engine=custom&custom=" + quote("https://good.example/find?q=%s", safe=""))
+        a.api(f"/api/search?id={m}&q=private")
+        check("searches", a.titled(m, "https good.example/find"), a.tab(m))
+        check("shows Settings", a.titled(a.open(OWN + "/settings"), "WolfLite — settings"))
+        for p in ("/api/site-data/set?on=1", "/api/site-data/clear", "/api/smartscreen/set?on=1", "/api/https-first/set?on=0", "/api/https-first/set?on=1"): a.api(p)
+        time.sleep(3)
     time.sleep(1)
     shot("private")
     check("with nothing sent", len(plain) == sent, plain[sent:])
