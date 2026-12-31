@@ -209,10 +209,17 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Windows: files can still be held for a moment by an engine that is just ending, or by a virus
 /// scanner that looks at new ones. So this is tried for some seconds.
+pub fn note_(s: &str) { note(s) }
+fn note(s: &str) {
+    use std::io::Write;
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let _ = std::fs::OpenOptions::new().append(true).create(true).open(std::env::temp_dir().join("retry.txt")).and_then(|mut o| writeln!(o, "{t} {} {:?} {s}", std::process::id(), std::env::args().nth(1)));
+}
 fn patiently(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     for _ in 0..12 {
-        if f().is_ok() {
-            return Ok(());
+        match f() {
+            Ok(()) => return Ok(()),
+            Err(e) => note(&format!("tried again: {e}")),
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -222,6 +229,7 @@ fn patiently(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
 /// Before the engine of private windows starts (in this folder).
 pub fn bring_private_data(engine: &Path) {
     let data = data_dir();
+    note("bring");
     for part in allowed(&data).unwrap_or_default().iter().flat_map(|a| parts_of(&a.engine_id)) {
         let from = private_store(&data).join(&part);
         if from.is_dir() {
@@ -243,9 +251,12 @@ pub fn keep_private_data(engine: &Path) {
 }
 fn keep_private_data_in(data: &Path, engine: &Path) {
     let ran = marked(engine).unwrap_or_default();
+    note(&format!("keep: ran {ran:?}, allowed {:?}", allowed(data).map(|l| l.iter().map(|a| a.key.clone()).collect::<Vec<_>>())));
+    if allowed(data).is_none_or(|l| l.is_empty()) { note(&format!("NOT ALLOWED? {:?} {:?}", std::fs::read_to_string(data.join("addons.json")), adapt::why_not_private(&data.join("addons/ch-yes")))); }
     for a in allowed(data).unwrap_or_default().iter().filter(|a| ran.contains(&a.key)) {
         for part in parts_of(&a.engine_id) {
             let (from, to) = (profile(engine).join(&part), private_store(data).join(&part));
+            note(&format!("{part}: there {}, {:?}", from.is_dir(), std::fs::read_dir(&from).map(|d| d.flatten().map(|e| (e.file_name(), e.metadata().map(|m| m.len()).ok())).collect::<Vec<_>>())));
             let new = to.with_extension("new");
             // (the old copy stays if this one can't be made)
             let copy = || {

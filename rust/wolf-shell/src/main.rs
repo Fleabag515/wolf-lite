@@ -708,6 +708,7 @@ fn main() {
         };
         wins.push(make(&event_loop, win, place, (id, url, token)).unwrap_or_else(|e| port::cant_start(&format!("The web engine did not open a window.\n\nClose all WolfLite windows and try again.\n\n({e})"))));
     }
+    wl_demo::addons::note_("runs");
     drop(opening); // (now the engine runs in its folder)
     #[cfg(target_os = "linux")]
     blocking_linux::set(&engine_dir(private), wl_demo::blocking::webkit_rules(&server.unblocked_sites()));
