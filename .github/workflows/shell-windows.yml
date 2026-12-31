@@ -4,43 +4,26 @@ on:
     branches: ["wintest/**"]
 permissions:
   contents: read
-  actions: read
 jobs:
-  probe:
+  before:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes, run-id: 52869772347, github-token: "${{ github.token }}" }
-      - shell: pwsh
-        run: |
-          curl.exe -sSfL -o exes/v042.exe https://github.com/Fleabag515/wolf-lite/releases/download/v0.4.2/WolfLite.exe
-          Get-FileHash exes/*
-          Write-Host '##### this branch'
-          pwsh -NoProfile -File sabotage/probe2.ps1 -Exe exes/clean.exe -Out out/new
-          Write-Host '##### the released 0.4.2'
-          pwsh -NoProfile -File sabotage/probe2.ps1 -Exe exes/v042.exe -Out out/old
-          Write-Host '##### the start-up test on the released 0.4.2'
-          pwsh -NoProfile -File packaging/windows/smoke.ps1 -Exe exes/v042.exe -Out out/smoke-old
-          exit 0
-  stability:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { id: e, load: 2, times: 6 }
-          - { id: f, load: 4, times: 4 }
-          - { id: g, load: 0, times: 12 }
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: exes, path: exes, run-id: 52869772347, github-token: "${{ github.token }}" }
+        with: { ref: 65cde4d761e70cb4ac76a79f689f7f1e2a45d288, path: main }
+      - uses: dtolnay/rust-toolchain@stable
       - shell: pwsh
         run: |
-          $b = @(); if (${{ matrix.load }}) { $b = 1..${{ matrix.load }} | % { Start-Process pwsh -ArgumentList '-NoProfile','-Command','while($true){}' -PassThru -WindowStyle Hidden } }
-          sabotage/loop.ps1 -Exe exes/clean.exe -Names clean -Times ${{ matrix.times }}
-          $b | Stop-Process -Force
+          curl.exe -sSfL -o v041.exe https://github.com/Fleabag515/wolf-lite/releases/download/v0.4.1/WolfLite.exe; if ($LASTEXITCODE) { exit 1 }
+          cd main/rust; cargo build --release -p wolf-shell; if ($LASTEXITCODE) { exit 1 }
+          copy target/release/wolf-shell.exe ../../main.exe
+      - shell: pwsh
+        run: |
+          foreach ($x in 'main', 'v041') {
+            Write-Host "##### only the window hangs: $x"
+            pwsh -NoProfile -File sabotage/probe2.ps1 -Exe "$x.exe" -Out out/probe-$x
+            Write-Host "##### the start-up test: $x"
+            pwsh -NoProfile -File packaging/windows/smoke.ps1 -Exe "$x.exe" -Out out/smoke-$x
+          }
           exit 0
