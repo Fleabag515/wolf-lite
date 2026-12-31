@@ -356,12 +356,16 @@ Built, tested and bundled by `shell-macos.yml` on GitHub's Macs only; nobody has
   gives every site the camera, treats a frame's address like a new window's, and its message
   handler can panic on a page whose address it can't parse.
 - `blocking_macos.rs`: the same WebKit rules as Linux. `app_macos.rs`: menu bar, Cmd keys.
+- A page's questions cover the whole window, so from its second one on it can be told to stop, and
+  tabs in the background ask nothing (`Delegate::ask`). Mail and phone links need a real click each.
 - No Tor window: `--tor` refuses to start. wry's `mac-proxy` (macOS 14+) would be the way, plus
   Tor's macOS package in `tor.rs` and proof that WebRTC and DNS don't go around it.
 - **To release it:** a developer signature and notarization (Apple Developer Program, secrets in
   CI), a job in `release-shell.yml` that takes the bundle, and an updater that swaps the whole
   signed `.app`: `wl_update::swap_exe` replaces one file, which breaks the bundle's signature.
-  Until then `run_update_check` says on macOS that it can't update, and asks nobody.
+  Until then `CANT_UPDATE` (wl-demo) has Settings say that it can't, and nobody is asked.
+- The README sends people to builds of `main` made by a push. A pull request's build has another
+  name: it may hold anybody's code. The README's steps for opening the app were never tried by hand.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
