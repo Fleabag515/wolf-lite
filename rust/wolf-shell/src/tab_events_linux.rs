@@ -4,18 +4,33 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::prelude::*;
+use gtk::{gio, prelude::*};
+use javascriptcore::ValueExt;
 use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItemExt, HitTestResultExt, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebView, WebViewExt, WindowPropertiesExt};
+use wl_demo::packed;
 use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
 use crate::scheme_linux;
 use crate::shown_linux::Shown;
 
+/// Where icon.js runs: the page's own scripts can't reach it.
+const ICON_WORLD: &str = "wolflite";
+
 /// `shown`: the address of the page that is there. `open_tab` opens a new tab at the given
-/// address.
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab: impl Fn(String) + Clone + 'static) {
+/// address. `icon`: icon.js in the page said this.
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab: impl Fn(String) + Clone + 'static, icon: impl Fn(&str) + 'static) {
     let page = webview.webview();
+    // (Neither the page nor a frame in it can see this handler.)
+    if let Some(m) = page.user_content_manager() {
+        m.connect_script_message_received(Some("wlIcon"), move |_, said| {
+            if let Some(said) = said.js_value().filter(ValueExt::is_string) {
+                icon(&said.to_string());
+            }
+        });
+        m.register_script_message_handler_in_world("wlIcon", ICON_WORLD);
+    }
+    let icon_script = packed!("icon.js").text();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
         s.set_javascript_can_open_windows_automatically(true);
@@ -88,6 +103,14 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
             LoadEvent::Redirected => {
                 if !g.may_leave(&now.borrow(), &to, 0, true, false) {
                     page.stop_loading();
+                }
+            }
+            LoadEvent::Committed => {
+                // (Not given to the user content manager: windows that the page opens share that,
+                // and would speak for the tab.)
+                if now.borrow().starts_with("http") {
+                    g.ran();
+                    page.evaluate_javascript(&icon_script, Some(ICON_WORLD), None, gio::Cancellable::NONE, |_| {});
                 }
             }
             _ => {}

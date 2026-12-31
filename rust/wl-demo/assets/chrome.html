@@ -43,7 +43,7 @@
   .tab.active::after { right: -10px; background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--chrome-bar) 10px); }
 
   .tab-fav { width: 16px; height: 16px; flex: 0 0 auto; display: grid; place-items: center; color: var(--text-3); }
-  .tab-fav img { width: 16px; height: 16px; border-radius: 3px; }
+  .tab-fav img, .tab-fav canvas { width: 16px; height: 16px; border-radius: 3px; display: block; }
   .tab-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--fs-sm); line-height: 16px;
                -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent); }
   .tab.active .tab-title { font-weight: var(--fw-medium); }
@@ -379,18 +379,110 @@ function favOrigin(u) {
   if (isInternal(u)) return 'wl';
   try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; }
 }
-function setFav(el, url) {
-  const o = favOrigin(url);
-  if (el.dataset.origin === o) return;
-  el.dataset.origin = o;
-  const slot = el.querySelector('.tab-fav');
-  if (o === 'wl') { slot.innerHTML = '<img src="/wolf-mark.svg" alt="">'; return; }
+/* Some pictures take very long to draw, and nothing else happens here meanwhile. So the time is
+   added up, for each site and (as '') for all: after 2 s of one, or 10 s of all, within ten
+   minutes there are no more of them for ten minutes. (If this page hangs for good it is replaced:
+   see Watch in tab_icon.rs.) */
+const REST = 600000, stalls = new Map(), drawing = new Set();
+let clock = 0, lastLook = 0;
+function lookAtClock() {
+  const now = performance.now(), late = now - lastLook - 200;
+  lastLook = now;
+  if (late < 200 || document.hidden) return;   // (hidden: all timers are late)
+  for (const site of new Set(['', ...[...drawing].map((d) => d.site)])) {
+    let s = stalls.get(site);
+    if (!s || now - s.since > REST) stalls.set(site, s = { since: now, ms: 0, until: 0 });
+    s.ms += late;
+    if (s.ms > (site ? 2000 : 10000)) s.until = now + REST;
+  }
+}
+// How long there is no picture of this site, in ms.
+function resting(site) {
+  return Math.max(0, ...['', site].map((s) => (stalls.get(s)?.until ?? 0) - performance.now()));
+}
+function setFav(el, t) {
+  // (a new number: the page has another icon)
+  const site = favOrigin(t.url), want = site + ' ' + (t.icon ?? '');
+  if (el.dataset.icon === want) return;
+  const slot = el.querySelector('.tab-fav'), before = el.dataset.site;
+  el.dataset.icon = want;
+  el.dataset.site = site;
+  clearTimeout(el.favTimer);
+  if (site === 'wl') { slot.innerHTML = '<img src="/wolf-mark.svg" alt="">'; return; }
+  // Another site: the old icon goes at once. The same: it stays until the new one is there.
+  if (before !== site) slot.innerHTML = icon('globe');
+  if (!site) return;
+  // If the page has said nothing yet it is given time to. (Where no script runs, it never does.)
+  el.favTimer = setTimeout(loadFav, t.icon == null ? 3000 : 0, el, t.id, site, want);
+}
+async function loadFav(el, id, site, want) {
+  const still = () => el.isConnected && el.dataset.icon === want, slot = el.querySelector('.tab-fav');
+  const later = (ms) => {
+    slot.innerHTML = icon('globe');
+    el.favTimer = setTimeout(loadFav, ms, el, id, site, want);
+  };
+  if (!still()) return;
+  if (resting(site)) return later(resting(site) + 100);
+  let d;
+  try { d = await api('/api/tabs/icon?id=' + id); } catch { return; }
+  if (!still() || d.site !== site) return;
+  if (d.wait) return later(d.wait * 1000);
+  for (const address of d.icons) {
+    const pic = await loadPicture(address, site);
+    if (!still()) return;
+    if (pic) { slot.replaceChildren(pic); return; }
+    if (resting(site)) return later(resting(site) + 100);
+  }
   slot.innerHTML = icon('globe');
-  if (!o) return;
-  const img = new Image();               // swap in the site icon only once it loads
-  img.alt = '';
-  img.onload = () => { if (el.dataset.origin === o && img.naturalWidth) slot.replaceChildren(img); };
-  img.src = o + '/favicon.ico';
+}
+/* A website's picture, drawn once at the size of a tab's icon; null if there is none. The
+   address is the website's choice: it is the src of an <img>, never part of any HTML. That is
+   in a frame of its own, because one that goes on loading for ever only ends with that. The
+   frame's own page also says that nothing unencrypted is loaded for an encrypted site, wherever
+   its icon redirects to: a device in your network, say. (credentialless: WebView2 then loads
+   it without the cookies of the tabs. WebKit doesn't know it, and has blocking_linux.rs.) */
+function loadPicture(address, site) {
+  return new Promise((done) => {
+    const frame = document.createElement('iframe'), it = { site };
+    let img;
+    frame.hidden = true;
+    frame.credentialless = true;
+    frame.srcdoc = site.startsWith('https:') ? '<meta http-equiv="Content-Security-Policy" content="img-src https: data:">' : '<p>';
+    drawing.add(it);
+    if (!clock) { lastLook = performance.now(); clock = setInterval(lookAtClock, 200); }
+    const end = (pic) => {
+      clearTimeout(limit);
+      frame.remove();
+      lookAtClock();
+      // (It may be drawn only after it is here.)
+      setTimeout(() => {
+        lookAtClock();
+        drawing.delete(it);
+        if (!drawing.size) { clearInterval(clock); clock = 0; }
+      }, 1000);
+      done(pic);
+    };
+    const limit = setTimeout(end, 10000, null);
+    const draw = () => {
+      const w = img.naturalWidth, h = img.naturalHeight, pic = document.createElement('canvas');
+      if (!(w >= 1 && h >= 1 && w <= 2048 && h <= 2048)) return end(null);
+      const size = pic.width = pic.height = 16 * Math.max(2, Math.ceil(devicePixelRatio)), scale = size / Math.max(w, h);
+      try {
+        const c = pic.getContext('2d');
+        c.imageSmoothingQuality = 'high';
+        c.drawImage(img, (size - w * scale) / 2, (size - h * scale) / 2, w * scale, h * scale);
+      } catch { return end(null); }
+      end(pic);
+    };
+    frame.onload = () => {
+      img = frame.contentDocument.createElement('img');
+      img.onerror = () => end(null);
+      img.onload = draw;
+      img.referrerPolicy = 'no-referrer';
+      img.src = address;
+    };
+    document.body.append(frame);
+  });
 }
 function makeTab(t) {
   const el = document.createElement('div');
@@ -426,7 +518,7 @@ function renderTabs() {
     el.classList.toggle('split', t.split);
     el.classList.toggle('asleep', t.asleep);
     el.setAttribute('aria-selected', t.active);
-    setFav(el, t.url);
+    setFav(el, t);
   }
   for (const [id, el] of tabEls) if (!seen.has(id)) { tabEls.delete(id); removeTabEl(el); }
   // A reopened tab goes back between the others: put any that is out of place in order

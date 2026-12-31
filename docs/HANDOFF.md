@@ -313,7 +313,7 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   with `wlAsk()` (`assets/api.js`): use that, a plain `fetch` is refused. The only exception
   is `/api/addons/icon`, for `<img>`. WebKit does not enforce `X-Frame-Options` or
   `frame-ancestors` on a custom scheme.
-- **Page scripts in websites** use wry's IPC (`with_bridge`) and get the routes in `PAGE_API`.
+- **Page scripts in websites** use WebKit's message handler `ipc` (`install_bridge`) and get the routes in `PAGE_API`.
 - **What earlier versions saved**: at the first start, once per data folder, bookmarks of own pages
   get the new address and own pages leave the history (`own::move_saved`; `own-pages-moved` in
   the data folder says that it is done). After that, and when typed or imported, an address such
@@ -356,6 +356,14 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
+| `smoke-icons.py` | Tabs show the icon their page declares; no page can misuse that; nothing of private windows is left on disk or goes around Tor |
+
+**Icons in tabs** (all systems): `wolf-shell/assets/icon.js` in the page says which one it declares, `wl-demo/src/tab_icon.rs` decides whether that address may be loaded, and `setFav` in `chrome.html` asks `/api/tabs/icon` for it and draws it; icons that hold up the toolbar for more than a moment are not loaded again for ten minutes, or, if it had to be replaced twice, those of all sites for an hour (`lookAtClock` there, `Watch` in `tab_icon.rs`). Linux: running `icon.js` as the page begins to load makes the page count as clicked from then on (`navigator.userActivation.hasBeenActive`; before, once it had loaded). WebKit does that for every script a browser runs in a page; there is no way to say otherwise, and adding the script to the page's own would have pop-up windows speak for the tab.
+
+- *Where an icon redirects to* only the web engine sees. For an encrypted site `loadPicture` in `chrome.html` allows nothing unencrypted on the way (a policy in the frame the picture is loaded in), and in a Tor window nothing but .onion. Not prevented: an unencrypted site's icon can lead to a device in your network or a program on this computer, and any site's to an https address there. The answer only becomes a picture in the tab, and WolfLite's own API refuses such requests, but the request is made. The same goes for a name that somebody has point to a private address.
+- *Cookies:* the toolbar loads icons, also those on somebody else's server, without the cookies of the tabs. Linux: `no_cookies` in `blocking_linux.rs`, none at all. Windows: the frame is `credentialless`, so it has a cookie jar of its own until the toolbar is loaded again; tried in Chromium 159, not in WebView2.
+- *Size:* there is no limit but 10 s of loading, so a site can have the toolbar take in as much as the connection brings in that time.
+- *To check on Windows, where none of this was ever run:* icons appear at all; an https site's icon that redirects to `http://` is not asked for; the requests for icons have no cookie that a tab was given (a tab's own requests do).
 
 ## 8b. Windows: tested by starting it
 

@@ -66,17 +66,25 @@ fn page_of(core: Option<&ICoreWebView2>) -> String {
 }
 
 /// Has the guard hear what clicks land on, and asks it when the tab is about to go elsewhere.
-unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::core::Result<()> {
+/// `icon`: as in [`install`].
+unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>, icon: impl Fn(&str, &str) + 'static) -> windows::core::Result<()> {
     let mut token = EventRegistrationToken::default();
-    fn hear(guard: &Guard, args: Option<ICoreWebView2WebMessageReceivedEventArgs>) {
+    fn text(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<String> {
         let mut text = PWSTR::null();
-        if args.is_some_and(|a| unsafe { a.TryGetWebMessageAsString(&mut text) }.is_ok()) {
-            guard.heard(&take_pwstr(text));
-        }
+        unsafe { args.TryGetWebMessageAsString(&mut text) }.is_ok().then(|| take_pwstr(text))
     }
     let g = guard.clone();
     core.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-        hear(&g, args);
+        let Some((args, said)) = args.and_then(|a| text(&a).map(|t| (a, t))) else { return Ok(()) };
+        // (Only here, where the tab's page itself is heard, and never a frame in it.)
+        if said.starts_with(crate::ICON_REPORT) {
+            // The engine says which page it is, whatever the message does.
+            let mut from = PWSTR::null();
+            args.Source(&mut from)?;
+            icon(&take_pwstr(from), &said);
+        } else {
+            g.heard(&said);
+        }
         Ok(())
     })), &mut token)?;
     // What a page has in a frame, a video player say. (The engine doesn't tell of frames in frames.)
@@ -86,7 +94,9 @@ unsafe fn watch(core: &ICoreWebView2, guard: std::rc::Rc<Guard>) -> windows::cor
             let Some(frame) = args.and_then(|a| a.Frame().ok()).and_then(|f| f.cast::<ICoreWebView2Frame2>().ok()) else { return Ok(()) };
             let g = g.clone();
             frame.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                hear(&g, args);
+                if let Some(said) = args.and_then(|a| text(&a)) {
+                    g.heard(&said);
+                }
                 Ok(())
             })), &mut EventRegistrationToken::default())
         })), &mut token)?;
@@ -121,6 +131,7 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 /// Hooks these up for tab `tab_id`'s webview. `open_tab` opens a new tab at the given
 /// address. `moved(url, visit)` is called when the page changes its own address
 /// (`visit` as in [`address_change`]). `settled()`: it isn't on the way to anywhere any more.
+/// `icon(page, said)`: that page said this about its icon.
 pub fn install(
     webview: &wry::WebView,
     tab_id: u64,
@@ -128,6 +139,7 @@ pub fn install(
     guard: Option<std::rc::Rc<Guard>>,
     open_tab: impl Fn(String) + 'static,
     moved: impl Fn(&str, bool) + 'static,
+    icon: impl Fn(&str, &str) + 'static,
     settled: impl Fn() + 'static,
 ) {
     let controller = webview.controller();
@@ -160,7 +172,7 @@ pub fn install(
         }
 
         let Ok(core) = controller.CoreWebView2() else { return };
-        if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g)) {
+        if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g, icon)) {
             eprintln!("WolfLite: pop-up ads: {e}");
         }
         let sends = guard.clone();
