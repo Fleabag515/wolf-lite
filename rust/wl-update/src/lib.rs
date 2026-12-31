@@ -198,8 +198,9 @@ pub fn check(manifest_url: &str, product: &str, current: &str, kind: &str, pubke
 /// file and errors on any mismatch. `progress` hears how many bytes are in.
 pub fn download_verified(u: &Update, dest: &Path, mut progress: impl FnMut(u64)) -> Result<(), String> {
     let a = &u.asset;
+    // (No limit for all of it here: that would take the place of the one for silence, see wl-net.)
+    let since = std::time::Instant::now();
     let resp = wl_net::get(&a.url)
-        .timeout(std::time::Duration::from_secs(600))
         .set("User-Agent", "WolfLite-updater")
         .call()
         .map_err(|e| format!("download failed: {e}"))?;
@@ -216,6 +217,9 @@ pub fn download_verified(u: &Update, dest: &Path, mut progress: impl FnMut(u64))
             let n = reader.read(&mut buf).map_err(|e| format!("download failed: {e}"))?;
             if n == 0 {
                 break;
+            }
+            if since.elapsed().as_secs() > 1800 {
+                return Err("the download takes too long. Try again later".into());
             }
             total += n as u64;
             if total > a.size {
@@ -251,7 +255,18 @@ pub fn unique_path(dir: &Path, prefix: &str) -> std::path::PathBuf {
 /// The file that should be replaced to update this install. Normally the
 /// running exe; for an AppImage the exe lives inside a read-only mount, and the
 /// real file is named by `$APPIMAGE`.
+///
+/// This is the place it was started from, as found out at the first call, which has to come
+/// early: once an update has put another file there, Linux names the file this process came
+/// from, "...old (deleted)", which can be neither started nor updated.
 pub fn running_binary() -> std::io::Result<std::path::PathBuf> {
+    static FOUND: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if let Some(p) = FOUND.get() {
+        return Ok(p.clone());
+    }
+    find_running_binary().map(|p| FOUND.get_or_init(|| p).clone())
+}
+fn find_running_binary() -> std::io::Result<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         let p = std::path::PathBuf::from(p);
         if p.is_file() {
@@ -297,29 +312,49 @@ pub fn install_deb(deb: &Path) -> Result<(), String> {
 
 /// Replace the running executable with `new`. Windows lets a running exe be
 /// renamed but not overwritten, so: current -> current.old, new -> current.
-/// Rolls back if the copy fails. The `.old` file is removed on next start
-/// ([`cleanup_old`]).
+/// The new one is first written in full next to it, so that being killed (or a power cut) at
+/// any moment leaves a whole program. The `.old` file is removed on next start ([`cleanup_old`]).
 pub fn swap_exe(new: &Path, current: &Path) -> Result<(), String> {
-    let old = old_path(current);
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(current, &old).map_err(|e| format!("cannot move the running app aside: {e}"))?;
-    if let Err(e) = std::fs::copy(new, current) {
-        let _ = std::fs::remove_file(current);
-        let _ = std::fs::rename(&old, current);
-        return Err(format!("cannot install the update: {e}"));
+    let (old, next) = (old_path(current), beside(current, ".new"));
+    let put = || {
+        let _ = std::fs::remove_file(&next);
+        std::fs::copy(new, &next)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))?;
+        }
+        std::fs::OpenOptions::new().write(true).open(&next)?.sync_all()
+    };
+    let done = put().map_err(|e| format!("cannot install the update: {e}")).and_then(|()| {
+        let _ = std::fs::remove_file(&old);
+        // (Where a file can have two names, there is a program in its place at every moment.)
+        if cfg!(windows) || std::fs::hard_link(current, &old).is_err() {
+            std::fs::rename(current, &old).map_err(|e| format!("cannot move the running app aside: {e}"))?;
+        }
+        std::fs::rename(&next, current).map_err(|e| {
+            let _ = std::fs::rename(&old, current);
+            format!("cannot install the update: {e}")
+        })
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&next);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(current, std::fs::Permissions::from_mode(0o755));
-    }
-    Ok(())
+    done
 }
 
-fn old_path(current: &Path) -> std::path::PathBuf {
+/// Takes [`swap_exe`] back: the new program can't be started here.
+pub fn undo_swap(current: &Path) -> std::io::Result<()> {
+    std::fs::rename(old_path(current), current)
+}
+
+fn beside(current: &Path, end: &str) -> std::path::PathBuf {
     let mut s = current.as_os_str().to_os_string();
-    s.push(".old");
+    s.push(end);
     s.into()
+}
+fn old_path(current: &Path) -> std::path::PathBuf {
+    beside(current, ".old")
 }
 
 /// Delete the leftover from a previous update. Only call this when no update is
@@ -327,12 +362,11 @@ fn old_path(current: &Path) -> std::path::PathBuf {
 pub fn cleanup_old(current: &Path) {
     let _ = std::fs::remove_file(old_path(current));
     let _ = std::fs::remove_file(bad_path(current));
+    let _ = std::fs::remove_file(beside(current, ".new")); // (killed while it was written)
 }
 
 fn bad_path(current: &Path) -> std::path::PathBuf {
-    let mut s = current.as_os_str().to_os_string();
-    s.push(".bad");
-    s.into()
+    beside(current, ".bad")
 }
 
 const MARKER: &str = "update-pending";
@@ -342,7 +376,30 @@ pub const MAX_UNHEALTHY_STARTS: u32 = 3;
 /// Written just before relaunching into a freshly installed build. While it
 /// exists the previous build is kept (as `<exe>.old`) so we can go back.
 pub fn mark_pending(data_dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
-    std::fs::write(data_dir.join(MARKER), format!("starts=0\nfrom={from}\nto={to}\n"))
+    write_marker(&data_dir.join(MARKER), &format!("starts=0\nfrom={from}\nto={to}\n"))
+}
+
+/// In one go: half of it would count as none, and then the previous build is deleted.
+fn write_marker(marker: &Path, text: &str) -> std::io::Result<()> {
+    let new = beside(marker, ".new");
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, marker)
+}
+
+/// There is no update on probation (any more).
+pub fn forget_pending(data_dir: &Path) {
+    let marker = data_dir.join(MARKER);
+    let _ = std::fs::remove_file(&marker).or_else(|_| std::fs::remove_dir_all(&marker));
+}
+
+/// A build on probation was closed as it should be, before it had been up for long. That is no
+/// failed start: only those in a row count.
+pub fn ended_well(data_dir: &Path) {
+    let marker = data_dir.join(MARKER);
+    if let Ok(text) = std::fs::read_to_string(&marker) {
+        let rest: String = text.lines().filter(|l| !l.starts_with("starts=")).map(|l| format!("{l}\n")).collect();
+        let _ = write_marker(&marker, &format!("starts=0\n{rest}"));
+    }
 }
 
 /// The version an update that is still on probation installed.
@@ -368,11 +425,17 @@ pub enum Startup {
 /// row, puts the previous build back.
 pub fn startup_check(data_dir: &Path, binary: &Path) -> Startup {
     let marker = data_dir.join(MARKER);
-    let Ok(text) = std::fs::read_to_string(&marker) else { return Startup::Normal };
+    let text = match std::fs::read(&marker) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Startup::Normal,
+        // There is one, whatever it says: the previous build may still be needed.
+        Err(_) => return Startup::Probation,
+    };
     let starts: u32 = text
         .lines()
         .find_map(|l| l.strip_prefix("starts="))
-        .and_then(|v| v.trim().parse().ok())
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| *n < MAX_UNHEALTHY_STARTS) // (else it is damaged)
         .unwrap_or(0)
         + 1;
     if starts >= MAX_UNHEALTHY_STARTS {
@@ -394,18 +457,41 @@ pub fn startup_check(data_dir: &Path, binary: &Path) -> Startup {
         return Startup::Normal;
     }
     let rest: String = text.lines().filter(|l| !l.starts_with("starts=")).map(|l| format!("{l}\n")).collect();
-    let _ = std::fs::write(&marker, format!("starts={starts}\n{rest}"));
+    let _ = write_marker(&marker, &format!("starts={starts}\n{rest}"));
     Startup::Probation
 }
 
 /// The new build has proven itself: forget the probation and delete the old copy.
 pub fn confirm_healthy(data_dir: &Path, binary: &Path) {
-    let _ = std::fs::remove_file(data_dir.join(MARKER));
+    forget_pending(data_dir);
     cleanup_old(binary);
 }
 
 /// Start `binary` detached from this process (it survives us exiting).
 pub fn spawn_detached(binary: &Path, args: &[&str]) -> std::io::Result<()> {
+    let mut child = spawn(binary, args)?;
+    // (one that nobody waits for stays among the processes after it has ended, and looks alive)
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// The same for a build that was just installed. An error if it ends at once and says that it
+/// failed, as one does for which the system lacks something. Takes a moment.
+pub fn spawn_new_build(binary: &Path, args: &[&str]) -> Result<(), String> {
+    let mut child = spawn(binary, args).map_err(|e| e.to_string())?;
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(how)) if !how.success() => return Err(how.to_string()),
+            _ => return Ok(()),
+        }
+    }
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn spawn(binary: &Path, args: &[&str]) -> std::io::Result<std::process::Child> {
     let mut cmd = std::process::Command::new(binary);
     cmd.args(args);
     #[cfg(windows)]
@@ -418,7 +504,7 @@ pub fn spawn_detached(binary: &Path, args: &[&str]) -> std::io::Result<()> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn().map(|_| ())
+    cmd.spawn()
 }
 
 #[cfg(test)]
@@ -597,6 +683,41 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_new_build_early_is_no_failure_and_a_marker_that_cannot_be_read_is_one() {
+        let (dir, exe) = rollback_sandbox("early");
+        mark_pending(&dir, "0.1.0", "0.2.0").unwrap();
+        for _ in 0..5 {
+            assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+            ended_well(&dir);
+        }
+        assert_eq!(pending_version(&dir).as_deref(), Some("0.2.0"));
+        // Two failures, one good end, and it counts from the start again.
+        startup_check(&dir, &exe);
+        startup_check(&dir, &exe);
+        ended_well(&dir);
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        std::fs::write(dir.join(MARKER), [0xff, 0xfe, 0]).unwrap();
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        std::fs::remove_file(dir.join(MARKER)).unwrap();
+        std::fs::create_dir(dir.join(MARKER)).unwrap();
+        assert_eq!(startup_check(&dir, &exe), Startup::Probation);
+        assert!(old_path(&exe).is_file());
+        confirm_healthy(&dir, &exe);
+        assert_eq!(startup_check(&dir, &exe), Startup::Normal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_build_that_ends_at_once_is_noticed() {
+        let sh = Path::new("/bin/sh");
+        assert!(spawn_new_build(sh, &["-c", "exit 127"]).is_err());
+        assert!(spawn_new_build(sh, &["-c", "exit 0"]).is_ok());
+        assert!(spawn_new_build(sh, &["-c", "sleep 2; exit 1"]).is_ok());
+        assert!(spawn_new_build(Path::new("/nonexistent"), &[]).is_err());
+    }
+
+    #[test]
     fn rollback_with_nothing_to_restore_gives_up_cleanly() {
         let (dir, exe) = rollback_sandbox("none");
         std::fs::remove_file(old_path(&exe)).unwrap();
@@ -646,12 +767,16 @@ mod tests {
         swap_exe(&new, &cur).unwrap();
         assert_eq!(std::fs::read(&cur).unwrap(), b"new");
         assert_eq!(std::fs::read(old_path(&cur)).unwrap(), b"old");
+        undo_swap(&cur).unwrap();
+        assert_eq!(std::fs::read(&cur).unwrap(), b"old");
+        swap_exe(&new, &cur).unwrap();
         cleanup_old(&cur);
         assert!(!old_path(&cur).exists());
         // missing source: the original must be restored
         std::fs::write(&cur, b"keep").unwrap();
         assert!(swap_exe(&dir.join("missing.exe"), &cur).is_err());
         assert_eq!(std::fs::read(&cur).unwrap(), b"keep");
+        assert!(!beside(&cur, ".new").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

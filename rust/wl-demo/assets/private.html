@@ -71,7 +71,8 @@ const sug = WLSuggest(box, document.getElementById('results'), {
   go: (text) => {
     const s = text.trim();
     if (!s) return;
-    if (/^https?:\/\//i.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]|$)/.test(s) && !s.includes(' '))) navTo(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+    const url = wlAddress(s);
+    if (url) navTo(url);
     else searchFor(s);
   },
 });

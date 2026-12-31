@@ -347,7 +347,6 @@ const ICONS = '/icons.svg#';
 const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}${n}"/></svg>`;
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
 const isInternal = (u) => { if (!u) return true; try { return originOf(new URL(u)) === ORIGIN; } catch { return false; } };
-const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
 const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
@@ -556,7 +555,7 @@ function show(d) {
   renderTabs();
   if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
-  if (a) { setAddress(a.url); setSecurity(a.url); updateStar(a.url, news); }
+  if (a) { setAddress(a.url); setSecurity(a.url, a.failed); updateStar(a.url, news); }
   const sp = tabs.some(t => t.split);
   $('splitbtn').classList.toggle('is-on', sp);
   $('splitbtn').setAttribute('aria-pressed', sp);
@@ -734,10 +733,11 @@ function setAddress(url) {
     omni.classList.add('has-view');
   } catch { omni.classList.remove('has-view'); }
 }
-function setSecurity(url) {
+function setSecurity(url, failed) {
   const el = $('sec');
   let cls = 'internal', ic = 'search', tip = 'WolfLite page';
-  if (!isInternal(url)) {
+  if (failed) { cls = 'other'; ic = 'info'; tip = 'This page could not be opened'; }
+  else if (!isInternal(url)) {
     if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
     else if (url.startsWith('http://')) { cls = 'insecure'; ic = 'alert'; tip = 'Connection is not secure'; }
     else if (url.startsWith('chrome-extension://')) { cls = 'other'; ic = 'extensions'; tip = 'A page of an add-on'; }
@@ -752,8 +752,9 @@ function setSecurity(url) {
 function go(input) {
   const a = activeTab(), s = input.trim();
   if (!a || !s) return;
-  const url = looksLikeUrl(s) ? (s.startsWith('http') ? s : 'https://' + s) : 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
-  api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url));
+  const url = wlAddress(s) || 'https://duckduckgo.com/?q=' + encodeURIComponent(s);
+  // (refused: what you typed comes back, so that you see that and can change it)
+  api('/api/tabs/navigate?id=' + a.id + '&url=' + encodeURIComponent(url)).then(r => { if (r.error) { $('url').focus(); $('url').value = s; } });
   shownUrl = null;
   $('url').blur();
 }

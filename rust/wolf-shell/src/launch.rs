@@ -22,7 +22,13 @@ pub fn asked(args: &[String]) -> Asked {
         let l = a.to_ascii_lowercase();
         (l.starts_with("http://") || l.starts_with("https://")) && !a.chars().any(|c| c.is_whitespace() || c.is_control())
     };
-    Asked { private: args.iter().any(|a| a == "--private-window"), url: args.iter().find(web).cloned() }
+    // (Also if it is misspelt, or what other browsers call it: what was meant to be private must
+    // not open where it is remembered.)
+    let private = |a: &String| {
+        let l = a.trim_start_matches('-').to_ascii_lowercase();
+        a.starts_with('-') && a != "--private" && (l.starts_with("priv") || l.starts_with("incognito"))
+    };
+    Asked { private: args.iter().any(private), url: args.iter().find(web).cloned() }
 }
 
 /// The WolfLite of this data folder, or of the port that was asked for.
@@ -31,9 +37,10 @@ pub fn which() -> Which {
 }
 
 pub enum Start {
-    /// This one runs now: where its pages are served, and its channel. That is missing if
-    /// WolfLite can't have one, and then others find it by its port, if there is one.
-    Runs(port::Served, Option<(Lock, Listener)>),
+    /// This one runs now: where its pages are served, what keeps a second one away from the same
+    /// data, and its channel. That is missing if there is no place for one: a second start then
+    /// says that it can't reach the first.
+    Runs(port::Served, Option<(Lock, Option<Listener>)>),
     /// A WolfLite runs already and has done what this one was started for.
     HandedOver,
 }
@@ -42,10 +49,9 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
     let_it_come_to_the_front();
     let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
         Entered::Done(_) => return Ok(Start::HandedOver),
-        Entered::First(lock, Ok(l)) => Some((lock, l)),
-        Entered::First(_, Err(e)) => {
-            eprintln!("WolfLite: no channel for other windows: {e}");
-            None
+        Entered::First(lock, l) => {
+            let l = l.inspect_err(|e| eprintln!("WolfLite: no channel for other windows: {e}")).ok();
+            Some((lock, l))
         }
         // Two would get in each other's way in the same data folder, and on Windows the web
         // engine refuses to start for the second.
@@ -128,7 +134,9 @@ pub fn refresh_menu_entry() {
     let file = dir.join("wolflite.desktop");
     let (Ok(now), Ok(exe)) = (std::fs::read_to_string(&file), wl_update::running_binary()) else { return };
     let exe = exe.to_string_lossy();
-    let mine = |l: &str| l.strip_prefix("Exec=").is_some_and(|e| e == exe || e.starts_with(&format!("{exe} ")));
+    let quoted = in_menu_entry(&exe);
+    // (versions before wrote it without quotes)
+    let mine = |l: &str| l.strip_prefix("Exec=").is_some_and(|e| [&*exe, &*quoted].iter().any(|x| e.strip_prefix(x).is_some_and(|r| r.is_empty() || r.starts_with(' '))));
     if !now.lines().any(mine) {
         return;
     }
@@ -151,7 +159,24 @@ fn refresh_icon(share: &std::path::Path) {
 }
 #[cfg(any(target_os = "linux", test))]
 fn menu_entry(exe: &str) -> String {
-    include_str!("../../../packaging/linux/wolflite.desktop").replace("\r\n", "\n").replace("Exec=wolf-shell", &format!("Exec={exe}"))
+    include_str!("../../../packaging/linux/wolflite.desktop").replace("\r\n", "\n").replace("Exec=wolf-shell", &format!("Exec={}", in_menu_entry(exe)))
+}
+/// The path of a program as it has to be written there (install.sh does the same).
+#[cfg(any(target_os = "linux", test))]
+fn in_menu_entry(exe: &str) -> String {
+    if exe.chars().all(|c| c.is_ascii_alphanumeric() || "_/.,:=@+-".contains(c)) {
+        return exe.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in exe.chars() {
+        match c {
+            '\\' => out += r"\\\\",
+            '"' | '`' | '$' => out.extend(['\\', '\\', c]),
+            '%' => out += "%%",
+            c => out.push(c),
+        }
+    }
+    out + "\""
 }
 
 #[cfg(test)]
@@ -164,6 +189,10 @@ mod tests {
         assert_eq!(ask(&["wolf-shell"]), Asked::default());
         assert_eq!(ask(&["wolf-shell", "--new-window"]), Asked::default());
         assert_eq!(ask(&["w", "--private-window", "https://a.test/?b"]), Asked { private: true, url: Some("https://a.test/?b".into()) });
+        for private in ["--privat-window", "--private_window", "-private-window", "--incognito", "--Private-Window"] {
+            assert!(ask(&["w", private, "https://a.test/"]).private, "{private}");
+        }
+        assert!(!ask(&["w", "--private", "0", "https://a.test/"]).private, "that is how WolfLite starts one itself");
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "http://a.test/ --tor", "chrome-extension://abc/x.html"] {
             assert_eq!(ask(&["w", bad]).url, None, "{bad}");
         }
@@ -233,5 +262,8 @@ mod tests {
         for line in ["Exec=/home/me/.local/bin/wolf-shell %u", "Exec=/home/me/.local/bin/wolf-shell --new-window", "Exec=/home/me/.local/bin/wolf-shell --private-window", "Actions=new-window;new-private-window;"] {
             assert!(e.lines().any(|l| l == line), "{line}");
         }
+        assert!(menu_entry("/home/my home/wolf-shell").contains("\nExec=\"/home/my home/wolf-shell\" %u\n"));
+        assert_eq!(in_menu_entry("/home/j\u{fc}rgen/wolf-shell"), "\"/home/j\u{fc}rgen/wolf-shell\""); // (as install.sh)
+        assert_eq!(in_menu_entry(r"/a&b|c/$x\y%"), r#""/a&b|c/\\$x\\\\y%%""#);
     }
 }

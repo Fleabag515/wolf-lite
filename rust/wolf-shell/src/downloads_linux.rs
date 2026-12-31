@@ -33,10 +33,22 @@ pub fn install(any: &wry::WebView) {
     });
 }
 
+/// A file's name can have 255 bytes, and there may be a number to come. The ending stays: it says
+/// what kind of file it is.
+fn shortened(name: String) -> String {
+    const MOST: usize = 230;
+    if name.len() <= MOST {
+        return name;
+    }
+    let (stem, end) = name.split_at(name.rfind('.').filter(|i| name.len() - i <= 20).unwrap_or(name.len()));
+    let stem = &stem[..stem.floor_char_boundary(MOST - end.len())];
+    format!("{stem}{end}")
+}
+
 /// `name` in `folder`, or "name (1)" and so on if that is taken.
 fn free_name(folder: &Path, name: &str) -> PathBuf {
-    let name: String = name.rsplit('/').next().unwrap_or("").chars().filter(|c| !c.is_control()).take(180).collect();
-    let name = if name.trim_matches(['.', ' ']).is_empty() { "download".to_string() } else { name };
+    let name: String = name.rsplit('/').next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    let name = if name.trim_matches(['.', ' ']).is_empty() { "download".to_string() } else { shortened(name) };
     let (stem, end) = match name.rfind('.').filter(|i| *i > 0) {
         Some(i) => name.split_at(if name[..i].ends_with(".tar") { i - 4 } else { i }),
         None => (name.as_str(), ""),
@@ -111,6 +123,12 @@ mod tests {
         assert_eq!([next("b.tar.gz"), next("b.tar.gz")], ["b.tar.gz", "b (1).tar.gz"]);
         assert_eq!([next(".rc"), next(".rc")], [".rc", ".rc (1)"]);
         assert_eq!([next("../../etc/passwd"), next(".."), next("")], ["passwd", "download", "download (1)"]);
+        // As many bytes as a file system takes, and with the ending.
+        for long in ["a".repeat(300), "\u{65e5}".repeat(180), "\u{1f43a}".repeat(200)] {
+            let saved = [next(&format!("{long}.txt")), next(&format!("{long}.txt"))];
+            assert!(saved[0].ends_with(".txt") && saved[1].ends_with(" (1).txt") && saved.iter().all(|s| s.len() <= 255 && s.starts_with(long.chars().next().unwrap())), "{saved:?}");
+        }
+        assert!(next(&format!("a.{}", "b".repeat(300))).starts_with("a.bbb"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

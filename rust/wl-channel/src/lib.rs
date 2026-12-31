@@ -132,7 +132,10 @@ impl Which {
     /// `None` while another process has it.
     fn lock(&self) -> io::Result<Option<Lock>> {
         // (The file stays: deleting it would let two have a lock, on two files of that name.)
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.lock)?;
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.lock);
+        // If it can't be made or written, everyone who finds that locks the folder it is in.
+        // (Windows can't, and says why the file can't be opened.)
+        let f = f.or_else(|e| self.lock.parent().and_then(|d| std::fs::File::open(d).ok()).ok_or(e))?;
         match f.try_lock() {
             Ok(()) => Ok(Some(Lock { _file: f })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),

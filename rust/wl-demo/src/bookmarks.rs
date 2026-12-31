@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{clean_text, data_dir, is_openable_url, load_json, now_secs, own, write_file};
+use crate::{clean_text, data_dir, is_openable_url, load_mended, now_secs, own, write_file};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,10 +38,32 @@ fn path() -> std::path::PathBuf {
     data_dir().join("bookmarks.json")
 }
 
+/// Folders in folders, at most. (Two levels of JSON each, and it isn't read back beyond 128.)
+const DEEPEST: usize = 50;
+
+fn depth(list: &[Bookmark]) -> usize {
+    list.iter().filter_map(|b| b.items.as_deref()).map(|l| 1 + depth(l)).max().unwrap_or(0)
+}
+
+/// The bookmarks that can be read, in the folders they were in.
+fn mended(was: serde_json::Value) -> Option<List> {
+    let serde_json::Value::Array(all) = was else { return None };
+    let one = |mut v: serde_json::Value| {
+        let inside = v.as_object_mut()?.remove("items").filter(|i| !i.is_null());
+        let mut b: Bookmark = serde_json::from_value(v).ok()?;
+        b.items = inside.map(|i| mended(i).unwrap_or_default());
+        Some(b)
+    };
+    Some(all.into_iter().filter_map(one).collect())
+}
+
+/// The highest id: JavaScript can't tell the numbers beyond it apart.
+const LAST_ID: u64 = (1 << 53) / 2;
+
 /// Gives an id to each that has none, or one that came before.
 fn number(list: &mut [Bookmark], seen: &mut HashSet<u64>, last: &mut u64) {
     for b in list {
-        if b.id == 0 || !seen.insert(b.id) {
+        if b.id == 0 || b.id > LAST_ID || !seen.insert(b.id) {
             *last += 1;
             b.id = *last;
         }
@@ -49,7 +71,7 @@ fn number(list: &mut [Bookmark], seen: &mut HashSet<u64>, last: &mut u64) {
     }
 }
 fn highest(list: &[Bookmark]) -> u64 {
-    list.iter().map(|b| b.id.max(highest(b.items.as_deref().unwrap_or_default()))).max().unwrap_or(0)
+    list.iter().map(|b| Some(b.id).filter(|id| *id <= LAST_ID).unwrap_or(0).max(highest(b.items.as_deref().unwrap_or_default()))).max().unwrap_or(0)
 }
 
 fn find(list: &mut List, id: u64) -> Option<&mut Bookmark> {
@@ -94,7 +116,7 @@ fn renew(list: &mut [Bookmark], old_ports: &[u16]) {
 impl Bookmarks {
     /// (What `renew` changes is written down with the next change that is yours.)
     pub fn load(old_ports: Vec<u16>) -> Self {
-        let mut b = Bookmarks { list: load_json(&path()), old_ports, ..Default::default() };
+        let mut b = Bookmarks { list: load_mended(&path(), mended), old_ports, ..Default::default() };
         renew(&mut b.list, &b.old_ports);
         b.last_id = highest(&b.list);
         number(&mut b.list, &mut HashSet::new(), &mut b.last_id);
@@ -130,7 +152,7 @@ impl Bookmarks {
     }
 
     fn may_be_one(&self, url: &str) -> bool {
-        is_openable_url(url) || !self.old_ports.is_empty() && own::path(url).is_some()
+        is_openable_url(url) || !self.old_ports.is_empty() && own::path(url).is_some() && !url.chars().any(|c| c.is_whitespace() || c.is_control())
     }
 
     fn folder(&mut self, id: u64) -> Result<&mut List, String> {
@@ -189,8 +211,13 @@ impl Bookmarks {
         self.change(|me| {
             let id = me.new_id();
             me.folder(folder)?.insert(0, Bookmark { id, title, url: String::new(), ts: now_secs(), items: Some(Vec::new()) });
+            me.not_too_deep()?;
             Ok(id)
         })
+    }
+
+    fn not_too_deep(&self) -> Result<(), String> {
+        if depth(&self.list) > DEEPEST { Err(format!("folders can't be more than {DEEPEST} deep")) } else { Ok(()) }
     }
 
     /// Gives a bookmark or folder another name, or a bookmark another address.
@@ -226,7 +253,11 @@ impl Bookmarks {
             let b = take(&mut me.list, id).ok_or("it is gone")?;
             let list = me.folder(folder)?;
             let at = list.iter().position(|b| b.id == before).unwrap_or(list.len());
+            let folder = b.items.is_some();
             list.insert(at, b);
+            if folder {
+                me.not_too_deep()?;
+            }
             Ok(id)
         })
     }
@@ -239,9 +270,10 @@ impl Bookmarks {
             return Ok(0);
         }
         self.change(|me| {
-            for i in &new {
-                let mut folder = 0;
-                for name in i.folder.iter().map(|n| clean_text(n, 100)).filter(|n| !n.is_empty()) {
+            // (Those that follow each other in one folder together: looking for it takes a while if there are many.)
+            for together in new.chunk_by(|a, b| a.folder == b.folder) {
+                let (i, mut folder) = (&together[0], 0);
+                for name in i.folder.iter().map(|n| clean_text(n, 100)).filter(|n| !n.is_empty()).take(DEEPEST) {
                     let there = me.folder(folder)?.iter().find(|b| b.items.is_some() && b.title == name).map(|b| b.id);
                     folder = match there {
                         Some(id) => id,
@@ -252,8 +284,10 @@ impl Bookmarks {
                         }
                     };
                 }
-                let id = me.new_id();
-                me.folder(folder)?.push(Bookmark { id, title: clean_text(&i.title, 200), url: i.url.clone(), ts: i.ts, items: None });
+                let first = me.last_id + 1;
+                me.last_id += together.len() as u64;
+                let marks = (first..).zip(together).map(|(id, i)| Bookmark { id, title: clean_text(&i.title, 200), url: i.url.clone(), ts: i.ts, items: None });
+                me.folder(folder)?.extend(marks);
             }
             Ok(new.len())
         })
@@ -362,6 +396,28 @@ mod tests {
         let mut b = Bookmarks::load(Vec::new());
         assert_eq!(urls(&b)[0], "http://127.0.0.1:8090/settings#dim");
         assert!(b.add("About", "wolf://localhost/about", 0).is_err());
+    }
+
+    #[test]
+    fn what_is_saved_can_be_read_again() {
+        let (_turn, mut b) = empty();
+        let mut at = 0;
+        for i in 0..DEEPEST {
+            at = b.add_folder(&format!("f{i}"), at).unwrap();
+        }
+        assert!(b.add_folder("too deep", at).is_err());
+        b.add("deep", "https://deep.test/", at).unwrap();
+        let more = wl_import::Item { title: "i".into(), url: "https://i.test/".into(), ts: 0, folder: (0..200).map(|i| format!("d{i}")).collect() };
+        b.import(vec![more]).unwrap();
+        assert_eq!(Bookmarks::load(Vec::new()).tree(), b.tree());
+        // One that is wrong, and a number JavaScript can't tell from others.
+        std::fs::write(path(), format!(r#"[{{"id":{},"title":"a","url":"https://a.test/"}},{{"title":null}},{{"title":"f","items":[{{"title":1}},{{"title":"b","url":"https://b.test/"}}]}}]"#, u64::MAX)).unwrap();
+        let mut b = Bookmarks::load(Vec::new());
+        assert_eq!(show(b.tree()), "a [f: b]");
+        assert!(b.add("c", "https://c.test/", 0).unwrap() < LAST_ID);
+        for p in crate::copies(&path()) {
+            std::fs::remove_file(p).unwrap();
+        }
     }
 
     #[test]

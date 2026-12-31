@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{data_dir, is_local_host, load_json, now_secs, write_atomic, TabInfo, Watched};
+use crate::{data_dir, forget_data, is_local_host, load_mended, mended_list, now_secs, write_atomic, TabInfo, Watched};
 
 /// Closed tabs remembered.
 const CLOSED_MAX: usize = 40;
@@ -55,6 +55,22 @@ fn path() -> std::path::PathBuf {
     data_dir().join("tabs.json")
 }
 
+/// The tabs in it that can be read.
+fn mended(mut was: serde_json::Value) -> Option<File> {
+    let m = was.as_object_mut()?;
+    let (open, last, closed) = (m.remove("open").and_then(mended_list), m.remove("last").and_then(mended_list), m.remove("closed").and_then(mended_list));
+    let watched = m.remove("watched").and_then(mended_list);
+    // (which one was in front: `front` says that too, and the number may be another one now)
+    Some(File {
+        open: open.unwrap_or_default(),
+        last: last.unwrap_or_default(),
+        closed: closed.unwrap_or_default(),
+        watched: watched.unwrap_or_default(),
+        saved_at: m.get("saved_at").and_then(|t| t.as_u64()).unwrap_or(0),
+        ..File::default()
+    })
+}
+
 /// A web page, as opposed to WolfLite's own pages and about:blank.
 pub fn is_web_page(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
@@ -96,9 +112,10 @@ impl Default for TabMemory {
 impl TabMemory {
     /// Reads what the last run left behind.
     pub fn load() -> Self {
-        let mut f: File = load_json(&path());
+        let mut f: File = load_mended(&path(), mended);
         for list in [&mut f.open, &mut f.last, &mut f.closed] {
             list.retain(|t| is_web_page(&t.url));
+            list.iter_mut().for_each(|t| t.url = crate::without_login(&t.url));
         }
         f.watched.retain(|w| crate::is_video_id(&w.id));
         f.watched.truncate(crate::WATCHED_MAX);
@@ -206,9 +223,9 @@ impl TabMemory {
     }
 
     /// Nothing is kept on disk any more.
-    pub fn forget_file(&mut self) {
-        let _ = std::fs::remove_file(path());
+    pub fn forget_file(&mut self) -> std::io::Result<()> {
         self.written = None;
+        forget_data(&path())
     }
 }
 
@@ -217,7 +234,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None, failing: None, failed: false }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()
@@ -362,7 +379,7 @@ pub(crate) mod tests {
         assert!(on_disk().contains("a.test/next"));
 
         m.clear();
-        m.forget_file();
+        m.forget_file().unwrap();
         assert!(!path().exists());
         std::fs::write(path(), "{ not json").unwrap();
         assert!(TabMemory::load().last.is_empty(), "a damaged file is set aside, not fatal");
