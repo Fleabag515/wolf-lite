@@ -26,7 +26,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev xvfb dbus-x11 imagemagick curl xdotool strace
+            libjavascriptcoregtk-4.1-dev xvfb dbus-x11 imagemagick curl xdotool strace \
+            iproute2 util-linux openssl weston libgtk-3-bin libglib2.0-bin desktop-file-utils
 
       - name: Build
         working-directory: rust
@@ -55,6 +56,10 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-scheme.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
+
+      - name: Failure tests (bad files, crashes, no network, broken updates, nonsense)
+        timeout-minutes: 15
+        run: bash packaging/linux/smoke-failures.sh "$PWD/rust/target/release/wolf-shell" "$PWD/failure-logs"
 
       # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
       # (the README's download button and copy-paste lines) always gets the newest release.
@@ -122,4 +127,5 @@ jobs:
           path: |
             out/*
             shell.log
+            failure-logs/*
           if-no-files-found: warn

@@ -341,6 +341,35 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
 
+## 8b. Failure tests, and KNOWN_FAILING
+
+`packaging/linux/smoke-failures.sh WOLF-SHELL [LOG-FOLDER]` runs all `smoke-fail-*.py`, two at a
+time (`JOBS=N`), about 6 minutes; CI does so after the other smoke tests and keeps the logs.
+`ONLY="network startup"` runs some. They bring their own screen, session bus, ports and data
+folders, and can be run by themselves (what each needs is said at its top).
+
+| `smoke-fail-` | What goes wrong in it |
+|---|---|
+| `startup` | Odd arguments, environments, displays and folders; a full or read-only disk |
+| `datafiles` | Missing, damaged, linked, huge or unwritable data files; killed while saving |
+| `processes` | Processes that crash, hang or are asked to end; starts at a bad moment; Tor (a stand-in) |
+| `network` | Servers, certificates, downloads, proxies, addresses and pages that misbehave |
+| `update-packaging` | Updates that are broken, forged or cut off; `install.sh` and the .deb |
+| `api-robustness` | Nonsense to `/api/`, HTML in every name, damaged imports, floods |
+
+**KNOWN_FAILING**, at the top of each, lists the checks for what WolfLite still gets wrong, with
+what it does today. They run and are reported, but don't fail the test. Whoever mends one takes
+it off the list, so that from then on it counts; the runner says when a listed one passes. A new
+check for something that isn't mended yet goes on the list, never away. What the user is to see
+(files on the command line, a data folder that can't be used, certificates) is on it because that
+is a choice to be made first.
+
+What was mended with these tests holds a few rules: a data file with one wrong entry loses that
+entry only, and is set aside as it was (`load_mended`); 'Clear history' takes the copies along
+(`forget_data`); a message that nobody can hear stops nothing (the `eprintln!` in `wl-demo` and
+`wolf-shell` is not the standard one); SIGTERM, SIGINT and SIGHUP close WolfLite like its window
+does (`signals_linux.rs`); an update that ends at once is taken back by the version it replaced.
+
 ## 9. Honest limitations (say these out loud, don't hide them)
 
 - wolf-shell uses the OS WebView2, not Gecko. Network/request interception
