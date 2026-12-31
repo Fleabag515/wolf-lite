@@ -158,7 +158,7 @@ fn menu_entry(exe: &str) -> String {
 /// The path of a program as it has to be written there (install.sh does the same).
 #[cfg(any(target_os = "linux", test))]
 fn in_menu_entry(exe: &str) -> String {
-    if exe.chars().all(|c| c.is_alphanumeric() || "_/.,:=@+-".contains(c)) {
+    if exe.chars().all(|c| c.is_ascii_alphanumeric() || "_/.,:=@+-".contains(c)) {
         return exe.to_string();
     }
     let mut out = String::from("\"");
@@ -253,6 +253,7 @@ mod tests {
             assert!(e.lines().any(|l| l == line), "{line}");
         }
         assert!(menu_entry("/home/my home/wolf-shell").contains("\nExec=\"/home/my home/wolf-shell\" %u\n"));
+        assert_eq!(in_menu_entry("/home/j\u{fc}rgen/wolf-shell"), "\"/home/j\u{fc}rgen/wolf-shell\""); // (as install.sh)
         assert_eq!(in_menu_entry(r"/a&b|c/$x\y%"), r#""/a&b|c/\\$x\\\\y%%""#);
     }
 }

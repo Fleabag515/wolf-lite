@@ -29,14 +29,14 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 # A damaged download, or one for another kind of computer: no system part would help.
-if ldd "$HERE/bin/wolf-shell" 2>&1 | grep -q "not a dynamic executable"; then
+if LC_ALL=C ldd "$HERE/bin/wolf-shell" 2>&1 | grep -q "not a dynamic executable"; then
   echo "This copy of WolfLite can't run on this computer: it is damaged, or made for another processor."
   echo "Download it again from github.com/Fleabag515/wolf-lite/releases (it needs a 64-bit Intel or AMD processor)."
   exit 1
 fi
 
 # Everything it needs from the system is there, and new enough.
-runs() { ! ldd -r "$HERE/bin/wolf-shell" 2>&1 | grep -qE "not found|undefined symbol"; }
+runs() { ! LC_ALL=C ldd -r "$HERE/bin/wolf-shell" 2>&1 | grep -qE "not found|undefined symbol"; }
 PARTS="libwebkit2gtk-4.1-0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-pulseaudio"
 if command -v apt-get >/dev/null 2>&1; then
   missing=""
