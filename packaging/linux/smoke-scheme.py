@@ -220,7 +220,13 @@ try:
     Site.pages["/bridge"] = "<title>bridge</title><script>" + SAY + """
       const ask = (w, p) => __wlApi(p).then(r => say('bridge-' + w, JSON.stringify(r)));
       onload = async () => { await ask('youtube', '/api/youtube'); await ask('decision', '/api/sb/decision?video=abc&t=1'); await ask('history', '/api/history'); await ask('mark', '/api/bookmarks/add?title=bridge&url=https://bridge.got-in.invalid/');
-        await ask('no-token', `/api/report-title?tab_id=${WL_TAB_ID}&title=X`); await ask('title', `/api/report-title?tab_id=${WL_TAB_ID}&tok=${WL_TOKEN}&title=Said+by+the+page`); say('bridge-port', String(window.WL_PORT)); }</script>"""
+        await ask('no-token', `/api/report-title?tab_id=${WL_TAB_ID}&title=X`); await ask('title', `/api/report-title?tab_id=${WL_TAB_ID}&tok=${WL_TOKEN}&title=Said+by+the+page`); say('bridge-port', String(window.WL_PORT));
+        const got = [], reply = __wlReply, send = m => webkit.messageHandlers.ipc.postMessage(m), long = '/api/youtube?' + 'a&'.repeat(50000);
+        __wlReply = (i, t) => { got.push(i); reply(i, t); };
+        send(JSON.stringify({ i: 900001, p: '/api/youtube' }));
+        send(JSON.stringify({ i: 900002, p: long })); send(WL_TOKEN + JSON.stringify({ i: 900002, p: long }));
+        for (let i = 0; i < 100; i++) __wlApi('/api/youtube');
+        setTimeout(async () => { await ask('after', '/api/youtube'); say('bridge-got', JSON.stringify(got.filter(i => i > 900000))); }, 2000); }</script>"""
     b = open_tab(W + "/bridge")
     told = lambda: {s["way"]: s["r"] for s in said if s["way"].startswith("bridge-")}
     until(lambda: "bridge-port" in told())
@@ -230,6 +236,9 @@ try:
     check("SponsorBlock answers only YouTube", '"skip"' not in told().get("bridge-decision", "skip"), told())
     check("and nothing else is to be had", told().get("bridge-history") == "null" == told().get("bridge-mark"), told())
     check("pages aren't told of a port", told().get("bridge-port") == "undefined", told())
+    until(lambda: "bridge-got" in told(), 30)
+    check("a message without the tab's token, or a very long one, gets no answer", told().get("bridge-got") == "[]", told().get("bridge-got"))
+    check("after a flood of them the page is still answered", "click" in told().get("bridge-after", ""), told().get("bridge-after"))
 
     # ------------------------------------------------------------ a hostile website
     api("/api/popups/set?on=0")  # (that would stop some of it before it gets this far)

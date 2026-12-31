@@ -116,30 +116,78 @@ pub mod older {
         let mut ports = super::ports();
         // (it tried others only to take one that is free, and then wrote that one down)
         ports.truncate(if super::asked_for().is_some() { 1 } else { 2 });
-        ports.into_iter().any(|p| is_open(p) && hand_over(p))
+        ports.into_iter().any(|p| is_open(p) && may_have(p) && hand_over(p))
     }
 
-    /// After an update: has it ended?
-    pub fn has_ended() -> bool {
-        !is_open(super::ports()[0])
+    /// After an update: the port of the version before, if that has one and still runs.
+    pub fn port_in_use(is_wolflite: impl Fn(u16) -> bool) -> Option<u16> {
+        Some(super::first_choice()).filter(|p| is_open(*p) && may_have(*p) && is_wolflite(*p))
+    }
+    /// Has the one on this port ended?
+    pub fn has_ended(port: Option<u16>) -> bool {
+        port.is_none_or(|p| !is_open(p))
+    }
+
+    /// Can it be a WolfLite that has this port? If not, it is not even asked: another program may
+    /// take its time to answer, or never do.
+    fn may_have(port: u16) -> bool {
+        may_run() || uses_the_engine(port)
+    }
+    /// WolfLite's program may have been given another name. But whichever it is, it has the web
+    /// engine loaded.
+    pub(super) fn uses_the_engine(port: u16) -> bool {
+        let Some(socket) = listener(port).map(|inode| format!("socket:[{inode}]")) else { return false };
+        let has_it = |process: &std::path::Path| std::fs::read_dir(process.join("fd")).into_iter().flatten().flatten().any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to.as_os_str() == socket.as_str()));
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|d| d.path())
+            .filter(|process| has_it(process)) // (another user's can't be read)
+            .any(|process| std::fs::read_to_string(process.join("maps")).is_ok_and(|m| m.contains("/libwebkit2gtk-")))
+    }
+
+    /// Does this user run any other WolfLite, by the name of the program?
+    fn may_run() -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(all), Ok(me)) = (std::fs::read_dir("/proc"), std::fs::metadata("/proc/self")) else { return true };
+        let name = std::fs::read_to_string("/proc/self/comm").unwrap_or_default();
+        all.flatten()
+            .filter(|d| d.file_name().as_encoded_bytes()[0].is_ascii_digit())
+            .filter_map(|d| std::fs::read_to_string(d.path().join("status")).ok()) // (it may have just ended)
+            .any(|status| is_another(&status, name.trim_end(), std::process::id(), me.uid()))
+    }
+    /// `status`: /proc/PID/status. Is that a WolfLite of this user, but neither this process
+    /// (`pid`, called `name`) nor one that it started?
+    pub(super) fn is_another(status: &str, name: &str, pid: u32, user: u32) -> bool {
+        let get = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).unwrap_or("").trim();
+        let (its_name, pid) = (get("Name"), pid.to_string());
+        (its_name == name || its_name.starts_with("wolf-shell"))
+            && get("Uid").split_whitespace().nth(1) == Some(&user.to_string())
+            && get("Pid") != pid
+            && get("PPid") != pid
+            && !get("State").starts_with('Z')
     }
 
     /// Does a program of this user listen on 127.0.0.1, there? Any other isn't WolfLite, and is
     /// not even asked.
     fn is_open(port: u16) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let me = std::fs::metadata("/proc/self").map(|m| m.uid());
-        match (std::fs::read_to_string("/proc/net/tcp"), me) {
-            (Ok(all), Ok(me)) => listens(&all, port, me),
-            _ => true, // (it can't be known)
-        }
+        // (if it can't be known, it may be)
+        std::fs::metadata("/proc/net/tcp").is_err() || listener(port).is_some()
     }
-    pub(super) fn listens(all: &str, port: u16, user: u32) -> bool {
+    /// The number of its socket.
+    fn listener(port: u16) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+        let me = std::fs::metadata("/proc/self").ok()?.uid();
+        listens(&std::fs::read_to_string("/proc/net/tcp").ok()?, port, me).map(str::to_string)
+    }
+    pub(super) fn listens(all: &str, port: u16, user: u32) -> Option<&str> {
         // "  0: 0100007F:1F9A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 ..."
         let here = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
-        all.lines().any(|l| {
+        all.lines().find_map(|l| {
             let mut f = l.split_whitespace().skip(1);
-            f.next() == Some(&here) && f.nth(1) == Some("0A") && f.nth(3) == Some(&user.to_string())
+            let it = f.next() == Some(&here) && f.nth(1) == Some("0A") && f.nth(3) == Some(&user.to_string());
+            it.then(|| f.nth(1)).flatten()
         })
     }
 }
@@ -253,14 +301,14 @@ fn listens_everywhere(port: u16) -> bool {
 /// and what you open is not for the WolfLite of somebody else who is signed in. If it can't be
 /// known whose it is, it isn't ours.
 #[cfg(windows)]
-fn is_this_users(port: u16) -> bool {
+pub fn is_this_users(port: u16) -> bool {
     listener(port).is_some_and(|pid| match (user_of(pid), user_of(std::process::id())) {
         (Some(theirs), Some(ours)) => theirs == ours,
         _ => false,
     })
 }
 #[cfg(not(windows))]
-fn is_this_users(_port: u16) -> bool {
+pub fn is_this_users(_port: u16) -> bool {
     true
 }
 
@@ -311,7 +359,10 @@ fn user_of(pid: u32) -> Option<Vec<u8>> {
 /// Is the port free that this WolfLite would like best? After an update that is the one the
 /// old version is about to let go of.
 pub fn first_choice_is_free() -> bool {
-    TcpListener::bind(("127.0.0.1", ports()[0])).is_ok()
+    TcpListener::bind(("127.0.0.1", first_choice())).is_ok()
+}
+pub fn first_choice() -> u16 {
+    ports()[0]
 }
 
 /// This window's pages are served here. `keep`: and the next time as well.
@@ -331,10 +382,27 @@ pub fn serve_on(listener: &TcpListener, keep: bool) -> io::Result<()> {
 
 /// The kind of error for: a WolfLite runs already, and does not answer.
 pub const HANGS: io::ErrorKind = io::ErrorKind::ResourceBusy;
+/// ... for: the WolfLite that an update replaced does not end.
+pub const OLD_STAYS: io::ErrorKind = io::ErrorKind::ExecutableFileBusy;
+/// ... and for: the one that runs does not take an address of that length (it is of an earlier
+/// version, or the address is over 1 MiB).
+pub const TOO_LONG: io::ErrorKind = io::ErrorKind::ArgumentListTooLong;
+/// ... and for: the window can't be made, which most often is the web engine's doing.
+pub const NO_WINDOW: io::ErrorKind = io::ErrorKind::Unsupported;
 
 fn reason(why: &io::Error, asked_for: Option<u16>) -> String {
     match asked_for {
-        _ if why.kind() == HANGS || cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer.\n\nWait a moment and try again. If that doesn't help and you see no WolfLite window, log out and in again.\n\n({why})"),
+        _ if why.kind() == TOO_LONG => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
+        _ if why.kind() == NO_WINDOW => {
+            let engine = if cfg!(windows) {
+                "It shows web pages with Microsoft Edge WebView2, which may be missing or damaged. You can get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+            } else {
+                "Restarting the computer may help."
+            };
+            format!("WolfLite could not open its window.\n\n{engine}\n\n({why})")
+        }
+        _ if why.kind() == OLD_STAYS => "The WolfLite from before the update is still open, and does not end.\n\nClose it, then start WolfLite again. If you see no window of it, log out and in again.".into(),
+        _ if why.kind() == HANGS || cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer, so it can't be reached.\n\nClose the WolfLite that is open, then try again. If you see no WolfLite window, wait a moment and try again, or log out and in again.\n\n({why})"),
         Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
         None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
     }
@@ -343,46 +411,34 @@ fn reason(why: &io::Error, asked_for: Option<u16>) -> String {
 /// Says why WolfLite can't start, in a window too (started from a menu, nobody sees what it
 /// prints), and ends it.
 pub fn give_up(why: &io::Error) -> ! {
-    end_with(&reason(why, asked_for()))
-}
-
-/// The same when the window can't be made, which most often is the web engine's doing.
-pub fn no_window(why: &str) -> ! {
-    let engine = if cfg!(windows) {
-        "It shows web pages with Microsoft Edge WebView2, which may be missing or damaged. You can get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703"
-    } else {
-        "Restarting the computer may help."
-    };
-    end_with(&format!("WolfLite could not open its window.\n\n{engine}\n\n({why})"))
-}
-
-fn end_with(text: &str) -> ! {
-    eprintln!("WolfLite can't start: {text}");
+    let title = if why.kind() == TOO_LONG { "WolfLite can't open this address" } else { "WolfLite can't start" };
+    let text = reason(why, asked_for());
+    eprintln!("{title}: {text}");
     if !crate::is_hidden() {
-        show(text);
+        show(title, &text);
     }
     std::process::exit(1)
 }
 
 #[cfg(target_os = "linux")]
-fn show(text: &str) {
+fn show(title: &str, text: &str) {
     use gtk::prelude::*;
     if gtk::init().is_err() {
         return;
     }
-    let d = gtk::MessageDialog::new(None::<&gtk::Window>, gtk::DialogFlags::empty(), gtk::MessageType::Error, gtk::ButtonsType::Close, "WolfLite can't start");
-    d.set_title("WolfLite can't start");
+    let d = gtk::MessageDialog::new(None::<&gtk::Window>, gtk::DialogFlags::empty(), gtk::MessageType::Error, gtk::ButtonsType::Close, title);
+    d.set_title(title);
     d.set_secondary_text(Some(text));
     d.run();
 }
 #[cfg(windows)]
-fn show(text: &str) {
+fn show(title: &str, text: &str) {
     use windows::core::HSTRING;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("WolfLite can't start"), MB_OK | MB_ICONERROR) };
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONERROR) };
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn show(_text: &str) {}
+fn show(_title: &str, _text: &str) {}
 
 #[cfg(test)]
 mod tests {
@@ -408,16 +464,40 @@ mod tests {
                    \x20  1: 00000000:1F9B 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n\
                    \x20  2: 0100007F:1F9C 0100007F:9000 01 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n";
         if cfg!(target_endian = "little") {
-            assert!(older::listens(all, 8090, 1000));
-            assert!(!older::listens(all, 8090, 1001), "somebody else's");
-            assert!(!older::listens(all, 8091, 1000), "not a WolfLite: that is on 127.0.0.1 only");
-            assert!(!older::listens(all, 8092, 1000) && !older::listens(all, 8093, 1000));
+            assert!(older::listens(all, 8090, 1000) == Some("1"));
+            assert!(older::listens(all, 8090, 1001).is_none(), "somebody else's");
+            assert!(older::listens(all, 8091, 1000).is_none(), "not a WolfLite: that is on 127.0.0.1 only");
+            assert!(older::listens(all, 8092, 1000).is_none() && older::listens(all, 8093, 1000).is_none());
         }
         // (and what the system really says)
         let (_l, p) = taken();
         let all = std::fs::read_to_string("/proc/net/tcp").unwrap();
         let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
-        assert!(older::listens(&all, p, me));
+        assert!(older::listens(&all, p, me).is_some());
+        assert!(older::uses_the_engine(p) == std::fs::read_to_string("/proc/self/maps").unwrap().contains("/libwebkit2gtk-"));
+        assert!(!older::uses_the_engine(1), "nobody has it");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_wolflite_is_known_by_its_process() {
+        let is = |name: &str, state: &str, pid: u32, parent: u32, user: u32| {
+            let status = format!("Name:\t{name}\nUmask:\t0022\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{parent}\nTracerPid:\t0\nUid:\t{user}\t{user}\t{user}\t{user}\n");
+            older::is_another(&status, "renamed", 50, 1000)
+        };
+        assert!(is("wolf-shell", "S (sleeping)", 7, 1, 1000));
+        assert!(is("wolf-shell-0.4.", "R (running)", 7, 1, 1000) && is("renamed", "S (sleeping)", 7, 1, 1000));
+        assert!(!is("llama-swap", "S (sleeping)", 7, 1, 1000), "another program");
+        assert!(!is("wolf-shell", "S (sleeping)", 7, 1, 1001), "somebody else's");
+        assert!(!is("wolf-shell", "S (sleeping)", 50, 1, 1000), "this one");
+        assert!(!is("wolf-shell", "S (sleeping)", 51, 50, 1000), "started by this one");
+        assert!(!is("wolf-shell", "Z (zombie)", 7, 1, 1000), "has ended");
+        // (and what the system really says: of the program that started this one)
+        let parent = std::os::unix::process::parent_id();
+        let status = std::fs::read_to_string(format!("/proc/{parent}/status")).unwrap();
+        let name = std::fs::read_to_string(format!("/proc/{parent}/comm")).unwrap();
+        let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        assert!(older::is_another(&status, name.trim_end(), std::process::id(), me));
     }
 
     #[test]
@@ -447,6 +527,10 @@ mod tests {
     fn it_says_why_it_can_not_start() {
         let hangs = io::Error::new(HANGS, "timed out");
         assert!(reason(&hangs, None).contains("does not answer") && reason(&hangs, Some(8190)).contains("does not answer"));
+        for port in [None, Some(8190)] {
+            assert!(reason(&TOO_LONG.into(), port).contains("too long") && reason(&OLD_STAYS.into(), port).contains("from before the update"));
+        }
+        assert!(reason(&io::Error::new(NO_WINDOW, "no engine"), None).contains("could not open its window"));
         if cfg!(not(target_os = "linux")) {
             let taken = io::Error::from(io::ErrorKind::AddrInUse);
             assert!(reason(&taken, Some(8190)).contains("can't use port 8190") && reason(&taken, None).contains("free network port"));

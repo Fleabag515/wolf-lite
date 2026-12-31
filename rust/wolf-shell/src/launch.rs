@@ -7,8 +7,8 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
-use wl_channel::{Command, Entered, Listener, Lock, Name, Serving, Which};
+use std::time::{Duration, Instant};
+use wl_channel::{Command, Entered, Held, Listener, Name, Serving, Which};
 
 use crate::port;
 
@@ -32,29 +32,27 @@ pub fn which() -> Which {
 }
 
 pub enum Start {
-    /// This one runs now: where its pages are served, and its channel. That is missing if
-    /// WolfLite can't have one, and then others find it by its port, if there is one.
-    Runs(port::Served, Option<(Lock, Listener)>),
+    /// This one runs now: where its pages are served, and what keeps a second
+    /// one away from the same data. That is only missing if it was left to the port.
+    Runs(port::Served, Option<Held>),
     /// A WolfLite runs already and has done what this one was started for.
     HandedOver,
 }
 
-/// The lock could not even be looked at, so that others don't know that this one runs.
+/// This one could not have the lock, so that others may not know that it runs.
 static NO_LOCK: AtomicBool = AtomicBool::new(false);
 
 pub fn start(asked: &Asked) -> io::Result<Start> {
     let_it_come_to_the_front();
     let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
         Entered::Done(_) => return Ok(Start::HandedOver),
-        Entered::First(lock, Ok(l)) => Some((lock, l)),
-        Entered::First(lock, Err(e)) => {
-            eprintln!("WolfLite: no channel for other windows: {e}");
-            // Others find it by its port. If that doesn't answer either, the lock says that it
-            // runs all the same, and no second one starts in this data folder.
-            if cfg!(not(target_os = "linux")) && !asked.private {
-                std::mem::forget(lock);
+        // (without a channel it still has the lock, and a second one says that it can't reach it)
+        Entered::First(held, missing) => {
+            if let Some(what) = missing {
+                eprintln!("WolfLite: {what}");
             }
-            None
+            NO_LOCK.store(!held.has_lock(), Ordering::SeqCst);
+            Some(held)
         }
         // Two would get in each other's way in the same data folder, and on Windows the web
         // engine refuses to start for the second.
@@ -67,11 +65,7 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
             }
             return if which().has_ended() { start(asked) } else { Err(io::Error::new(port::HANGS, why)) };
         }
-        Entered::Unknown(why) => {
-            eprintln!("WolfLite: is one running already? {why}");
-            NO_LOCK.store(true, Ordering::SeqCst);
-            None
-        }
+        Entered::TooLong => return Err(port::TOO_LONG.into()),
     };
     #[cfg(target_os = "linux")]
     return Ok(if port::older::takes_over(|p| hand_over(p, asked)) { Start::HandedOver } else { Start::Runs(port::Served, channel) });
@@ -99,30 +93,62 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
     }
 }
 
-/// The lock could not be looked at when this one started, perhaps because another program (one
+/// The lock could not be had when this one started, perhaps because another program (one
 /// that looks for viruses, or makes a backup) had the file open just then. As soon as it can be,
-/// this is the WolfLite that others find.
-pub fn get_a_channel_later(server: wl_demo::ServerHandle) {
+/// this is the WolfLite that others find. `has_channel`: that part it has already.
+pub fn get_the_lock_later(server: wl_demo::ServerHandle, has_channel: bool) {
     if !NO_LOCK.load(Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
         for _ in 0..600 {
             std::thread::sleep(Duration::from_secs(1));
-            let Some((lock, l)) = which().be_first() else { continue };
-            match l {
-                Ok(l) => std::mem::forget(serve(which().name, l, server)),
-                Err(e) => {
-                    eprintln!("WolfLite: no channel for other windows: {e}");
-                    if cfg!(target_os = "linux") {
-                        return; // (there is no port to be found by: as in `start`)
-                    }
-                }
+            let Some((held, missing)) = which().be_first(has_channel) else { continue };
+            if let Some(what) = missing {
+                eprintln!("WolfLite: {what}");
             }
-            std::mem::forget(lock);
+            if let Some(l) = held.until_the_end() {
+                std::mem::forget(serve(which().name, l, server));
+            }
             return;
         }
     });
+}
+
+/// After an update: waits until the WolfLite that it replaced has ended. False if it doesn't.
+/// It may still answer, but nothing is to be handed over to it: that would end with it.
+pub fn the_replaced_one_ends() -> bool {
+    // (another program on that port is nothing to wait for)
+    #[cfg(target_os = "linux")]
+    let its_port = port::older::port_in_use(is_wolflite);
+    #[cfg(target_os = "linux")]
+    let its_port_is_free = || port::older::has_ended(its_port);
+    #[cfg(not(target_os = "linux"))]
+    use port::first_choice_is_free as its_port_is_free;
+    // Its lock (an older version has none) and its port come free when it has ended, its web
+    // engine a moment later: until then the engine refuses to start in the same data folder if
+    // the new version starts it any differently.
+    let engine = wl_demo::data_dir().join("webview").join("EBWebView").join("lockfile");
+    let old = which();
+    let since = Instant::now();
+    loop {
+        let ended = old.has_ended();
+        if ended && its_port_is_free() && !engine.exists() {
+            return true;
+        }
+        // The port may be another program's or another user's, and a crash leaves the engine's file behind.
+        if ended && since.elapsed() >= Duration::from_secs(15) && !(port::is_this_users(port::first_choice()) && is_wolflite(port::first_choice())) {
+            return true;
+        }
+        // Somebody started the new version in the meantime. That one is not about to end.
+        if !ended && old.ask(&Command::Ping, Duration::from_secs(1)).is_ok_and(|a| a["wolflite"] == wl_demo::APP_VERSION) {
+            return true;
+        }
+        if since.elapsed() >= Duration::from_secs(45) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// The channel this process answers on.
@@ -155,11 +181,13 @@ fn let_it_come_to_the_front() {
 
 /// How long a WolfLite that is asked by its port may take to answer.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long whoever has a port may take to say what it is. Until then no window is there.
+const TO_SAY: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 1 } else { 5 });
 
 /// Is it a WolfLite that has this port? Asked in a way that every version understands, that
 /// changes nothing, and that tells another program nothing about you.
 fn is_wolflite(port: u16) -> bool {
-    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/update")).timeout(PATIENCE).call();
+    let answer = wl_net::get(&format!("http://127.0.0.1:{port}/api/update")).timeout(TO_SAY).call();
     let Some(a) = answer.ok().and_then(|a| a.into_string().ok()).and_then(|a| serde_json::from_str::<serde_json::Value>(&a).ok()) else { return false };
     a["current"].is_string() && ["available", "checked_at", "progress"].iter().all(|k| a.get(k).is_some())
 }

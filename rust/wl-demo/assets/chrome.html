@@ -869,7 +869,11 @@ document.body.classList.toggle('marks-open', marksOn);
 $('marksbtn').classList.toggle('is-on', marksOn);
 const el = (tag, set, ...kids) => { const e = Object.assign(document.createElement(tag), set); e.append(...kids.filter(Boolean)); return e; };
 const svg = (name, cls) => { const t = el('template'); t.innerHTML = icon(name, cls); return t.content.firstChild; };
-const mark = (what, q) => api('/api/bookmarks/' + what + '?' + new URLSearchParams(q));
+const mark = async (what, q) => {
+  const r = await api('/api/bookmarks/' + what + '?' + new URLSearchParams(q));
+  if (r.error && what !== 'add') notAdded($('marksbtn'), r.error, 'Bookmarks not changed');   // (who adds one says so itself)
+  return r;
+};
 // A bookmark or folder by its id, and the folder it is in.
 function seek(id, list = marks, parent = 0) {
   for (const b of list) {
@@ -1148,9 +1152,10 @@ document.addEventListener('drop', async (e) => {
   if (!t || !canMark(t.url)) return;
   if (!at) return starTab(t, spot);
   const page = pageOf(t), had = (await mark('check', { url: page.url })).id;
-  const made = had || (await mark('add', { ...page, ...(at.into ? { in: at.into.dataset.id } : { before: at.before ? at.before.dataset.id : 0 }) })).id;
+  const made = had ? {} : await mark('add', { ...page, ...(at.into ? { in: at.into.dataset.id } : { before: at.before ? at.before.dataset.id : 0 }) });
+  if (made.error) return notAdded($('star'), made.error);
   await loadMarks();
-  if (had && made) showWhere(made);
+  if (had) showWhere(had);
 });
 // It is bookmarked already: the bar shows for a moment where.
 function showWhere(id) {
@@ -1191,6 +1196,7 @@ $('star').onclick = (e) => {
   if (menuOf === $('star')) return closeMenu();
   return starTab(a, $('star'));
 };
+const notAdded = (anchor, why, title = 'Bookmark not added') => openMenu(anchor, [form(title, [el('span', { textContent: why })], null, 'OK')], { width: 300 });
 // Bookmarks the page in a tab, if it isn't yet, and opens the panel for it.
 async function starTab(t, anchor) {
   if (starBusy) return;
@@ -1201,7 +1207,9 @@ async function starTab(t, anchor) {
     const added = !id;
     if (added) {
       const last = +localStorage.getItem('marks-in');   // the folder chosen last time
-      id = (await mark('add', { ...page, in: last && seek(last) ? last : 0 })).id;
+      const made = await mark('add', { ...page, in: last && seek(last) ? last : 0 });
+      if (made.error) return notAdded(anchor, made.error);
+      id = made.id;
     }
     if (t.url === starUrl) paintStar(id);
     await loadMarks();

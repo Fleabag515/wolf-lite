@@ -31,11 +31,12 @@ impl Drop for Data {
 fn open(url: &str) -> Command {
     Command::Open { url: Some(url.into()), private: false }
 }
-fn first(e: Entered) -> (Lock, Listener) {
+fn first(e: Entered) -> (Option<Lock>, Listener) {
     match e {
-        Entered::First(lock, l) => (lock, l.unwrap()),
+        Entered::First(Held { listener, lock }, missing) => (lock, listener.unwrap_or_else(|| panic!("{missing:?}"))),
         Entered::Done(v) => panic!("handed over: {v}"),
-        Entered::Unreachable(why) | Entered::Unknown(why) => panic!("{why}"),
+        Entered::Unreachable(why) => panic!("{why}"),
+        Entered::TooLong => panic!("too long"),
     }
 }
 type Heard = Arc<Mutex<Vec<Command>>>;
@@ -51,7 +52,7 @@ fn serve(l: Listener) -> (Serving, Heard) {
 }
 /// What comes back for these bytes; `None` if the connection just ends.
 fn say(name: &Name, bytes: &[u8]) -> Option<Value> {
-    let mut s = os::connect(name).unwrap();
+    let mut s = os::connect(name, None).unwrap();
     let _ = s.write(bytes, LONG); // (it may have heard enough before the end)
     read_line(&mut s, LONG).ok().map(|l| serde_json::from_slice(&l).unwrap())
 }
@@ -133,12 +134,46 @@ fn when_one_closes_the_next_start_waits_for_that_and_runs() {
 fn one_that_runs_and_does_not_answer_is_not_waited_for_forever() {
     let d = Data::new();
     let (_lock, l) = first(d.which().enter(&Command::Ping)); // (not served yet)
-    assert!(matches!(d.which().enter_within(&open("https://a.test/"), SOON, SOON), Entered::Unreachable(_)));
+    assert!(matches!(d.which().enter_within(&open("https://a.test/"), SOON), Entered::Unreachable(_)));
     // Once it does get to it, nobody waits for that any more: it was done in another way.
     let (_s, heard) = serve(l);
     ask(&d.which().name, &Command::Ping, LONG).unwrap();
     std::thread::sleep(SOON);
     assert_eq!(*heard.lock().unwrap(), [Command::Ping]);
+}
+
+/// It takes the question, and ends without an answer after most of the time there is.
+#[test]
+fn when_one_ends_while_it_is_asked_the_next_runs() {
+    let d = Data::new();
+    let (lock, l) = first(d.which().enter(&Command::Ping)); // (not served)
+    let w = d.which();
+    let next = std::thread::spawn(move || drop(first(w.enter(&open("https://a.test/")))));
+    std::thread::sleep(Duration::from_secs(7));
+    drop(l);
+    std::thread::sleep(SOON); // (the system closes one thing after the other)
+    assert!(!next.is_finished());
+    drop(lock);
+    next.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_one_that_takes_less_is_not_said_to_be_silent() {
+    use std::io::{Read, Write};
+    let d = Data::new();
+    let (_lock, l) = first(d.which().enter(&Command::Ping));
+    let path = l.0.path().to_path_buf();
+    std::fs::remove_file(&path).unwrap();
+    let older = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let t = std::thread::spawn(move || {
+        let (mut s, _) = older.accept().unwrap();
+        s.read_exact(&mut [0; 64 * 1024]).unwrap();
+        s.write_all(b"{\"v\":1,\"ok\":false,\"error\":\"too long\"}\n").unwrap();
+    });
+    // (more than the system keeps for a socket: it can't all be written)
+    assert!(matches!(d.which().enter(&open(&"x".repeat(900_000))), Entered::TooLong));
+    t.join().unwrap();
 }
 
 #[test]
@@ -181,12 +216,12 @@ fn garbage_and_too_much_of_it_is_refused_and_the_next_one_is_answered() {
     assert!(refused(say(&name, &vec![b'a'; LONGEST])));
     assert!(refused(say(&name, &vec![0; 4 * LONGEST])));
     assert!(refused(say(&name, format!("{}\n", json!({ "v": 1, "cmd": "open", "url": "x".repeat(LONGEST) })).as_bytes())));
-    drop(os::connect(&name).unwrap()); // says nothing
-    os::connect(&name).unwrap().write(b"{\"v\":1,\"cmd\":\"op", LONG).unwrap(); // and half of it
+    drop(os::connect(&name, None).unwrap()); // says nothing
+    os::connect(&name, None).unwrap().write(b"{\"v\":1,\"cmd\":\"op", LONG).unwrap(); // and half of it
     assert!(heard.lock().unwrap().is_empty());
-    assert!(matches!(ask(&name, &open(&"x".repeat(LONGEST)), LONG), Err(Failed::Refused(_))));
+    assert!(matches!(ask(&name, &open(&"x".repeat(LONGEST)), LONG), Err(Failed::TooLong)));
     // Long, and allowed (more than fits in what the system keeps for a pipe).
-    let long = open(&format!("https://a.test/{}", "x".repeat(50_000)));
+    let long = open(&format!("https://a.test/{}", "x".repeat(1_000_000)));
     ask(&name, &long, LONG).unwrap();
     assert_eq!(*heard.lock().unwrap(), [long]);
 }
@@ -233,14 +268,56 @@ fn a_private_window_has_a_name_of_its_own_and_no_path_is_one() {
 fn in_another_process() {
     let (Some(data), Some(say)) = (std::env::var_os("WL_TEST_DATA"), std::env::var_os("WL_TEST_SAYS")) else { return };
     match Which::new(Path::new(&data), None).enter(&open("https://other.test/")) {
-        Entered::First(_lock, l) => {
-            let _s = serve(l.unwrap());
+        Entered::First(held, _) => {
+            let _s = serve(held.until_the_end().unwrap());
             std::fs::write(say, "runs").unwrap();
             std::thread::sleep(Duration::from_secs(120));
         }
         Entered::Done(_) => std::fs::write(say, "handed over").unwrap(),
-        Entered::Unreachable(why) | Entered::Unknown(why) => std::fs::write(say, why).unwrap(),
+        Entered::Unreachable(why) => std::fs::write(say, why).unwrap(),
+        Entered::TooLong => std::fs::write(say, "too long").unwrap(),
     }
+}
+
+/// Where the socket is kept depends on XDG_RUNTIME_DIR, and not everybody has the same one.
+#[cfg(unix)]
+#[test]
+fn it_is_found_from_another_environment() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Data::new();
+    let run = d.0.join("run");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let says = d.0.join("says");
+    let mut a = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::in_another_process"])
+        .env("WL_TEST_DATA", &d.0)
+        .env("WL_TEST_SAYS", &says)
+        .env("XDG_RUNTIME_DIR", &run)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let runs = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::read_to_string(&says).is_ok_and(|s| s == "runs")
+    });
+    let found = d.which().enter(&open("https://a.test/"));
+    let place = d.0.join("running.socket");
+    let mode = std::fs::metadata(&place).map(|m| m.permissions().mode() & 0o777).ok();
+    // What is written there can't send anybody to a folder that others can enter.
+    let open_to_all = d.0.join("all");
+    std::fs::create_dir(&open_to_all).unwrap();
+    std::fs::set_permissions(&open_to_all, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let name = d.which().name;
+    let elsewhere = open_to_all.join(format!("{name}.sock"));
+    let _l = std::os::unix::net::UnixListener::bind(&elsewhere).unwrap();
+    std::fs::write(&place, elsewhere.to_str().unwrap()).unwrap();
+    let sent_away = os::connect(&name, Some(&place)).is_ok();
+    a.kill().unwrap();
+    a.wait().unwrap();
+    assert!(runs && matches!(found, Entered::Done(_)));
+    assert_eq!(mode, Some(0o600));
+    assert!(!sent_away);
 }
 
 #[test]
@@ -275,6 +352,118 @@ fn one_that_was_killed_does_not_stop_the_next() {
     let (_s, heard) = serve(l);
     ask(&d.which().name, &Command::Ping, LONG).unwrap();
     assert_eq!(heard.lock().unwrap().len(), 1);
+}
+
+/// Directories where the sockets of that name would be: they can't be made then.
+#[cfg(unix)]
+struct InTheWay(Vec<PathBuf>);
+#[cfg(unix)]
+impl InTheWay {
+    fn of(name: &Name) -> InTheWay {
+        use std::os::unix::fs::DirBuilderExt;
+        InTheWay(os::folders().into_iter().map(|d| {
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
+            let there = d.join(format!("{name}.sock"));
+            // (XDG_RUNTIME_DIR usually is /run/user/UID: then that folder is listed twice)
+            let made = std::fs::create_dir(&there);
+            assert!(there.is_dir(), "{made:?}");
+            there
+        }).collect())
+    }
+}
+#[cfg(unix)]
+impl Drop for InTheWay {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|d| drop(std::fs::remove_dir(d)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_without_a_channel_still_keeps_a_second_one_away() {
+    let d = Data::new();
+    let _way = InTheWay::of(&d.which().name);
+    let Entered::First(held, missing) = d.which().enter(&Command::Ping) else { panic!("it does not run") };
+    assert!(held.listener.is_none() && missing.unwrap().contains("no channel"));
+    assert!(matches!(d.which().enter_within(&open("https://a.test/"), SOON), Entered::Unreachable(_)));
+    drop(held);
+    assert!(matches!(d.which().enter(&Command::Ping), Entered::First(..)));
+}
+
+#[test]
+fn where_files_cannot_be_locked_it_is_found_by_its_channel() {
+    let d = Data::new();
+    std::fs::create_dir(d.0.join("running.lock")).unwrap(); // (it can't be opened, so not locked)
+    assert!(d.which().has_ended());
+    let says = d.0.join("says");
+    let mut a = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::in_another_process"])
+        .env("WL_TEST_DATA", &d.0)
+        .env("WL_TEST_SAYS", &says)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let runs = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::read_to_string(&says).is_ok_and(|s| s == "runs")
+    });
+    let (ended, found) = (d.which().has_ended(), d.which().enter(&open("https://a.test/")));
+    a.kill().unwrap(); // (what it leaves behind is not taken for one that runs)
+    a.wait().unwrap();
+    assert!(runs && !ended && matches!(found, Entered::Done(_)));
+    let (_, l) = first(d.which().enter(&Command::Ping)); // (not served: it is there, and is silent)
+    assert!(matches!(d.which().enter_within(&open("https://b.test/"), SOON), Entered::Unreachable(_)));
+    let (_s, heard) = serve(l);
+    assert!(matches!(d.which().enter(&open("https://c.test/")), Entered::Done(_)));
+    assert_eq!(heard.lock().unwrap().last(), Some(&open("https://c.test/")));
+    // Once files can be locked it gets the lock as well, and is found as before.
+    assert!(d.which().be_first(true).is_none());
+    std::fs::remove_dir(d.0.join("running.lock")).unwrap();
+    let (held, missing) = d.which().be_first(true).unwrap();
+    assert!(held.has_lock() && held.listener.is_none() && missing.is_none() && !d.which().has_ended());
+    assert!(matches!(d.which().enter(&open("https://d.test/")), Entered::Done(_)));
+    assert_eq!(heard.lock().unwrap().last(), Some(&open("https://d.test/")));
+}
+
+/// Another program has the lock's file open and shares it with nobody.
+#[cfg(windows)]
+#[test]
+fn a_lock_that_another_program_holds_for_a_while_is_taken_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = Data::new();
+    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(d.0.join("running.lock")).unwrap();
+    let Entered::First(none, missing) = d.which().enter(&Command::Ping) else { panic!("it does not run") };
+    assert!(!none.has_lock() && none.listener.is_none() && missing.unwrap().contains("is one running already"));
+    assert!(d.which().be_first(false).is_none());
+    drop(held);
+    let (both, missing) = d.which().be_first(false).unwrap();
+    assert!(both.has_lock() && missing.is_none());
+    let (_s, heard) = serve(both.listener.unwrap());
+    assert!(matches!(d.which().enter(&open("https://a.test/")), Entered::Done(_)));
+    assert_eq!(*heard.lock().unwrap(), [open("https://a.test/")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn with_neither_lock_nor_channel_it_runs_and_says_so() {
+    let d = Data::new();
+    std::fs::create_dir(d.0.join("running.lock")).unwrap();
+    let _way = InTheWay::of(&d.which().name);
+    let Entered::First(held, missing) = d.which().enter(&Command::Ping) else { panic!("it does not run") };
+    assert!(held.listener.is_none() && missing.unwrap().contains("no lock and no channel"));
+}
+
+/// (To `root` every file is open to be written to: only another user sees a difference.)
+#[cfg(unix)]
+#[test]
+fn a_lock_that_can_only_be_read_is_still_a_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Data::new();
+    let file = d.0.join("running.lock");
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let lock = d.which().lock().unwrap();
+    assert!(lock.is_some() && d.which().lock().unwrap().is_none());
 }
 
 #[cfg(unix)]
