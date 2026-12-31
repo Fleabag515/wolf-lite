@@ -396,10 +396,20 @@
   }
   // WebKitGTK draws a <select> in white, whatever its background is. So it is drawn here: with an
   // arrow, and as much space around the text (5px, and 16px for the arrow) that it keeps its size.
+  // One that the site made too low for that gets no space above and below: the text would be cut
+  // off, and is in the middle without it.
   function drawnMenu(el, cs) {
-    var rtl = cs.direction === "rtl", more = { top: 5, right: rtl ? 5 : 21, bottom: 5, left: rtl ? 21 : 5 };
+    var pad = function (s) { return parseFloat(settled(el, cs, "padding-" + s)) || 0; };
+    var rtl = cs.direction === "rtl", high = el.clientHeight - pad("top") - pad("bottom") < lineHeight(cs.font) + 9 ? 0 : 5, more = { top: high, right: rtl ? 5 : 21, bottom: high, left: rtl ? 21 : 5 };
     return "appearance:none!important;line-height:normal!important;background-image:conic-gradient(from -45deg at 50% 100%,currentcolor 90deg,transparent 0)!important;background-size:10px 5px!important;background-repeat:no-repeat!important;background-position:" + (rtl ? "left" : "right") + " 8px center!important;"
-      + Object.keys(more).map(function (s) { return "padding-" + s + ":" + ((parseFloat(settled(el, cs, "padding-" + s)) || 0) + more[s]) + "px!important;"; }).join("");
+      + Object.keys(more).map(function (s) { return "padding-" + s + ":" + (pad(s) + more[s]) + "px!important;"; }).join("");
+  }
+  var ruler = null;
+  function lineHeight(font) {
+    if (!ruler) ruler = document.createElement("canvas").getContext("2d");
+    ruler.font = font;
+    var m = ruler.measureText("x");
+    return m.fontBoundingBoxAscent + m.fontBoundingBoxDescent;
   }
   // (Not the style of the line, which a button changes while it is pressed.)
   function edges(el, cs) { return [settled(el, cs, "background-color"), cs.backgroundImage, cs.borderTopWidth, settled(el, cs, "border-top-color")].join(); }
