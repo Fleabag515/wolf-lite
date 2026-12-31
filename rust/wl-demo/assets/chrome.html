@@ -419,13 +419,17 @@ async function loadFav(el, id, site, want) {
 }
 /* A website's picture, drawn once at the size of a tab's icon; null if there is none. The
    address is the website's choice: it is the src of an <img>, never part of any HTML. That is
-   in a frame of its own, because one that goes on loading for ever only ends with that. */
+   in a frame of its own, because one that goes on loading for ever only ends with that. The
+   frame's own page also says that nothing unencrypted is loaded for an encrypted site, wherever
+   its icon redirects to: a device in your network, say. (credentialless: WebView2 then loads
+   it without the cookies of the tabs. WebKit doesn't know it, and has blocking_linux.rs.) */
 function loadPicture(address, site) {
   return new Promise((done) => {
     const frame = document.createElement('iframe'), it = { site };
+    let img;
     frame.hidden = true;
-    document.body.append(frame);
-    const img = frame.contentDocument.createElement('img');
+    frame.credentialless = true;
+    frame.srcdoc = site.startsWith('https:') ? '<meta http-equiv="Content-Security-Policy" content="img-src https: data:">' : '<p>';
     drawing.add(it);
     if (!clock) { lastLook = performance.now(); clock = setInterval(lookAtClock, 200); }
     const end = (pic) => {
@@ -441,8 +445,7 @@ function loadPicture(address, site) {
       done(pic);
     };
     const limit = setTimeout(end, 10000, null);
-    img.onerror = () => end(null);
-    img.onload = () => {
+    const draw = () => {
       const w = img.naturalWidth, h = img.naturalHeight, pic = document.createElement('canvas');
       if (!(w >= 1 && h >= 1 && w <= 2048 && h <= 2048)) return end(null);
       const size = pic.width = pic.height = 16 * Math.max(2, Math.ceil(devicePixelRatio)), scale = size / Math.max(w, h);
@@ -453,8 +456,14 @@ function loadPicture(address, site) {
       } catch { return end(null); }
       end(pic);
     };
-    img.referrerPolicy = 'no-referrer';
-    img.src = address;
+    frame.onload = () => {
+      img = frame.contentDocument.createElement('img');
+      img.onerror = () => end(null);
+      img.onload = draw;
+      img.referrerPolicy = 'no-referrer';
+      img.src = address;
+    };
+    document.body.append(frame);
   });
 }
 function makeTab(t) {

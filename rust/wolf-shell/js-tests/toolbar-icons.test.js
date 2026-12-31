@@ -14,7 +14,7 @@ const src = html.slice(html.indexOf("const REST ="), html.indexOf("function make
 function toolbar(pictures, answer) {
   const timers = new Map(), loaded = [];
   let now = 0, ids = 0;
-  const p = { loaded, hidden: false };
+  const p = { loaded, hidden: false, frames: [] };
   const element = (kind) => ({
     kind, remove() {}, getContext: () => ({ drawImage() {} }), naturalWidth: 32, naturalHeight: 32,
     contentDocument: { createElement: element },
@@ -29,7 +29,7 @@ function toolbar(pictures, answer) {
     },
   });
   const ctx = {
-    document: { createElement: element, body: { append() {} }, get hidden() { return p.hidden; } }, performance: { now: () => now }, devicePixelRatio: 1,
+    document: { createElement: element, body: { append(f) { p.frames.push(f); ctx.setTimeout(() => f.onload()); } }, get hidden() { return p.hidden; } }, performance: { now: () => now }, devicePixelRatio: 1,
     favOrigin: (u) => new URL(u).origin, icon: (n) => n, api: async (u) => answer(+u.split("=")[1]),
     setTimeout: (f, ms = 0, ...a) => (timers.set(++ids, { at: now + ms, f: () => f(...a) }), ids),
     setInterval: (f, every) => (timers.set(++ids, { at: now + every, f, every }), ids),
@@ -72,6 +72,17 @@ test("the first icon that is there is shown", async () => {
   await p.wait(5000);
   assert.strictEqual(t.slot.shows, "globe", "the answer is for a site that is gone");
   assert.strictEqual(p.timers.size, 0, "nothing goes on");
+});
+
+test("for an encrypted site nothing unencrypted is loaded, wherever its icon redirects to", async () => {
+  for (const [url, says] of [[A, /^<meta http-equiv="Content-Security-Policy" content="img-src https: data:">$/], ["http://a.test/", /^<p>$/]]) {
+    const p = toolbar(() => 0, () => ({ ...icons("i"), site: new URL(url).origin })), t = p.tab(1, url);
+    t.set(1);
+    await p.wait(100);
+    assert.strictEqual(t.slot.shows, "canvas");
+    assert.match(p.frames[0].srcdoc, says);
+    assert.strictEqual(p.frames[0].credentialless, true, "nor with the cookies of the tabs, in WebView2");
+  }
 });
 
 test("a site whose icons hold up the toolbar for 2 s in total has none for ten minutes", async () => {

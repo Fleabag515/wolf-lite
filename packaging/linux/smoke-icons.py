@@ -6,7 +6,7 @@ nothing of a private window's is left on disk or goes around Tor.
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-icons.py <path-to-wolf-shell> [<folder for screenshots>]
 Needs xdotool and ImageMagick. Brings its own websites, a stand-in for Tor, and a home folder."""
-import http.server, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import http.server, json, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 from urllib.parse import parse_qsl, quote, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -45,6 +45,7 @@ BOMB = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="10" h
     + "".join(f'<g id="a{i}">' + f'<use href="#a{i - 1}"/>' * 10 + "</g>" for i in range(1, 8)) + '</defs><use href="#a7"/></svg>'
 FILES = {"/green.png": png(48, GREEN), "/red16.png": png(16, RED), "/cyan32.png": png(32, CYAN), "/yellow256.png": png(256, YELLOW), "/favicon.ico": png(48, MAGENTA), "/huge.png": png(2100, RED),
          "/blue.svg": SVG.encode(), "/bomb.svg": BOMB.encode()}
+endless = []  # (when a picture without an end began, and when WolfLite had enough)
 asked, came_from, cookies = [], set(), []  # (host, path) of every request, the ports of the other side, and which brought a cookie
 
 
@@ -60,11 +61,15 @@ class Site(http.server.BaseHTTPRequestHandler):
         came_from.add(self.client_address[1])
         if self.headers.get("cookie"):
             cookies.append((host, self.path))
+        if u.path == "/endless.png":
+            return self.endless()
         code, more, kind = 200, {}, "text/html; charset=utf-8"
         if u.path == "/redirect":
             out, code, more = b"", 302, {"Location": dict(parse_qsl(u.query))["to"]}
         elif u.path == "/favicon.ico" and ".hop." in host:
             out, kind = FILES["/bomb.svg"], "image/svg+xml"
+        elif u.path == "/favicon.ico" and host.startswith("leads-away."):
+            out, code, more = b"", 302, {"Location": f"http://127.0.0.1:{OTHER}/red16.png?favicon"}
         elif u.path == "/favicon.ico" and host.startswith("none."):
             out, code = b"", 404
         elif u.path in FILES or u.path.startswith("/flip/"):
@@ -87,9 +92,25 @@ class Site(http.server.BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True  # (WolfLite went on to something else)
 
+    def endless(self):
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.end_headers()
+        endless.append(time.time())
+        try:
+            self.wfile.write(FILES["/green.png"][:41])
+            while time.time() < endless[0] + 40:
+                self.wfile.write(b"\0" * 9999)
+                time.sleep(0.1)
+        except OSError:
+            endless.append(time.time())
 
-def serve():
+
+def serve(tls=None):
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    if tls:
+        s.socket = tls.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
     s.daemon_threads = True
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s.server_port
@@ -119,13 +140,15 @@ P |= {
     **{f"/opener{n}": link("/green.png") + f"<div style='position:fixed;inset:0;background:#ddd' onclick=\"open('/pop?{n}','{n}','{how}width=300,height=300')\">click" for n, how in ((1, ""), (2, "noopener,"))},
     "/pop": link("/red16.png") + "<script>setTimeout(close,3000)</script>", "/plain": link("/green.png") + "<p>plain",
     "/flips": link("/green.png", "id=i") + "<script>let n=0;const t=setInterval(()=>{i.href='/flip/'+n++ +'.png'},10);setTimeout(()=>clearInterval(t),6000)</script>",
+    **{f"/build{n}": link("/red16.png", "id=i") + f"<script>addEventListener('load',()=>setTimeout(()=>{{i.href='{to}'}},100))</script>" for n, to in enumerate(["/cyan32.png?%d" % n for n in range(9)] + ["/yellow256.png"])},
+    "/endless": link("/endless.png"),
     "/slow": "<p>on its way", "/bomb": link("/bomb.svg"),
     "/long-address": "<script>history.replaceState(0,'','/?'+'x'.repeat(70000));for(let i=0;i<5;i++)webkit.messageHandlers.ipc.postMessage('x')</script>",
     "/no-text": "<script>let a=[];for(let i=0;i<200000;i++)a=[a];try{webkit.messageHandlers.ipc.postMessage(a)}catch(e){}try{webkit.messageHandlers.ipc.postMessage({toString:1})}catch(e){}</script>",
 }
 HOSTILE = {
     "javascript": "javascript:alert(1)", "file": "file:///etc/hostname", "blob": f"blob:{W}/0-0", "own": "wolf://localhost/wolf-mark.svg", "about": "about:blank",
-    "other-port": f"http://127.0.0.1:{OTHER}/red16.png", "other-name": f"http://localhost:{OTHER}/red16.png", "ipv6": f"http://[::1]:{OTHER}/red16.png", "decimal": f"http://2130706433:{OTHER}/red16.png",
+    "other-port": f"http://127.0.0.1:{OTHER}/red16.png", "other-name": f"http://localhost:{OTHER}/red16.png", "ipv6": f"http://[::1]:{OTHER}/red16.png", "ipv4-in-ipv6": f"http://[::7f00:1]:{OTHER}/red16.png", "nat64": f"http://[64:ff9b::7f00:1]:{OTHER}/red16.png", "decimal": f"http://2130706433:{OTHER}/red16.png",
     "user": f"http://x@localhost:{OTHER}/red16.png", "html": "data:text/html,<p>x", "too-long": "data:image/png," + "A" * 102400,
     "quote": f'http://localhost:{OTHER}/"onload="x.png', "ad": "http://www.google-analytics.com/red16.png",
 }
@@ -147,6 +170,25 @@ env |= {"HOME": T + "/home", "XDG_CACHE_HOME": T + "/cache", "XDG_RUNTIME_DIR": 
         "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
 env["XDG_DATA_HOME"] = T + "/home/share"
 
+# An encrypted website. For WolfLite only, its certificate is among those the system trusts.
+TRUSTED = "/etc/ssl/certs/ca-certificates.crt"
+subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "9", "-subj", "/CN=test", "-addext", "subjectAltName=DNS:secure.localhost,DNS:leads-away.localhost",
+                "-keyout", T + "/key.pem", "-out", T + "/cert.pem"], check=True, capture_output=True)
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(T + "/cert.pem", T + "/key.pem")
+SECURE = serve(tls)
+with open(T + "/trusted.pem", "w") as f:
+    f.write(open(TRUSTED).read() + open(T + "/cert.pem").read())
+open(T + "/trusting.py", "w").write(f"""import ctypes, os, sys
+if ctypes.CDLL(None, use_errno=True).mount({(T + "/trusted.pem").encode()}, {TRUSTED.encode()}, None, 4096, None):
+    sys.exit(os.strerror(ctypes.get_errno()))
+os.execv(sys.argv[1], sys.argv[1:])
+""")
+TRUSTING = ["unshare", *([] if os.geteuid() == 0 else ["--map-current-user", "--keep-caps"]), "--mount", sys.executable, T + "/trusting.py"]
+cannot = subprocess.run([*TRUSTING, "/bin/true"], capture_output=True, text=True).stderr
+if cannot:
+    TRUSTING = []
+
 
 def free_port():
     with socket.socket() as s:
@@ -159,7 +201,7 @@ class App:
         self.log = open(T + "/log", "w+")
         self.port = free_port()
         # (WOLFLITE_PORT: so that it doesn't look for an earlier version on 8090 and hand over to that)
-        self.p = subprocess.Popen([BIN, *args], env=env | {"WOLFLITE_TEST_HTTP": str(self.port), "WOLFLITE_PORT": str(free_port())}, stdout=self.log, stderr=subprocess.STDOUT)
+        self.p = subprocess.Popen([*TRUSTING, BIN, *args], env=env | {"WOLFLITE_TEST_HTTP": str(self.port), "WOLFLITE_PORT": str(free_port())}, stdout=self.log, stderr=subprocess.STDOUT)
         if "--private" in args:  # (that takes any port, and says which)
             until(lambda: re.search(r"http://127\.0\.0\.1:(\d+)", self.said()), 40)
             self.port = int((re.search(r"http://127\.0\.0\.1:(\d+)", self.said()) or [0, 1])[1])
@@ -293,6 +335,24 @@ try:
     check(f"{len(HOSTILE)} kinds of addresses are refused", not accepted, accepted)
     check("... and nothing was asked for there", not [a for a in asked if str(OTHER) in a[0]], asked[-9:])
 
+    # (A plain one's may lead to another program on this computer, as any picture in it may.)
+    leads = lambda to: "/redirect?to=" + quote(to, safe="")
+    P["/leads-plain"] = link(leads(f"http://127.0.0.1:{OTHER}/cyan32.png?plain"))
+    check("an icon that redirects", showing(named("leads") + "/leads-plain", "cyan"), (shown(), asked[-3:]))
+    if cannot:
+        print("NOT TESTED: icons of encrypted websites. No certificate can be trusted here: " + cannot.strip())
+    else:
+        S = f"https://secure.localhost:{SECURE}"
+        P["/leads-on"] = link(leads(f"{S}/green.png"))
+        P["/leads-down"] = link(leads(f"http://127.0.0.1:{OTHER}/red16.png?declared"))
+        check("an encrypted website's icon that redirects to an encrypted one", showing(S + "/leads-on", "green"), (shown(), app.tab(t), asked[-3:]))
+        shot("encrypted")
+        check("... to an unencrypted one: /favicon.ico instead", showing(S + "/leads-down", "magenta"), (shown(), asked[-3:]))
+        away = f"leads-away.localhost:{SECURE}"
+        check("... and if that redirects to one as well: the globe", showing(f"https://{away}/leads-down", "") and until(lambda: (away, "/favicon.ico") in asked, 5), (shown(), asked[-3:]))
+        time.sleep(2)
+        check("... and nothing unencrypted was asked for", len([p for h, p in asked if h == away and p.startswith("/redirect")]) == 1 and not [a for a in asked if str(OTHER) in a[0] and "plain" not in a[1]], [a for a in asked if str(OTHER) in a[0]])
+
     showing(W + "/framing", "green")
     time.sleep(3)
     check("a frame can't set the icon", app.icons(t)[0] == W + "/green.png" and shown() == "green" and any(p == "/framed" for _, p in asked), app.icons(t))
@@ -320,6 +380,14 @@ try:
     # (the page itself loads none of them)
     check("... only a few of them are loaded, and the last one in the end", 1 <= n <= 5 and until(lambda: re.search(r"/flip/\d+\.png", app.icons(t)[0]), 5), (n, app.icons(t)))
     app.api(f"/api/tabs/activate?id={t}")
+
+    for n in range(10):  # (each changes its icon once: more often than is allowed)
+        app.go(t, named("builds") + f"/build{n}")
+        until(lambda: app.tab(t).get("url", "").endswith(f"/build{n}"), 5)
+        time.sleep(1)
+    check("going quickly through pages that change their icons: it is that of the last one in the end", until(lambda: shown() == "yellow", 15), (shown(), app.icons(t)))
+    showing(named("endless") + "/endless", "magenta", 25)
+    check("a picture that never ends: after 10 s it is given up, for /favicon.ico", shown() == "magenta" and until(lambda: len(endless) > 1, 5) and endless[1] - endless[0] < 15, (shown(), endless))
 
     showing(W + "/png", "green")
     app.go(t, named("none") + "/slow")
