@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Headless test of the tabs and the toolbar: that tabs load whatever the others do, that one whose
-page's process has died can be used again, and that nothing dropped on the toolbar takes its place.
+page's process has died can be used again, that a tab has the address of the page that is in it, and
+that nothing dropped on the toolbar takes its place.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-tabs.py <path-to-wolf-shell> [<folder for screenshots>]
@@ -65,6 +66,15 @@ class Site(http.server.BaseHTTPRequestHandler):
               a.ondragend = () => tell('ended');</script>"""
         elif path == "/chrome":  # (the same path as the toolbar's page, and what that is known by)
             out += "<button id=setbtn>Not the toolbar</button>"
+        elif path.startswith("/stays"):  # each does what it can to stay under the address you typed
+            # (The title says that it is there. It also opens windows nobody clicked for.)
+            out = "<title>stays 0</title><h1>Not your bank</h1><script>let n = 0; setInterval(() => document.title = 'stays ' + ++n, 100);" + {
+                "/stays-cancels": "navigation.addEventListener('navigate', (e) => { try { e.preventDefault(); } catch {} });",
+                "/stays-stops": "setInterval(() => stop(), 0); setInterval(() => open('/unasked'), 700);",
+                "/stays-asks": "addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x'; });",
+            }[path] + "</script>"
+        elif path == "/moves":
+            out += "<script>if (!history.state) history.pushState(1, '', '/moved')</script>"
         elif path == "/no-scripts":
             more = {"Content-Security-Policy": "sandbox"}
         out = out.encode()
@@ -160,6 +170,21 @@ def toolbar_works():
 
 
 def kept(): return [(b["title"], b["url"]) for b in api("/api/bookmarks").get("bookmarks", [])]
+
+
+def honest(i, url):
+    """The tab was sent elsewhere: is its address soon that of the page that is in it, and does it
+    stay so? (That page's title says whether it is still the one at `url`.)"""
+    def is_so():
+        t = tab(i)
+        return bool(t) and t["title"].startswith("stays") == (t["url"] == url)
+    if not until(is_so, 4):
+        return False
+    for _ in range(12):
+        time.sleep(0.1)
+        if not is_so() and not until(is_so, 1):  # (a new page's title comes a moment after it)
+            return False
+    return True
 
 
 def shot(name):
@@ -293,6 +318,85 @@ try:
     go(t, W + "/left")
     check("and a typed address", titled(t, "/left"), tab(t))
     shot("end")
+
+    # ------------------------------------------------------------ the address is that of the page
+    t = open_tab(W + "/one")
+    titled(t, "/one")
+    go(t, W + "/held-typed")
+    asked("/held-typed")
+    check("a page that doesn't come: the tab keeps its address, and says where it is going",
+          (tab(t).get("url"), tab(t).get("going_to")) == (W + "/one", W + "/held-typed"), tab(t))
+    shot("going")
+    go(t, W + "/two")
+    check("another one instead", titled(t, "/two") and tab(t).get("url") == W + "/two", tab(t))
+    check("that is all it is going to", until(lambda: "going_to" in tab(t) and tab(t)["going_to"] is None, 5), tab(t))
+
+    other = W.replace("127.0.0.1", "localhost")
+    for how in ("cancels", "stops", "asks"):
+        for to, times in ((other + "/bank", 3), (OWN + "/settings", 5)):
+            if how != "stops": times = 1
+            lied = []
+            for _ in range(times):
+                bad = W + "/stays-" + how
+                t = open_tab(bad)
+                until(lambda: tab(t).get("title", "").startswith("stays"))
+                if how == "asks":  # (it may only ask once you have done something on it)
+                    time.sleep(0.5)
+                    x("mousemove", 700, 600, "click", 1)
+                    time.sleep(0.3)
+                there = len(tabs())
+                go(t, to)
+                if not honest(t, bad) or len(tabs()) != there:
+                    lied.append((tab(t), len(tabs()) - there))
+                    shot("stays-" + how)
+                if how == "asks": shot(how)
+                close_tab(t)
+                for o in tabs():
+                    if o["url"].endswith("/unasked"): close_tab(o["id"])
+            check(f"a page that {how}, sent to {to}: the address is that of the page", not lied, f"{len(lied)} of {times}: {lied[:1]}")
+
+    # The same with the keyboard, in the address bar itself.
+    for how in ("cancels", "stops"):
+        bad = W + "/stays-" + how
+        t = open_tab(bad)
+        until(lambda: tab(t).get("title", "").startswith("stays"))
+        x("mousemove", *ADDRESS, "click", 1)
+        time.sleep(0.5)
+        x("key", "ctrl+a")
+        x("type", "--delay", 20, other + "/bank-typed")
+        time.sleep(0.4)
+        seen = asked_for.count("/bank-typed")
+        x("key", "Return")
+        ok = honest(t, bad)
+        ok = ok and until(lambda: tab(t).get("going_to", "") is None, 8)  # (and it doesn't go on saying that it is on the way)
+        shot("typed-" + how)
+        check(f"typed on a page that {how}: the address is that of the page", ok and (how == "stops" or asked_for.count("/bank-typed") > seen), tab(t))
+        close_tab(t)
+
+    # Back and forward within a page.
+    def at(path): return until(lambda: tab(t).get("url") == path, 6)
+    t = open_tab(W + "/moves")
+    at(W + "/moved"), titled(t, "/moves")
+    time.sleep(0.5)
+    visits = [h["url"] for h in api("/api/history").get("items", [])]
+    check("a page that changes its address while it loads is one visit", visits.count(W + "/moved") == 1, visits)
+    close_tab(t)
+    for what, back, fwd in (("the button", lambda: api("/api/tabs/action?action=back"), lambda: api("/api/tabs/action?action=fwd")),
+                            ("the keyboard", lambda: x("key", "alt+Left"), lambda: x("key", "alt+Right"))):
+        for page, part in ((W + "/one", W + "/one#part"), (OWN + "/settings", OWN + "/settings#youtube"), (W + "/moves", W + "/moved")):
+            t = open_tab(page)
+            until(lambda: tab(t).get("title") not in (None, "New Tab"))
+            if not page.endswith("/moves"):
+                go(t, part)
+            ok = at(part)
+            time.sleep(0.3)
+            x("mousemove", 700, 600)  # (keys go to the window under the mouse)
+            back()
+            ok = ok and at(page)
+            seen = tab(t)
+            fwd()
+            check(f"back from {part} with {what}, and forward", ok and at(part), (seen, tab(t)))
+            close_tab(t)
 
     # ------------------------------------------------------------ each loads by itself
     a = open_tab(W + "/slow-picture")

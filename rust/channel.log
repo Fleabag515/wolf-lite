@@ -1,0 +1,39 @@
+dbus-daemon[10454]: [session uid=0 pid=10454] org.freedesktop.DBus.Error.AccessDenied: Failed to set fd limit to 65536: Operation not permitted
+PASS: alone: runs, on 24020
+PASS: alone: it has one socket, for this user only
+PASS: alone: a second start ends well
+PASS: alone: its address is open in the first
+PASS: alone: it used the socket
+PASS: alone: and no port
+PASS: alone: five starts at once all end well
+PASS: alone: each address is open once
+PASS: alone: a private window opens
+PASS: alone: with the address
+PASS: alone: that only it knows
+PASS: alone: a bookmark made in it
+PASS: alone: is there in the one it was opened from
+PASS: alone: a private window is asked for another in its place
+PASS: alone: the old one closes
+PASS: alone: the new one stays
+PASS: alone: it still knows where it was opened from
+PASS: alone: and that one has the bookmark
+PASS: alone: the private window closes
+PASS: alone: killed, its socket is still there
+PASS: alone: it starts again
+PASS: alone: and is found again
+PASS: alone: started while it closes, it runs
+PASS: alone: it closes
+PASS: alone: nothing is left of it
+FAIL: the older one does not start
+FAIL: older one runs: a start of this one ends well
+FAIL: older one runs: it opens the address
+FAIL: after an update: it waits for the older one to end
+/home/user/wf/fx-tabs/r/smoke-channel.sh: line 106: kill: (11721) - No such process
+PASS: after an update: and then runs
+PASS: it closes
+FAIL: 24020 taken: does not run on 124020
+WolfLite: WOLFLITE_TEST_HTTP is ignored: it takes a port above 1023, and WOLFLITE_DATA_DIR has to be set too
+
+(wolf-shell:21521): dbind-WARNING **: 01:52:32.223: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+PASS: the other program was told nothing
+CHANNEL TEST FAILED (5)

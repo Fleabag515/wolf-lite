@@ -11,14 +11,16 @@ use std::collections::HashMap;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use webkit2gtk::{LoadEvent, SecurityManagerExt, URISchemeRequest, URISchemeRequestExt, URISchemeResponse, URISchemeResponseExt, WebContextExt, WebView, WebViewExt};
+use webkit2gtk::{SecurityManagerExt, URISchemeRequest, URISchemeRequestExt, URISchemeResponse, URISchemeResponseExt, WebContextExt, WebView, WebViewExt};
 use wl_demo::{own, Request, Response, ServerHandle};
 use wry::WebViewExtUnix;
+
+use crate::shown_linux::{self, News, Shown};
 
 /// A tab or toolbar.
 struct View {
     /// The address of the page that is there.
-    shows: String,
+    shows: Shown,
     /// It is on the way to this one of WolfLite's own pages, and may be.
     sent_to: Option<String>,
 }
@@ -37,15 +39,18 @@ fn name_of(page: &WebView) -> usize {
 }
 
 /// For every tab and toolbar, before it loads anything from the scheme. `first`: the address it
-/// is opened with.
-pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle) {
+/// is opened with. `shows` is kept at the address of the page that is there, and `news` hears of
+/// what happens to it.
+pub fn install(webview: &wry::WebView, first: &str, server: &ServerHandle, shows: Shown, news: impl Fn(News) + 'static) {
     let page = webview.webview();
-    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), View { shows: String::new(), sent_to: own::path(first).map(|_| first.to_string()) }));
-    page.connect_load_changed(|page, event| {
-        if event == LoadEvent::Committed {
-            let shows = page.uri().unwrap_or_default().to_string();
-            VIEWS.with(|v| v.borrow_mut().insert(name_of(page), View { shows, sent_to: None }));
+    VIEWS.with(|v| v.borrow_mut().insert(name_of(&page), View { shows: shows.clone(), sent_to: own::path(first).map(|_| first.to_string()) }));
+    let name = name_of(&page);
+    shown_linux::follow(&page, shows, move |what| {
+        // It got where it was sent to, or it won't: a website that stayed may not go there now.
+        if matches!(what, News::Page(_) | News::Settled) {
+            VIEWS.with(|v| v.borrow_mut().get_mut(&name).map(|v| v.sent_to = None));
         }
+        news(what);
     });
     page.connect_destroy(|page| drop(VIEWS.with(|v| v.borrow_mut().remove(&name_of(page)))));
     // All of them share a context, and WebKit takes a scheme only once for that.
@@ -68,7 +73,7 @@ pub fn is_scheme(url: &str) -> bool {
 
 /// Does it show one of WolfLite's own pages?
 pub fn shows_own(page: &WebView) -> bool {
-    VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| own::path(&v.shows).is_some()))
+    VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| own::path(&v.shows.borrow()).is_some()))
 }
 
 /// Shows one of WolfLite's own pages in a tab.
@@ -87,7 +92,7 @@ pub fn may_go(page: &WebView, url: &str, again: bool) -> bool {
     VIEWS.with(|v| {
         let mut v = v.borrow_mut();
         let Some(v) = v.get_mut(&name_of(page)).filter(|_| own::path(url).is_some()) else { return false };
-        let may = own::path(&v.shows).is_some() || again || v.sent_to.as_deref() == Some(url);
+        let may = own::path(&v.shows.borrow()).is_some() || again || v.sent_to.as_deref() == Some(url);
         if may {
             v.sent_to = Some(url.to_string()); // (it is asked once more when the answer is there)
         }

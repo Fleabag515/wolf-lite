@@ -10,11 +10,11 @@ use wry::WebViewExtUnix;
 
 use crate::popup_guard::Guard;
 use crate::scheme_linux;
+use crate::shown_linux::Shown;
 
-/// `open_tab` opens a new tab at the given address. `moved(url, visit)` is called when the
-/// page changes its own address (`visit` as in [`crate::address_change`]).
-/// `allowed(url)`: may the page go there?
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(String) + Clone + 'static, moved: impl Fn(&str, bool) + 'static, allowed: impl Fn(String) -> bool + 'static) {
+/// `shown`: the address of the page that is there. `open_tab` opens a new tab at the given
+/// address. `allowed(url)`: may the page go there?
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab: impl Fn(String) + Clone + 'static, allowed: impl Fn(String) -> bool + 'static) {
     let page = webview.webview();
     // (Else WebKit itself stops a window nobody clicked for, without a word. `create` below does.)
     if let Some(s) = WebViewExt::settings(&page) {
@@ -30,8 +30,6 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
     // Where the page, or a frame in it, was about to go (it isn't said which of them), and
     // whether that is back, forward or again.
     let next = Rc::new(RefCell::new(Vec::<(Instant, String, bool)>::new()));
-    // The address of the page that is there.
-    let shown = Rc::new(RefCell::new(String::new()));
     let (said, now, g) = (next.clone(), shown.clone(), guard.clone());
     page.connect_decide_policy(move |page, decision, kind| {
         // An answer came. Here it is known whether it is for the page itself.
@@ -66,12 +64,12 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
     // Going to an ad without being asked is stopped here. (Not above, where a frame that goes
     // to one can't be told from the page itself.) By now the ad's site may have been asked for
     // the page, but nothing of it is shown or run.
-    let g = guard.clone();
+    let (g, now) = (guard.clone(), shown.clone());
     page.connect_load_changed(move |page, event| {
         let to = page.uri().unwrap_or_default().to_string();
         match event {
             LoadEvent::Started => {
-                let (from, mut asked) = (shown.borrow().clone(), next.take());
+                let (from, mut asked) = (now.borrow().clone(), next.take());
                 asked.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
                 let again = asked.iter().any(|(.., again)| *again);
                 // (For the first page of a tab, the address is there.) If the page itself goes
@@ -88,27 +86,17 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
                 }
             }
             LoadEvent::Redirected => {
-                if !g.may_leave(&shown.borrow(), &to, 0, true, false) {
+                if !g.may_leave(&now.borrow(), &to, 0, true, false) {
                     page.stop_loading();
                 }
             }
-            LoadEvent::Committed => *shown.borrow_mut() = to,
             _ => {}
-        }
-    });
-    let last = RefCell::new(String::new());
-    page.connect_uri_notify(move |page| {
-        let now = page.uri().unwrap_or_default().to_string();
-        let before = last.replace(now.clone());
-        // (a new page that loads is reported by the page-load handler)
-        if let (false, Some(visit)) = (page.is_loading(), crate::address_change(&before, &now)) {
-            moved(&now, visit);
         }
     });
     // A window nobody clicked for isn't opened, and a link's new window is a tab.
     page.connect_create(move |page, action| {
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
-        let (from, clicked, link) = (page.uri().unwrap_or_default(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
+        let (from, clicked, link) = (shown.borrow().clone(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
         // No website opens one of WolfLite's own pages. (WebKit doesn't let it get this far.)
         if scheme_linux::is_scheme(&url) && !scheme_linux::shows_own(page) {
             return None;
@@ -120,14 +108,13 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, open_tab: impl Fn(Strin
             }
             return None;
         }
-        Some(script_window(page, url, guard.clone(), open_tab.clone()).upcast())
+        Some(script_window(page, from, url, guard.clone(), open_tab.clone()).upcast())
     });
 }
 
 /// One that a script opens: with a size it is a small window of its own, such as those for
 /// signing in, which talk to the page they came from. Without, it is a tab as well.
-fn script_window(from: &WebView, url: String, guard: Rc<Guard>, open_tab: impl Fn(String) + 'static) -> WebView {
-    let opener = from.uri().unwrap_or_default();
+fn script_window(from: &WebView, opener: String, url: String, guard: Rc<Guard>, open_tab: impl Fn(String) + 'static) -> WebView {
     let page = WebView::with_related_view(from);
     let same = from.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()).map(|w| w.size());
     let window = gtk::Window::new(gtk::WindowType::Toplevel);

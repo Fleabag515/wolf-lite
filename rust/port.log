@@ -1,0 +1,34 @@
+dbus-daemon[32002]: [session uid=0 pid=32002] org.freedesktop.DBus.Error.AccessDenied: Failed to set fd limit to 65536: Operation not permitted
+PASS: 24020 free: a window is there
+PASS: 24020 free: a second start ends well
+PASS: 24020 free: and its address is open in the first
+PASS: 24020 free: a private window opens
+PASS: 24020 free: 11 processes, and none listens on a port
+PASS: 24020 free: nor any of the 5 of the private window
+PASS: 24020 free: nothing is written down about a port
+PASS: 24020 taken: a window is there
+PASS: 24020 taken: a second start ends well
+PASS: 24020 taken: and its address is open in the first
+PASS: 24020 taken: a private window opens
+PASS: 24020 taken: 11 processes, and none listens on a port
+PASS: 24020 taken: nor any of the 5 of the private window
+PASS: 24020 taken: nothing is written down about a port
+PASS: screenshot saved
+PASS: 24020 taken: the other program was not even asked
+PASS: 24020 taken on 127.0.0.1: a window is there
+PASS: 24020 taken on 127.0.0.1: a second start ends well
+PASS: 24020 taken on 127.0.0.1: and its address is open in the first
+PASS: 24020 taken on 127.0.0.1: a private window opens
+PASS: 24020 taken on 127.0.0.1: 11 processes, and none listens on a port
+PASS: 24020 taken on 127.0.0.1: nor any of the 5 of the private window
+PASS: 24020 taken on 127.0.0.1: nothing is written down about a port
+PASS: 24020 taken on 127.0.0.1: the other program was told no address
+PASS: it hangs: a second start says so
+PASS: it hangs: printed too
+PASS: it hangs: the second ends with an error
+PASS: WOLFLITE_PORT and port.json: no port
+rm: cannot remove '/tmp/tmp.zq81AzFo8s/data/port.json': No such file or directory
+PASS: WOLFLITE_TEST_HTTP without WOLFLITE_DATA_DIR: no port
+PASS: and it says why
+PASS: with both it is there (so this test would see one)
+PORT TEST OK

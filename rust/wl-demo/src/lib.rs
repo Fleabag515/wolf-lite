@@ -435,6 +435,9 @@ pub enum ShellCommand {
     ToolbarGone,
 }
 
+/// For so long the address a tab was sent to is shown, if nothing comes of it.
+const GOING_FOR: Duration = Duration::from_secs(20);
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TabInfo {
     pub id: u64,
@@ -456,11 +459,18 @@ pub struct TabInfo {
     /// so its address says nothing about what you are watching.
     #[serde(skip)]
     pub playing: Option<String>,
+    /// A page has come up in it. Until then `url` is only what it was opened with.
+    pub there: bool,
+    /// WolfLite sent it to this address, and `url` is still what you see. (A page can cancel
+    /// that, so this is only ever shown as what it is.)
+    pub going_to: Option<String>,
+    #[serde(skip)]
+    pub going_since: Option<std::time::Instant>,
 }
 
 impl TabInfo {
     fn start_page(id: u64, win: u64, start_url: &str) -> TabInfo {
-        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None }
+        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None, there: false, going_to: None, going_since: None }
     }
     /// The address to show, copy, bookmark and come back to: the video in YouTube's small
     /// player, or else the page.
@@ -473,7 +483,8 @@ impl TabInfo {
     }
     /// This tab, with that address.
     fn shown(&self) -> TabInfo {
-        TabInfo { url: self.address(), ..self.clone() }
+        let still = self.going_since.is_some_and(|t| t.elapsed() < GOING_FOR);
+        TabInfo { url: self.address(), going_to: self.going_to.clone().filter(|_| still), ..self.clone() }
     }
 }
 
@@ -699,7 +710,7 @@ impl Components {
             let win = at as u64 + 1;
             // (a file from before there were several windows only says which one was in front)
             let front = (t.front || again.active == Some(i)) && !open.iter().any(|o| o.win == win && o.active);
-            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None });
+            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None, there: false, going_to: None, going_since: None });
         }
         for win in 1..=windows.len().max(1) as u64 {
             if !open.iter().any(|t| t.win == win && t.active) {
@@ -843,7 +854,7 @@ impl Components {
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None });
+            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None, there: ready.is_some(), going_to: None, going_since: None });
         }
         self.show_tab(id);
         id
@@ -932,7 +943,7 @@ impl Components {
                 // A single tab goes back to its old place, a whole set to the end.
                 let old_place = (n == 1).then(|| tabs.iter().enumerate().filter(|(_, x)| x.win == win).nth(t.at).map(|(i, _)| i)).flatten();
                 let at = old_place.unwrap_or(tabs.len());
-                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None });
+                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None, there: false, going_to: None, going_since: None });
             }
         }
         if let Some(id) = show {
@@ -1009,7 +1020,7 @@ impl Components {
             let (from, url, title, new) = (tabs[i].win, tabs[i].address(), tabs[i].title.clone(), self.new_tab_id());
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
             let at = place(&tabs);
-            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None });
+            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None, there: false, going_to: None, going_since: None });
             (from, new)
         };
         self.show_tab(new);
@@ -1115,7 +1126,18 @@ impl Components {
         }
     }
 
-    /// A tab began loading `url` (`started`), or has loaded it.
+    fn going(&self, tab_id: u64, to: Option<&str>) {
+        if let Some(tab) = self.tabs.lock().unwrap().iter_mut().find(|t| t.id == tab_id) {
+            if to.is_none() && tab.going_to.is_none() {
+                return;
+            }
+            tab.going_to = to.map(str::to_string);
+            tab.going_since = to.map(|_| std::time::Instant::now());
+        }
+        self.touch();
+    }
+
+    /// Another page is in the tab, `url` (`started`), or it has finished loading.
     fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
         // The first page of a tab didn't load, and there is none to go back to (WebKit then
         // says that it has finished, without an address): the tab keeps the one it was
@@ -1131,6 +1153,10 @@ impl Components {
                 title = Some(tab.title.clone());
             }
             tab.url = url.to_string();
+            tab.there = true;
+            if started {
+                tab.going_to = None;
+            }
         }
         if !started && !url.starts_with("chrome-extension:") {
             self.record_visit(url, title.as_deref().unwrap_or(url));
@@ -2269,10 +2295,8 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         "/api/tabs/navigate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
             let url = query_get(&params, "url").unwrap_or("").to_string();
-            let there = comps.tabs.lock().unwrap().iter_mut().find(|t| t.id == id).map(|tab| {
-                tab.url = url.clone();
-                tab.win
-            });
+            // (Its address stays what it is until the page is there: see `tab_goes_to`.)
+            let there = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(|t| t.win);
             if let Some(there) = there {
                 comps.tell(there, ShellCommand::NavigateTab { tab_id: id, url });
             }
@@ -3016,6 +3040,15 @@ impl ServerHandle {
     pub fn page_loads(&self, tab_id: u64, url: &str, started: bool) {
         self.comps.page_loads(tab_id, url, started);
         self.comps.touch();
+    }
+    /// The shell sends a tab to this address now. What is in the tab stays there until
+    /// `page_loads` says otherwise, and may see to it that it does.
+    pub fn tab_goes_to(&self, tab_id: u64, url: &str) {
+        self.comps.going(tab_id, Some(url));
+    }
+    /// The tab isn't on the way to anywhere (any more).
+    pub fn tab_settled(&self, tab_id: u64) {
+        self.comps.going(tab_id, None);
     }
     pub fn page_title(&self, tab_id: u64, title: &str) {
         self.comps.page_says(tab_id, title, None);
@@ -3947,6 +3980,36 @@ pub(crate) mod tests {
         // Websites can't.
         let r = request(port, &format!("GET /api/tabs/move?win=1&id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn a_tab_keeps_the_address_of_its_page_until_another_one_is_there() {
+        let _turn = tabs::tests::turn();
+        let server = no_port(None);
+        let ask = |p: &str| json_of(&server.answer(&Request::new(p)));
+        let id = ask("/api/tabs/new?url=https%3A%2F%2Fevil.test%2F")["tab_id"].as_u64().unwrap();
+        let tab = || ask(&format!("/api/tabs?id={id}"))["tabs"][0].clone();
+        let shows = |url: &str, to: Option<&str>| assert_eq!((tab()["url"].as_str(), tab()["going_to"].as_str()), (Some(url), to));
+        assert_eq!(tab()["there"], false);
+        server.page_loads(id, "https://evil.test/", true);
+        assert_eq!(tab()["there"], true);
+        ask(&format!("/api/tabs/navigate?id={id}&url=https%3A%2F%2Fbank.test%2F"));
+        shows("https://evil.test/", None);
+        server.tab_goes_to(id, "https://bank.test/");
+        shows("https://evil.test/", Some("https://bank.test/"));
+        // The page before it has loaded, or changes its address: it is still that one.
+        server.page_loads(id, "https://evil.test/x", false);
+        shows("https://evil.test/x", Some("https://bank.test/"));
+        server.tab_settled(id);
+        shows("https://evil.test/x", None);
+        server.tab_goes_to(id, "https://bank.test/");
+        server.page_loads(id, "https://bank.test/", true);
+        shows("https://bank.test/", None);
+        // Not for good, if nothing says how it ended.
+        server.tab_goes_to(id, "https://other.test/");
+        let long_ago = std::time::Instant::now().checked_sub(GOING_FOR);
+        server.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == id).for_each(|t| t.going_since = long_ago);
+        shows("https://bank.test/", None);
     }
 
     #[test]
