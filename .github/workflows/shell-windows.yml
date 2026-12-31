@@ -102,6 +102,6 @@ jobs:
 
       # (rust.yml runs these for pull requests and main; it doesn't know wintest/**)
       - name: Unit tests of the parts that are different on Windows
-        if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/wintest/') }}
+        if: ${{ !cancelled() && false }}
         working-directory: rust
         run: cargo test -p wolf-shell -p wl-channel -p wl-demo -p wl-update

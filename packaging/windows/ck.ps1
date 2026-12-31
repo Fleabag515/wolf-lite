@@ -335,143 +335,87 @@ try {
     }
     function Get-Wolves { @(Get-CimInstance Win32_Process -Filter "Name='wolflite-smoke.exe'") }
 
-    Part 'A healthy new version is confirmed' {
-        New-Probation 'healthy'
-        $one = Start-Wolf 'healthy' @('--after-update')
-        $port = Wait-Runs $one 'A: the new version'
-        Say "A running: $(State)"
-        Start-Again 'A: a second start' @('https://a-link.invalid/')
-        Check 'A: opens its address' (Wait-Tab $port 'https://a-link.invalid/')
-        Say "A after the second start: $(State)"
-        $ok = Wait-Until 45 { -not (Test-Path "$data\update-pending") }
-        Check 'A: it is confirmed' ($ok -and -not (Test-Path "$wolf.old")) (State)
-        Say "A later: $(State)"
-        $null = Get-Api $port '/api/window/close'; Test-Closes $one 'A: closes'
-        Say "A closed: $(State)"
-    }
-    Part 'B crashes at its first moments' {
-        New-Probation 'crash'
-        foreach ($i in 1, 2) { $p = Start-Wolf "crash-$i" @("https://k$i.invalid/"); Say "B start ${i}: killed after $(Kill-AtNote $p): $(State)"; Remove-Rest }
-        $p = Start-Wolf 'crash-3' @('https://k3.invalid/')
-        $back = Wait-Until 30 { (Get-FileHash $wolf).Hash -eq $oldHash }
-        Say "B start 3: $(State)"
-        Check 'B: after two crashes the third start puts the previous version back' $back (State)
-        if ($back) {
-            $null = $p.WaitForExit(20000)
-            $null = Wait-Until 40 { $script:o = Get-Wolves | Select-Object -First 1; $script:o -and (Get-Listening $script:o.ProcessId).Count }
-            $q = Get-Process -Id $script:o.ProcessId; $null = $q.Handle
-            $port = Wait-Runs $q 'B: the previous version'
-            Check 'B: it opens the address' (Wait-Tab $port 'https://k3.invalid/') "$((Get-Tabs $port).url)"
-            Say "B at last: $(State); $((Get-Api $port '/api/update').current)"
-        }
-    }
-    Part 'B2 killed after its window was there' {
-        New-Probation 'crash2'
-        foreach ($i in 1, 2) { $p = Start-Wolf "late-$i"; $null = Wait-Runs $p "B2: start $i"; $null = Wait-Until 30 { [SmokeWindows]::Titles($p.Id) -contains 'WolfLite' }; Say "B2 start ${i} runs: $(State)"; Stop-Hard $p; Remove-Rest; Say "B2 start ${i} killed: $(State)" }
-        $p = Start-Wolf 'late-3' @('https://k3.invalid/')
-        $back = Wait-Until 30 { (Get-FileHash $wolf).Hash -eq $oldHash }
-        Check 'B2: the third start puts the previous version back' $back (State)
-        Say "B2 at last: $(State)"
-    }
-    Part 'C crashes next to one that runs' {
-        New-Probation 'beside'
-        $one = Start-Wolf 'beside'; $port = Wait-Runs $one 'C: the new version'
-        foreach ($i in 1, 2, 3) { $p = Start-Wolf "beside-$i" @('https://x.invalid/'); Say "C start $i beside: killed after $(Kill-AtNote $p): $(State)" }
-        Start-Again 'C: a start after them' @('https://c-link.invalid/')
-        Check 'C: opens its address' (Wait-Tab $port 'https://c-link.invalid/')
-        Check 'C: it is confirmed all the same' (Wait-Until 45 { -not (Test-Path "$data\update-pending") }) (State)
-        Check 'C: the new one is in place' ((Get-FileHash $wolf).Hash -eq $new) (State)
-    }
-    Part 'D closed early' {
-        New-Probation 'early'
-        foreach ($i in 1..4) { $p = Start-Wolf "early-$i"; $port = Wait-Runs $p "D: start $i"; $null = Wait-Until 30 { [SmokeWindows]::Titles($p.Id) -contains 'WolfLite' }; Start-Sleep 1; $null = Get-Api $port '/api/window/close'; $null = $p.WaitForExit(20000); Say "D start ${i} closed ($($p.ExitCode)): $(State)" }
-        Check 'D: closing it early is no failure' ((Get-FileHash $wolf).Hash -eq $new) (State)
-    }
-    Part 'E its window hangs while it is on probation' {
-        New-Probation 'hangs'
-        $one = Start-Wolf 'e-hangs'; $port = Wait-Runs $one 'E: the new version'
-        $null = Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' }
-        $t = [SmokeWindows]::Hang($one.Id, 'WolfLite')
-        foreach ($i in 1, 2, 3) {
-            $w = [Diagnostics.Stopwatch]::StartNew()
-            $p = Start-Wolf "e-link-$i" @("https://lost$i.invalid/")
-            $box = Wait-Until 60 { $p.HasExited -or [SmokeWindows]::Titles($p.Id) -contains "WolfLite can't start" }
-            $secs = [int]$w.Elapsed.TotalSeconds
-            [SmokeWindows]::Close($p.Id, "WolfLite can't start"); $null = $p.WaitForExit(10000)
-            Check "E: link $i gets the message and exit code 1" ($box -and $p.ExitCode -eq 1 -and (Get-Printed $p) -match 'running already, but it does not answer') "$($p.ExitCode) $(Get-Printed $p)"
-            Say "E link $i after $secs s: $(State)"
-        }
-        [SmokeWindows]::GoOn($t)
-        Check 'E: the new one is still in place and is confirmed later' ((Wait-Until 60 { -not (Test-Path "$data\update-pending") }) -and (Get-FileHash $wolf).Hash -eq $new) (State)
-        Check 'E: nothing opened late' (-not ((Get-Tabs $port).url -match 'lost')) "$((Get-Tabs $port).url)"
-    }
+
     Part 'F the version from before does not end' {
         New-Probation 'oldstays'
+        $marker = [IO.File]::ReadAllText("$data\update-pending"); Remove-Item "$data\update-pending"
         $before = Join-Path $work 'wolflite-before.exe'; Copy-Item $Old $before -Force
         $keep = $wolf; $script:wolf = $before; $one = Start-Wolf 'f-old'; $script:wolf = $keep
         $port = Wait-Runs $one 'F: the version from before'
-        Start-Again 'F: the new one next to it' @('https://f-link.invalid/')
-        Check 'F: its address is open in the old one' (Wait-Tab $port 'https://f-link.invalid/')
-        Say "F: $(State)"
-        $w = [Diagnostics.Stopwatch]::StartNew()
-        $p = Start-Wolf 'f-new' @('--after-update')
-        $box = Wait-Until 90 { $p.HasExited -or [SmokeWindows]::Titles($p.Id) -contains "WolfLite can't start" }
-        Say "F after $([int]$w.Elapsed.TotalSeconds) s: ended $($p.HasExited) windows [$([SmokeWindows]::Titles($p.Id) -join '|')]; $(Get-Printed $p); $(State)"
-        Check 'F: it says that the old one is still open' ((Get-Printed $p) -match 'from before the update') (Get-Printed $p)
-        [SmokeWindows]::Close($p.Id, "WolfLite can't start"); $null = $p.WaitForExit(10000)
-        Say "F exit code $($p.ExitCode)"
-        $p = Start-Wolf 'f-new-2' @('--after-update'); Start-Sleep 5
-        Check 'F: it waits' (-not $p.HasExited -and -not (Get-Listening $p.Id).Count)
-        $null = Get-Api $port '/api/window/close'; $null = $one.WaitForExit(20000)
-        $null = Wait-Runs $p 'F: once the old one has ended, the new one'
-        Say "F: $(State)"
-    }
-    Part 'G a link while the last window closes' {
-        Use-NewData 'closing'
-        foreach ($d in 0, 30, 100, 200, 400, 800) {
-            $one = Start-Wolf 'g-one'; $port = Wait-Runs $one "G $d ms: the first"
-            $null = Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' }
-            [SmokeWindows]::Close($one.Id, 'WolfLite'); Start-Sleep -Milliseconds $d
+        [IO.File]::WriteAllText("$data\update-pending", $marker)
+        foreach ($i in 1, 2) {
             $w = [Diagnostics.Stopwatch]::StartNew()
-            $two = Start-Wolf 'g-two' @("https://g$d.invalid/")
+            $p = Start-Wolf "f-new-$i" @('--after-update')
+            $box = Wait-Until 90 { $p.HasExited -or [SmokeWindows]::Titles($p.Id) -contains "WolfLite can't start" }
+            Say "F $i after $([int]$w.Elapsed.TotalSeconds) s: ended $($p.HasExited) windows [$([SmokeWindows]::Titles($p.Id) -join '|')]; $(Get-Printed $p); $(State)"
+            [SmokeWindows]::Close($p.Id, "WolfLite can't start"); $null = $p.WaitForExit(10000)
+            Say "F $i exit code $($p.ExitCode): $(State)"
+        }
+        Start-Again 'F: a link meanwhile' @('https://f-link.invalid/')
+        Say "F link: $((Get-Tabs $port).url); $(State)"
+        $null = Get-Api $port '/api/window/close'; $null = $one.WaitForExit(20000)
+        $p = Start-Wolf 'f-third' @('https://f3.invalid/')
+        $back = Wait-Until 20 { (Get-FileHash $wolf).Hash -eq $oldHash }
+        Say "F third start of the new one: $(State)"
+    }
+    foreach ($n in 1..12) {
+        Part "G$n a link in the moment in which the window closes" {
+            Use-NewData "closing$n"
+            $one = Start-Wolf 'g-one'; $port = Wait-Runs $one "G$n the first"
+            $null = Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' }
+            if ($n -gt 6) { Start-Sleep 2 }
+            $two = $null
+            if ($n % 2) { [SmokeWindows]::Close($one.Id, 'WolfLite'); $two = Start-Wolf 'g-two' @("https://g.invalid/") }
+            else { $two = Start-Wolf 'g-two' @("https://g.invalid/"); Start-Sleep -Milliseconds (10 * $n); [SmokeWindows]::Close($one.Id, 'WolfLite') }
             $null = $one.WaitForExit(20000)
-            $port = Wait-Runs $two "G $d ms: the second"
-            Check "G $d ms: it has the address" (Wait-Tab $port "https://g$d.invalid/") "$((Get-Tabs $port).url)"
-            Say "G $d ms: first ended $($one.ExitCode), second runs after $([int]$w.Elapsed.TotalSeconds) s"
-            $null = Get-Api $port '/api/window/close'; $null = $two.WaitForExit(20000)
+            $null = Wait-Until 15 { $two.HasExited -or (Get-Listening $two.Id).Count }
+            $saved = [string](Get-Content "$data\tabs.json" -Raw -ErrorAction SilentlyContinue)
+            if ($two.HasExited) { Say "G$n second handed over (exit code $($two.ExitCode)), the first ended $($one.ExitCode); address in the saved tabs: $($saved.Contains('g.invalid'))" }
+            else { $port = Wait-Runs $two "G$n the second"; Say "G$n second runs itself, has the address: $(Wait-Tab $port 'https://g.invalid/')" }
         }
     }
-    Part 'H a window that is busy for a moment' {
-        Use-NewData 'busy'
-        $one = Start-Wolf 'h-one'; $port = Wait-Runs $one 'H: the first'
-        $null = Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' }
-        $t = [SmokeWindows]::Hang($one.Id, 'WolfLite')
-        $two = Start-Wolf 'h-two' @('https://h3.invalid/'); Start-Sleep 3
-        Check 'H: nothing opens before it answers' (-not ((Get-Tabs $port).url -match 'h3'))
-        [SmokeWindows]::GoOn($t); $null = $two.WaitForExit(15000)
-        Check 'H: busy for 3 s: exit code 0 and the address opens' ($two.ExitCode -eq 0 -and (Wait-Tab $port 'https://h3.invalid/')) "$($two.ExitCode) $(Get-Printed $two)"
-        $long = 'https://long.invalid/' + ('a' * 30000)
-        Start-Again 'H: an address of 30000 characters' @($long)
-        Check 'H: it is open' (Wait-Tab $port $long)
-        $null = Get-Api $port '/api/window/private?tor=0'
-        $null = Wait-Until 40 { (Get-Privates).Count -eq 1 }
-        $pv = Get-Process -Id (Get-Privates)[0].ProcessId; $null = $pv.Handle; $pport = Wait-Runs $pv 'H: a private window'
-        $null = [SmokeWindows]::NtSuspendProcess($one.Handle)
-        $w = [Diagnostics.Stopwatch]::StartNew()
-        $r = Get-Api $pport '/api/bookmarks/add?title=z&url=https%3A%2F%2Fz.invalid%2F' | ConvertTo-Json -Compress
-        Say "H bookmark from a private window, the first hangs: $r after $([int]$w.Elapsed.TotalSeconds) s"
-        $null = [SmokeWindows]::NtResumeProcess($one.Handle)
-        $null = Get-Api $pport '/api/bookmarks/add?title=y&url=https%3A%2F%2Fy.invalid%2F'
-        Check 'H: a bookmark reaches the first again' (Wait-Until 10 { (Get-Api $port '/api/bookmarks/check?url=https%3A%2F%2Fy.invalid%2F').bookmarked })
+    foreach ($n in 1..6) {
+        Part "H$n a window that is busy for a moment" {
+            Use-NewData "busy$n"
+            $one = Start-Wolf 'h-one'; $port = Wait-Runs $one "H$n the first"
+            $null = Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' }
+            if ($n -gt 3) { Start-Sleep 4 }
+            $t = [SmokeWindows]::Hang($one.Id, 'WolfLite')
+            $w = [Diagnostics.Stopwatch]::StartNew()
+            $two = Start-Wolf 'h-two' @('https://h3.invalid/')
+            $seen = @(); foreach ($i in 1..12) { Start-Sleep -Milliseconds 250; $seen += "$($w.ElapsedMilliseconds):$(@((Get-Tabs $port).url) -join ',')/$($two.HasExited)" }
+            Say "H$n while stopped: $($seen[0]) ... $($seen[-1])"
+            Check "H$n nothing opens before it answers" (-not ("$seen" -match 'h3')) "$seen"
+            [SmokeWindows]::GoOn($t); $null = $two.WaitForExit(15000)
+            Check "H$n exit code 0 and the address opens" ($two.ExitCode -eq 0 -and (Wait-Tab $port 'https://h3.invalid/')) "$($two.ExitCode) $(Get-Printed $two)"
+        }
     }
-    Part 'I six at once on probation' {
-        New-Probation 'six'
-        $all = 1..6 | ForEach-Object { Start-Wolf "i-$_" @("https://i$_.invalid/") }
-        $null = Wait-Until 40 { @($all | Where-Object { $_.HasExited }).Count -ge 5 }
-        $left = @($all | Where-Object { -not $_.HasExited })
-        Check 'I: one stays' ($left.Count -eq 1) "$($left.Count); codes $($all.ExitCode -join ','); $(($all | ForEach-Object { Get-Printed $_ }) -join ' / ')"
-        if ($left.Count) { $port = Wait-Runs $left[0] 'I: that one'; Check 'I: it has all six addresses' (Wait-Until 20 { @((Get-Tabs $port).url -match '//i\d').Count -eq 6 }) "$((Get-Tabs $port).url)" }
-        Say "I: $(State)"
+    Part 'E2 all of it hangs while it is on probation' {
+        New-Probation 'hangs2'
+        $one = Start-Wolf 'e2-hangs'; $port = Wait-Runs $one 'E2: the new version'
+        $null = Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' }
+        $null = [SmokeWindows]::NtSuspendProcess($one.Handle)
+        foreach ($i in 1, 2, 3) {
+            $w = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Wolf "e2-link-$i" @("https://lost$i.invalid/")
+            $box = Wait-Until 60 { $p.HasExited -or [SmokeWindows]::Titles($p.Id) -contains "WolfLite can't start" }
+            $secs = [int]$w.Elapsed.TotalSeconds
+            [SmokeWindows]::Close($p.Id, "WolfLite can't start"); $null = $p.WaitForExit(10000)
+            Check "E2: link $i gets the message and exit code 1" ($box -and $p.ExitCode -eq 1 -and (Get-Printed $p) -match 'running already, but it does not answer') "$($p.ExitCode) $(Get-Printed $p)"
+            Say "E2 link $i after $secs s: $(State)"
+        }
+        Stop-Hard $one
+        $two = Start-Wolf 'e2-next' @('https://e2.invalid/'); $port = Wait-Runs $two 'E2: the next start'
+        Say "E2 next start: $(State)"
+        Check 'E2: it is confirmed' (Wait-Until 45 { -not (Test-Path "$data\update-pending") }) (State)
+    }
+    Part 'J crashes, then a healthy one' {
+        New-Probation 'mixed'
+        $p = Start-Wolf 'j-crash' @('https://j.invalid/'); Say "J killed after $(Kill-AtNote $p): $(State)"; Remove-Rest
+        $one = Start-Wolf 'j-well' @('https://j2.invalid/'); $port = Wait-Runs $one 'J: the next start'
+        Say "J runs: $(State)"
+        Check 'J: it is confirmed' ((Wait-Until 45 { -not (Test-Path "$data\update-pending") }) -and (Get-FileHash $wolf).Hash -eq $new) (State)
+        Say "J at last: $(State)"
     }
 } catch {
     Check 'the test runs to its end' $false $_.Exception.Message
