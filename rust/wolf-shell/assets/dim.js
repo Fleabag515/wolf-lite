@@ -396,11 +396,12 @@
   }
   // WebKitGTK draws a <select> in white, whatever its background is. So it is drawn here: with an
   // arrow, and as much space around the text (5px, and 16px for the arrow) that it keeps its size.
-  // One that the site made too low for that gets no space above and below: the text would be cut
-  // off, and is in the middle without it.
+  // One that the site made too low for that gets only the space there is above and below: with more
+  // the text would be cut off.
   function drawnMenu(el, cs) {
     var pad = function (s) { return parseFloat(settled(el, cs, "padding-" + s)) || 0; };
-    var rtl = cs.direction === "rtl", high = el.clientHeight - pad("top") - pad("bottom") < lineHeight(cs.font) + 9 ? 0 : 5, more = { top: high, right: rtl ? 5 : 21, bottom: high, left: rtl ? 21 : 5 };
+    var rtl = cs.direction === "rtl", room = (el.clientHeight - pad("top") - pad("bottom") - lineHeight(cs.font)) / 2;
+    var high = room > 4.5 ? 5 : Math.max(0, room), more = { top: high, right: rtl ? 5 : 21, bottom: high, left: rtl ? 21 : 5 };
     return "appearance:none!important;line-height:normal!important;background-image:conic-gradient(from -45deg at 50% 100%,currentcolor 90deg,transparent 0)!important;background-size:10px 5px!important;background-repeat:no-repeat!important;background-position:" + (rtl ? "left" : "right") + " 8px center!important;"
       + Object.keys(more).map(function (s) { return "padding-" + s + ":" + (pad(s) + more[s]) + "px!important;"; }).join("");
   }
