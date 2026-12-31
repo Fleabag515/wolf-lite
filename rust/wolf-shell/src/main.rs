@@ -189,34 +189,46 @@ fn private_dir(window: u32, tor: bool) -> std::path::PathBuf {
     memory.unwrap_or_else(wl_demo::data_dir).join(format!("{PRIVATE_WINDOW}{window}"))
 }
 
-/// Has WebKit keep a private window's cache in the folder that goes with the window. (wry only
-/// says where the rest goes, so it would be in the user's cache folder, on disk, for good.)
-/// To be called before any thread is started and before anything asks GLib for that folder:
-/// GLib remembers its first answer, and WebKit asks GLib. The variable is then put back, so that
-/// what else asks for it (fonts, video plug-ins, programs started from here) finds its usual cache.
+/// Has WebKit keep a private window's cache, and its list of the sites that want encryption
+/// (HSTS), in the folder that goes with the window. (wry only says where the rest goes, so these
+/// would be in the user's folders, on disk, for good, and all windows would share them.)
+/// To be called before any thread is started and before anything asks GLib for these folders:
+/// GLib remembers its first answer, and WebKit asks GLib. The variables are then put back, so that
+/// what else asks for them (fonts, video plug-ins, programs started from here) finds the usual ones.
 #[cfg(target_os = "linux")]
-fn cache_in_memory() {
-    const NAME: &str = "XDG_CACHE_HOME";
-    let usual = std::env::var_os(NAME);
-    std::env::set_var(NAME, engine_dir(true).join("cache"));
-    gtk::glib::user_cache_dir();
-    match usual {
-        Some(dir) => std::env::set_var(NAME, dir),
-        None => std::env::remove_var(NAME),
+fn engine_files_in_memory() {
+    let ask: [(&str, &str, fn() -> std::path::PathBuf); 2] = [("XDG_CACHE_HOME", "cache", gtk::glib::user_cache_dir), ("XDG_DATA_HOME", "share", gtk::glib::user_data_dir)];
+    for (name, folder, glib_asks) in ask {
+        let usual = std::env::var_os(name);
+        std::env::set_var(name, engine_dir(true).join(folder));
+        glib_asks();
+        match usual {
+            Some(dir) => std::env::set_var(name, dir),
+            None => std::env::remove_var(name),
+        }
     }
 }
 
-/// Up to version 0.4.2 private windows had the same cache as the others. What they left there
-/// can't be told apart, so all of it goes, once. (To be called before the web engine starts.)
+/// Up to version 0.4.2 private windows had the same cache and the same list of sites that want
+/// encryption as the others. What they left there can't be told apart, so all of it goes, once.
+/// (To be called before the web engine starts.)
 #[cfg(target_os = "linux")]
-fn drop_shared_cache() {
+fn drop_what_was_shared() {
     let done = wl_demo::data_dir().join("cache-was-shared");
-    // (a test run with its own data folder leaves the user's cache alone)
-    let not_ours = std::env::var_os("WOLFLITE_DATA_DIR").is_some() && std::env::var_os("XDG_CACHE_HOME").is_none();
+    // (a test run with its own data folder leaves the user's files alone)
+    let not_ours = std::env::var_os("WOLFLITE_DATA_DIR").is_some() && ["XDG_CACHE_HOME", "XDG_DATA_HOME"].iter().any(|v| std::env::var_os(v).is_none());
     let Some(name) = gtk::glib::prgname().filter(|n| !n.is_empty() && !not_ours && !done.exists()) else { return };
     let cache = gtk::glib::user_cache_dir().join(name.as_str());
-    let gone = ["WebKitCache", "CacheStorage"].map(|d| cache.join(d)).iter().all(|d| std::fs::remove_dir_all(d).is_ok() || !d.exists());
-    if gone {
+    let sites = gtk::glib::user_data_dir().join(name.as_str());
+    for d in ["WebKitCache", "CacheStorage"] {
+        let _ = std::fs::remove_dir_all(cache.join(d));
+    }
+    // (the last two are SQLite's)
+    let files = ["", "-wal", "-shm"].map(|end| sites.join(format!("hsts-storage.sqlite{end}")));
+    for f in &files {
+        let _ = std::fs::remove_file(f);
+    }
+    if !files.iter().chain(&[cache.join("WebKitCache"), cache.join("CacheStorage")]).any(|f| f.exists()) {
         let _ = wl_demo::write_atomic(&done, b"");
     }
 }
@@ -472,7 +484,7 @@ fn main() {
     }
     if private {
         #[cfg(target_os = "linux")]
-        cache_in_memory();
+        engine_files_in_memory();
         wl_demo::go_private(opened_from, opener_channel);
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
@@ -586,7 +598,7 @@ fn main() {
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
     #[cfg(target_os = "linux")]
     if !private {
-        drop_shared_cache();
+        drop_what_was_shared();
     }
     let web_context = std::rc::Rc::new(std::cell::RefCell::new(wry::WebContext::new(Some(engine_dir(private)))));
     let tell = event_loop.create_proxy();
