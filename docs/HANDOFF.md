@@ -344,21 +344,21 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 ## 8b. Windows: tested by starting it
 
 `.github/workflows/shell-windows.yml` builds the release program on `windows-latest`, starts it
-and drives it, then installs and uninstalls it. It runs for pull requests, for main, and for any
-branch that is pushed to `wintest/NAME` (`git push origin HEAD:refs/heads/wintest/NAME`), which
+and drives it, then installs and uninstalls it. It runs for pull requests that change `rust/`,
+`packaging/windows/` or the workflow, for main, and for any branch that is pushed to `wintest/NAME` (`git push origin HEAD:refs/heads/wintest/NAME`), which
 is the way to get a Windows run without having Windows. What the program printed, its small data
 files and pictures of the desktop are the artifact `windows-smoke`, also when a check fails.
 
 | `packaging/windows/` | What it tests |
 |---|---|
-| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
-| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); the first window lies on the screen with all of it; no web engine; a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
+| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing a newer one over an open WolfLite, also in 32-bit PowerShell and with a WolfLite that has another file name open; uninstalling. Port 8090 is taken meanwhile |
 
 - Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
   message and waits for somebody to close it. An automatic test has to expect that.
 - `WOLFLITE_SLOW_START=SECONDS` puts off the first window, for tests. It only works together with
   `WOLFLITE_PORT`.
-- `release-shell.yml` has a shorter start-up test of its own.
+- `release-shell.yml` runs both scripts too, before it makes a draft release.
 - **One engine per folder.** WebView2 refuses to start (0x8007139F) in a folder in which it
   runs already if any of its switches differ. All private windows share a folder, so nothing in
   `engine()` (`main.rs`) may depend on the window or its port.

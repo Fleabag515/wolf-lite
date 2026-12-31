@@ -136,9 +136,12 @@ function Test-WolfLiteWebView2 {
 }
 
 # Is WolfLite running, from this folder or another? (Not by its port: another program can have
-# 8090, and then WolfLite uses another one.) A process of another user has no Path here.
+# 8090, and then WolfLite uses another one.) A second download is called "WolfLite (1).exe".
+# Others who are signed in have a session of their own. (Not by Path: 32-bit PowerShell can't
+# read that of a 64-bit program.)
 function Test-WolfLiteOpen {
-    [bool](Get-Process -Name WolfLite -ErrorAction SilentlyContinue | Where-Object { $_.Path })
+    $session = (Get-Process -Id $PID).SessionId
+    [bool](Get-Process -Name 'WolfLite*', 'wolf-shell*' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
 }
 
 function Get-WolfLiteUninstaller {

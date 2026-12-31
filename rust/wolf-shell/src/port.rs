@@ -343,10 +343,23 @@ fn reason(why: &io::Error, asked_for: Option<u16>) -> String {
 /// Says why WolfLite can't start, in a window too (started from a menu, nobody sees what it
 /// prints), and ends it.
 pub fn give_up(why: &io::Error) -> ! {
-    let text = reason(why, asked_for());
+    end_with(&reason(why, asked_for()))
+}
+
+/// The same when the window can't be made, which most often is the web engine's doing.
+pub fn no_window(why: &str) -> ! {
+    let engine = if cfg!(windows) {
+        "It shows web pages with Microsoft Edge WebView2, which may be missing or damaged. You can get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+    } else {
+        "Restarting the computer may help."
+    };
+    end_with(&format!("WolfLite could not open its window.\n\n{engine}\n\n({why})"))
+}
+
+fn end_with(text: &str) -> ! {
     eprintln!("WolfLite can't start: {text}");
     if !crate::is_hidden() {
-        show(&text);
+        show(text);
     }
     std::process::exit(1)
 }
