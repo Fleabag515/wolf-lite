@@ -417,8 +417,14 @@ pub fn confirm_healthy(data_dir: &Path, binary: &Path) {
 
 /// Start `binary` detached from this process (it survives us exiting).
 pub fn spawn_detached(binary: &Path, args: &[&str]) -> std::io::Result<()> {
+    spawn_detached_with(binary, args, &[])
+}
+
+/// The same with something in its environment. Every user of the computer can read the command
+/// line of a program, but only its own user can read that.
+pub fn spawn_detached_with(binary: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(binary);
-    cmd.args(args);
+    cmd.args(args).envs(env.iter().copied());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

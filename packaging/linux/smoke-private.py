@@ -2,7 +2,8 @@
 """Headless test of what private windows leave behind, and of what they get to see: nothing of a site is on
 disk once one has closed or was killed, and none is shown what another window has stored. Also after an
 update has replaced the program. And of windows that go through Tor (played by a small stand-in): nothing
-gets out but through the Tor that WolfLite has started, and nothing unencrypted.
+gets out but through the Tor that WolfLite has started, and nothing unencrypted. A private window changes none
+of the files of the other windows, and the address it opens isn't on its command line for others to read.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-private.py <path-to-wolf-shell>
@@ -372,6 +373,92 @@ def only_through_tor():
     quiet()
 
 
+def harms_nothing():
+    """The page Settings, and all else that can be changed or cleared, in a private window: the history, tabs
+    and settings of the other windows stay as they are."""
+    def files():
+        return {f: open(f"{DATA}/{f}", "rb").read() for f in os.listdir(DATA) if f.endswith(".json")}
+    name = new()
+    normal = Window(f"{W}/{name}")
+    until(lambda: name in stored, 90)
+    normal.api("/api/dim/set?on=1&strength=20")
+    normal.close()
+    quiet()
+    open(DATA + "/imported-history.json", "w").write(json.dumps([{"title": "Imported", "url": "https://old.test/", "ts": 5}]))
+    before = files()
+    check("there are a history, tabs and settings", name.encode() in before.get("history.json", b"") and "tabs.json" in before and "settings.json" in before, list(before))
+    differ = lambda: [f for f in before.keys() | files().keys() if before.get(f) != files().get(f)]
+
+    w = Window("--private-window")
+    until(lambda: w.api("/api/tabs").get("tabs"))
+    w.api("/api/tabs/new?url=" + quote("wolf://localhost/settings", safe=""))
+    check("the page Settings opens in a private window", until(lambda: any("settings" in t["title"].lower() for t in w.api("/api/tabs").get("tabs") or [])), w.api("/api/tabs"))
+    until(differ, 5)  # (it asks for all settings when it has loaded)
+    check("and changes no file", not differ(), differ())
+    for path in ("/api/tabs/setting", "/api/tabs/setting/set?remember=0", "/api/history/clear", "/api/dim/set?on=0", "/api/theme/set?to=dark", "/api/popups/set?on=0"):
+        w.api(path)
+        check(f"{path} neither", not differ(), differ())
+    for path in ("/api/import/run?id=none", "/api/update/apply", "/api/start-menu/set?on=0"):
+        check(f"{path} is not for a private window", "normal window" in (w.api(path).get("error") or ""))
+    w.close()
+    quiet()
+    check("nor does closing it", not differ(), differ())
+
+    normal = Window()
+    check("the next normal window still has the history", until(lambda: name in json.dumps(normal.api("/api/history"))), normal.api("/api/history"))
+    kept = lambda: [f for f in ("history.json", "tabs.json") if os.path.exists(f"{DATA}/{f}")]
+    normal.api("/api/tabs/setting/set?remember=0")
+    check("switched off in a normal window, history and tabs are deleted", not kept(), kept())
+    normal.api("/api/tabs/setting/set?remember=1")
+    normal.close()
+    quiet()
+    shutil.rmtree(DATA + "/webview", ignore_errors=True)
+    for f in files():
+        os.remove(f"{DATA}/{f}")
+
+
+def told_to_all(name):
+    """The programs with this on their command line, which every user of the computer can read."""
+    out = []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if name.encode() in (c := open(f"/proc/{p}/cmdline", "rb").read()):
+                out.append(c)
+        except OSError:
+            pass
+    return out
+
+
+def addresses():
+    normal = Window()
+    until(lambda: normal.api("/api/tabs").get("tabs"))
+    for tor, host in ((0, f"127.0.0.1:{SITE}"), (1, new() + ".onion")):
+        what, name = "Tor" if tor else "private", new()
+        w = normal.private(f"http://{host}/{name}?token={name}", tor=tor)
+        check(f"a {what} window opens its address", until(lambda: name in stored or asked(f"token={name}"), 90), w.api("/api/tabs"))
+        check("which is on no command line", not told_to_all(name), told_to_all(name))
+        inherited = [c for p, c in ours().items() if p != w.pid and name.encode() in open(f"/proc/{p}/environ", "rb").read()]
+        check("and not passed on to other programs", not inherited, inherited)
+        again = new()
+        two = w.private(f"http://{host}/{again}", tor=tor)
+        check("nor is that of one opened from it", until(lambda: again in stored, 90) and not told_to_all(again) and not told_to_all(name), told_to_all(again))
+        two.close()
+        w.close()
+    name, before = new(), set(ours())
+    typed = subprocess.run([BIN, "--private-window", f"{W}/{name}"], env=base, timeout=90, capture_output=True)
+    check("typed by hand while WolfLite runs, --private-window ADDRESS opens it", typed.returncode == 0 and until(lambda: name in stored, 90), typed)
+    check("and then it is on no command line", not told_to_all(name), told_to_all(name))
+    w = Window(pid=next(p for p, c in ours().items() if p not in before and c.startswith(BIN + " --private ")))
+    w.close()
+    # (a version that is still running after an update has the address there)
+    name = new()
+    w = Window("--private", str(PORT), f"{W}/{name}")
+    check("the way older versions say it still works", until(lambda: name in stored, 90), w.api("/api/tabs"))
+    w.close()
+    normal.close()
+    quiet()
+
+
 def https():
     """The list of sites that want encryption has no names of sites that private windows went to. It is for
     names only, and only of sites with a good certificate: so the window runs where this test's own authority
@@ -521,6 +608,12 @@ try:
     normal.close()
     shutil.copy2(sys.argv[1], BIN)
     quiet()
+
+    print("-- harms nothing")
+    harms_nothing()
+
+    print("-- the address to open")
+    addresses()
 
     print("-- https")
     https()

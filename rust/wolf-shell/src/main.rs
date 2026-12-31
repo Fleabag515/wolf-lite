@@ -398,14 +398,21 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
     }
 }
 
+/// In the environment of a private window that another window opens: the address to show. Not on
+/// its command line, which every user of the computer can read for as long as it runs.
+const OPEN: &str = "WOLFLITE_OPEN";
+
 fn main() {
+    let to_open = std::env::var(OPEN).ok();
+    std::env::remove_var(OPEN); // (not for the programs that this one starts)
     // (asked now, because later there may be another file, or none, in the program's place)
     let _ = wl_update::running_binary();
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
-    // `--private PORT URL`: opened from the WolfLite on PORT (URL may be empty). With `--tor`
+    // `--private PORT`: opened from the WolfLite on PORT, to show the address in OPEN. (A version
+    // that still runs after an update puts it here: `--private PORT URL`.) With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
     // `--opener-channel NAME` and `--instead-channel NAME` say how to talk to those two; a
     // version that has no channels leaves them out, and then it goes over the ports.
@@ -518,7 +525,7 @@ fn main() {
         }
     } else {
         prepare_private(&server);
-        if let Some(url) = after("--private", 2).filter(|_| asked.url.is_none()) {
+        if let Some(url) = to_open.as_ref().or(after("--private", 2)).filter(|_| asked.url.is_none()) {
             server.open_first(url);
         }
         wl_demo::tor::start(engine_dir(true));
@@ -1642,7 +1649,7 @@ fn handle_command(
 
         C::PrivateWindow { url, tor, instead } => {
             // (what a private window keeps, a bookmark, goes to the one with your bookmarks)
-            let mut args = vec!["--private".to_string(), wl_demo::opened_from().unwrap_or(PORT.get()).to_string(), url];
+            let mut args = vec!["--private".to_string(), wl_demo::opened_from().unwrap_or(PORT.get()).to_string()];
             if tor {
                 args.push("--tor".into());
             }
@@ -1653,7 +1660,9 @@ fn handle_command(
                 args.extend(["--instead".into(), PORT.to_string(), "--at".into(), place]);
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached(&exe, &args)) {
+            let open = [(OPEN, url.as_str())];
+            let open = if url.is_empty() { &open[..0] } else { &open[..] };
+            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached_with(&exe, &args, open)) {
                 eprintln!("WolfLite: could not open a private window: {e}");
                 say_no_private_window(window, &e);
             }
