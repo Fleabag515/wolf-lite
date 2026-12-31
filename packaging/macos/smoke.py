@@ -129,6 +129,12 @@ func post(_ e: CGEvent?) { if cmd { e?.flags = .maskCommand } else { e?.flags = 
 if a[1] == "click" {
   let p = CGPoint(x: Double(a[2])!, y: Double(a[3])!)
   for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] { post(CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)) }
+} else if a[1] == "drag" {
+  var p = CGPoint(x: Double(a[2])!, y: Double(a[3])!)
+  func mouse(_ t: CGEventType) { post(CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)) }
+  mouse(.mouseMoved); mouse(.leftMouseDown); usleep(400000)
+  for _ in 1...20 { p.x += Double(a[4])! / 20; p.y += Double(a[5])! / 20; mouse(.leftMouseDragged) }
+  usleep(200000); mouse(.leftMouseUp)
 } else { for d in [true, false] { post(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(a[2])!, keyDown: d)) } }
 """
 def hand(*a): return subprocess.run([T + "/hand", *map(str, a)]).returncode == 0
@@ -258,6 +264,11 @@ const t=u=>new Promise(r=>{{const s=document.createElement('script');s.onload=()
         shot("question")
         hand("key", 36)  # Return
         check("click: a page's question, answered with Return", w.titled(i, "answer true"), w.tab(i))
+        Site.pages["/copy"] = "<title>copy</title><p style='font-size:40px'>copied from a page"
+        w.titled(w.open(W + "/copy"), "copy"); time.sleep(1)
+        hand("click", *MID); hand("key", 0, "cmd"); hand("key", 8, "cmd")
+        pasted = lambda: subprocess.run(["pbpaste"], capture_output=True, text=True).stdout.strip()
+        check("Cmd+A, Cmd+C: a page's text is copied", until(lambda: pasted() == "copied from a page", 5), pasted())
         n = len(w.tabs())
         hand("key", 17, "cmd")
         check("Cmd+T: a new tab", until(lambda: len(w.tabs()) == n + 1))
@@ -288,9 +299,15 @@ const t=u=>new Promise(r=>{{const s=document.createElement('script');s.onload=()
     tor = subprocess.run([BIN, "--private", "0", "", "--tor"], env=environment(data), timeout=30)
     check("no Tor window that isn't one", tor.returncode == 1)
 
+    moved = hand("may") and hand("drag", 500, 103, 0, 40)  # (by the edge above the address bar)
+    time.sleep(1)
+    shot("moved")
     check("it is still running", app.poll() is None, app.returncode)
     w.api("/api/window/close")
     check("it ends well", until(lambda: app.poll() is not None) and app.returncode == 0, app.returncode)
+    if moved:
+        at = json.load(open(data + "/window.json"))["at"]
+        check("the window was where the mouse took it, 40 further down", abs(at[0] - 20) <= 5 and abs(at[1] - 100) <= 5, at)
 
     # -------------------------------------------- as the system starts it, and gives it links
     data = fresh("opened")

@@ -265,7 +265,7 @@ WolfLite runs on Ubuntu 22.04, Linux Mint 21, Debian 12 and newer, on computers 
 
 ### macOS (experimental)
 
-There is no download for Macs yet, only a test build for each change. It runs on Apple silicon and Intel, and asks for macOS 12 or newer, though it has only been tried on the newest one, by a robot. To get it, sign in to GitHub, open the newest green run [here](https://github.com/Fleabag515/wolf-lite/actions/workflows/shell-macos.yml) and take `wolflite-macos-universal` at the bottom. Unzip it until you see **WolfLite** and drag that into Applications.
+There is no download for Macs yet, only a test build for each change. It runs on Apple silicon and Intel, and asks for macOS 12 or newer, though so far only automatic tests have used it, on macOS 15 and 26. To get it, sign in to GitHub, open the newest green run [here](https://github.com/Fleabag515/wolf-lite/actions/workflows/shell-macos.yml) and take `wolflite-macos-universal` at the bottom. Unzip it until you see **WolfLite** and drag that into Applications.
 
 It isn't signed by a registered developer, so macOS stops it the first time:
 
