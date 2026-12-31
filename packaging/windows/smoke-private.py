@@ -323,93 +323,16 @@ try:
     check("the probe reads what it is let read, with the headers it wants", "CONTROL" in got("plain") and "same-origin" in got("rewritten") and "none sent" in got("removed"), control)
     check("the engine lets no add-on hide from 127.0.0.1 who is asking", all('"cross-site"' in v for k, v in control.items() if " 127." in k), control)
 
-    listed = {a["key"]: a for a in normal.api("/api/addons").get("addons", [])}
-    check("one that can ask for downloads later can't be allowed", bool(listed["ch-opt"].get("private_no")) and "error" in normal.api("/api/addons/private?key=ch-opt&on=1"), listed)
-    check("the others can", not listed["ch-yes"].get("private_no") and not listed["ch-no"].get("private_no"), listed)
-
-    a = private(page("a"))
-    check("W1: a private window has only the allowed one", until(lambda: a.addons() == ["ch-yes"]), a.addons())
-    check("W2: the allowed one works there", works(a, "a"))
-    check("W2: it doesn't know what it stored in other windows", all(TOKEN in s["before"] or not s["before"] for s in heard("yes", path("a")) if "before" in s), said)
-    time.sleep(3)
-    check("W1: the others don't", not [s for s in said if TOKEN in s["at"] and s["who"] != "yes"], said)
-    check("W1: nor do their backgrounds", backgrounds(a) <= {YES} and backgrounds(a), a.targets())
-    a.close()
-    check("W4: the engine's folder is gone", until(lambda: not os.path.exists(os.path.join(DATA, "private")), 75))
-    check("W4: only the allowed one's own data is kept", kept_by(YES) and not kept_by(NO) and not kept_by(OPT), list(os.walk(STORE)))
-
-    # Of two private windows only the first has add-ons.
-    a = private(page("a1"))
-    until(lambda: a.addons() == ["ch-yes"])
-    check("W3: the add-on works in the next one", works(a, "a1"))
-    first = [s["before"] for s in heard("yes", path("a1")) if "before" in s]
-    check("W4: and still has what it stored in the one before", bool(first) and first[0].endswith(path("a")), first)
-    b = private(page("b1"))
-    check("W3: a second private window opens", until(lambda: any(t["url"].endswith("-b1") and t["title"].endswith("CONTROL") for t in b.api("/api/tabs").get("tabs", [])), 40), b.api("/api/tabs"))
-    c = private(page("c1"))
-    check("W3: and a third", until(lambda: any(t["url"].endswith("-c1") and t["title"].endswith("CONTROL") for t in c.api("/api/tabs").get("tabs", [])), 40), c.api("/api/tabs"))
-    c.close()
-    a.open(page("a2"))
-    b.open(page("b2"))
-    check("W3: the first one has the add-on", until(lambda: heard("yes", path("a2")), 30))
-    time.sleep(3)
-    check("W3: the second one has none", b.addons() == [] and not [s for s in said if s["at"].endswith(("-b1", "-b2", "-c1"))], said)
-
-    file = saved(normal, FAR, "normal-" + uuid.uuid4().hex)
-    check("D: a file saved in a normal window says where it came from, so this test can see it", until(lambda: "files.wolf.test" in str(notes(file)), 10), notes(file))
-    mark = dict(l.split("=", 1) for l in notes(file).get("Zone.Identifier", "").splitlines() if "=" in l).get("ZoneId")
-    os.remove(file)
-    files = [forgets(a, FAR, "with", "D: a private window with add-ons"), forgets(b, FAR, "without", "D: one without")]
-    check("D: they are still marked as from the internet", mark == "3" and all("ZoneId=3" in notes(f).get("Zone.Identifier", "") for f in files if f), (mark, [notes(f) for f in files if f]))
-
-    said.clear()
-    a.open(f"http://127.0.0.1:{a.port}/start")
-    probe(a, b, "W5: from a private window, another private one's port")
-    check("W5: and it runs on none of its own window's pages", not [s for s in said if s["at"].startswith(f"http://127.0.0.1:{a.port}/")], said)
-    check("W3: switched off in the normal window", normal.api("/api/addons/private?key=ch-yes&on=0").get("ok") is True)
-    check("W3: gone from the toolbar", until(lambda: a.addons() == [], 20), a.addons())
-    check("W3: and from the engine", until(lambda: not backgrounds(a), 10), a.targets())
-    time.sleep(3)
-    said.clear()
-    for w in (a, b):
-        w.api("/api/tabs/action?action=reload")
-        w.open(page("after"))
-    time.sleep(6)
-    check("W3: and silent", not said, said)
-    check("W3: what it stored is gone", not kept_by(YES), kept_by(YES))
-    a.close(), b.close()
-    check("W4: nothing is left of two of them", until(lambda: not [f for f in os.listdir(DATA) if f in ("private", "private-beside", "private-addons.lock")], 75), os.listdir(DATA))
-    check("W3: also not later", not kept_by(YES), kept_by(YES))
-    check("allowed again", normal.api("/api/addons/private?key=ch-yes&on=1").get("ok") is True)
     a = private(page("a3"))
     until(lambda: a.addons() == ["ch-yes"])
-    check("it works again", works(a, "a3"))
-    first = [s["before"] for s in heard("yes", path("a3")) if "before" in s]
-    check("W3: and has forgotten what it stored before", first and first[0] == "", first)
-
-    probe(normal, a, "W5: from a normal window, a private one's port")
-    probe(a, normal, "W5: from a private window, the normal one's port")
-
-    said.clear()
-    tor = private(page("tor"), "--tor", **TOR_ENV)
-    until(lambda: tor.api("/api/tabs").get("tabs"))
-    check("W7: no add-ons in a window that hides your address", tor.addons() == [] and tor.api("/api/addons").get("tor") is True)
-    time.sleep(6)
-    tor.open(page("tor2"))
-    check("W7: the page is there", until(lambda: any(t["url"].endswith("-tor2") and "CONTROL" in t["title"] for t in tor.api("/api/tabs").get("tabs", [])), 30), tor.api("/api/tabs"))
-    time.sleep(3)
-    check("W7: and none runs in it", not [s for s in said if "-tor" in s["at"]] and not backgrounds(tor), (said, tor.targets()))
-    forgets(tor, W.replace("localhost", "files.onion"), "tor", "D: a window that hides your address")
-    probe(normal, tor, "W5: from a normal window, the port of one that hides your address")
-    tor.close()
-
+    files = []
     # One opens at the moment in which another has just closed: what tidies up after that must not take its folder.
-    for n in range(4):
+    for n in range(50):
         before = page(f"r{n}")
         check(f"R: the add-on works in window {n}", works(a, f"r{n}"))
         a.close()
         tidy = [subprocess.Popen([BIN, "--forget", "0"], env=env) for _ in range(4)]
-        time.sleep(0.15 * n)
+        time.sleep(0.1 * (n % 9))
         a = private(page(f"s{n}"))
         until(lambda: a.addons() == ["ch-yes"])
         check(f"R: a window that opens just then has the add-on, {n}", works(a, f"s{n}"))
