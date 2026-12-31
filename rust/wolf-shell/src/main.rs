@@ -445,11 +445,16 @@ fn main() {
     let mut opened_from: u16 = after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(0);
     let mut opener_channel = named("--opener-channel");
     let mut mine = None;
+    if !private {
+        begin_start(&asked);
+    }
+    let start_is_over = || wl_update::start_is_over(&wl_demo::data_dir());
     if !private && !after_update {
         match launch::start(&asked) {
-            Ok(launch::Start::HandedOver) => return,
+            Ok(launch::Start::HandedOver) => return start_is_over(),
             // (left to the window that isn't private, if there will be one)
             Ok(launch::Start::Runs(l, channel)) if asked.private => {
+                start_is_over();
                 private = true;
                 opened_from = port::of(&l);
                 opener_channel = channel.map(|_| launch::which().name);
@@ -459,7 +464,9 @@ fn main() {
         }
     }
     if private {
-        wl_demo::go_private(opened_from, opener_channel);
+        let (mut opener, has_channel) = (launch::which(), opener_channel.is_some());
+        opener.name = opener_channel.unwrap_or(opener.name);
+        wl_demo::go_private(opened_from, opener, has_channel);
         if args.iter().any(|a| a == "--tor") {
             wl_demo::tor::use_port(free_port());
         }
@@ -473,7 +480,7 @@ fn main() {
         None if private => port::any().map(|l| (l, None)),
         // After an update. (WolfLite may have been started by hand in the meantime.)
         None => match launch::start(&asked) {
-            Ok(launch::Start::HandedOver) => return,
+            Ok(launch::Start::HandedOver) => return start_is_over(),
             Ok(launch::Start::Runs(l, channel)) => Ok((l, channel)),
             Err(e) => could_not_start(&asked, &e),
         },
@@ -689,6 +696,7 @@ fn main() {
                 // Closed before the time was up, but it did not fail.
                 if probation.is_some() {
                     wl_update::take_back_start(&wl_demo::data_dir());
+                    wl_update::start_is_over(&wl_demo::data_dir());
                 }
                 wl_demo::tor::stop();
                 if let (true, Ok(exe)) = (private, wl_update::running_binary()) {
@@ -704,6 +712,24 @@ fn main() {
 /// How long a new version's window has to be open before the previous version is deleted.
 const PROBATION: Duration = Duration::from_secs(20);
 
+/// Notes that a version which an update installed is being started: if it crashes before it can
+/// be counted, the next start knows. After too many, the previous version is started instead.
+fn begin_start(asked: &launch::Asked) {
+    let Ok(exe) = wl_update::running_binary() else { return };
+    if wl_update::begin_start(&wl_demo::data_dir(), &exe) == wl_update::Startup::RolledBack {
+        start_previous(asked, &exe);
+    }
+}
+
+/// The previous version has been put back: it does what this one was started for.
+fn start_previous(asked: &launch::Asked, exe: &std::path::Path) -> ! {
+    let mut args = vec!["--after-update"];
+    // (it would open a private one in a window that isn't)
+    args.extend(asked.url.as_deref().filter(|_| !asked.private));
+    let _ = wl_update::spawn_detached(exe, &args);
+    std::process::exit(0);
+}
+
 /// Counts a start of a version that an update installed, and says which one is on probation. If
 /// too many failed before this one, the previous version is put back and started instead.
 /// `runs`: this one isn't failing itself.
@@ -712,13 +738,7 @@ fn count_start(asked: &launch::Asked, runs: bool) -> Option<String> {
     let data = wl_demo::data_dir();
     match wl_update::startup_check(&data, &exe) {
         wl_update::Startup::Probation => Some(wl_update::pending_version(&data).unwrap_or_default()),
-        wl_update::Startup::RolledBack => {
-            let mut args = vec!["--after-update"];
-            // (it would open a private one in a window that isn't)
-            args.extend(asked.url.as_deref().filter(|_| !asked.private));
-            let _ = wl_update::spawn_detached(&exe, &args);
-            std::process::exit(0);
-        }
+        wl_update::Startup::RolledBack => start_previous(asked, &exe),
         wl_update::Startup::Normal => {
             if runs {
                 wl_update::cleanup_old(&exe);
@@ -730,8 +750,10 @@ fn count_start(asked: &launch::Asked, runs: bool) -> Option<String> {
 
 /// Says why, and ends. A new version that never gets further has to make room for the previous one.
 fn could_not_start(asked: &launch::Asked, why: &std::io::Error) -> ! {
+    let data = wl_demo::data_dir();
+    wl_update::start_is_over(&data);
     // (too long an address: the one that runs is well, and so is this one)
-    if why.kind() != std::io::ErrorKind::ArgumentListTooLong {
+    if why.kind() != std::io::ErrorKind::ArgumentListTooLong && !wl_update::another_is_judged(&data) {
         count_start(asked, false);
     }
     port::give_up(why)

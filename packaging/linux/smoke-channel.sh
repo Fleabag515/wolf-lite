@@ -6,7 +6,6 @@
 # whether a version that an update installed is kept or replaced by the one before.
 # Run under `xvfb-run` (and a session bus), like smoke.sh:
 #   smoke-channel.sh <path-to-wolf-shell> [<path-to-an-older-wolf-shell>]
-# (The name of the older one has to begin with wolf-shell, too: that is how it is found.)
 # Needs curl, python3, strace, xdotool and ss. Uses a throwaway data folder. What each of them does is
 # looked at over HTTP, which is only there because of WOLFLITE_TEST_HTTP.
 set -u
@@ -123,6 +122,16 @@ hard() {
   check "and its address is open" until_ok 10 has "$P" /api/tabs bare.invalid
   check "where the socket is, only this user can read" [ "$(stat -c %a "$WOLFLITE_DATA_DIR/running.socket" 2>/dev/null)" = 600 ]
 
+  # A private window that was there first, and knows no XDG_RUNTIME_DIR
+  check "it closes" close "$P"
+  local ALONE Q
+  env -u XDG_RUNTIME_DIR "$BIN" --private-window > "$T/alone.log" 2>&1 & ALONE=$!; OTHER="$OTHER $ALONE"
+  until_ok 80 bash -c "ss -ltnpH | grep -q 'pid=$ALONE,'"; Q=$(port_of $ALONE)
+  start; until_ok 80 wolflite_on "$P" || { bad "it does not run next to a private window"; cat "$T/log"; }
+  check "private window from before: a bookmark made in it" has "$Q" "/api/bookmarks/add?title=Before&url=https%3A%2F%2Fbefore.invalid%2F" '"ok":true'
+  check "private window from before: is there in the WolfLite that was started since" has "$P" "/api/bookmarks/check?url=https%3A%2F%2Fbefore.invalid%2F" '"bookmarked":true'
+  kill -9 $ALONE; wait $ALONE 2>/dev/null
+
   # One that hangs, and ends only when the next start has waited for a while
   kill -STOP $PID
   "$BIN" "https://after.invalid/" > "$T/second.log" 2>&1 & NEXT=$!
@@ -137,7 +146,7 @@ hard() {
 # without anybody being told. (Not on 8090: one there is also found as an older WolfLite is, by
 # its port, and that would hide what is missing.)
 odd() {
-  local P=$1 LOCK=$WOLFLITE_DATA_DIR/running.lock NAME D SECOND
+  local P=$1 LOCK=$WOLFLITE_DATA_DIR/running.lock NAME D SECOND A Q
   stop; rm -rf "$SOCKETS"
   # The socket goes before the lock does: else the next WolfLite may lose its own.
   strace -D -f -y -e trace=unlink,unlinkat,close -o "$T/trace" "$BIN" --private-window > "$T/log" 2>&1 & PID=$!
@@ -163,7 +172,25 @@ odd() {
   until_ok 10 ended $SECOND; kill $SECOND 2>/dev/null; wait $SECOND
   check "no socket: it ends with an error" [ $? = 1 ]
   check "no socket: the first still runs" wolflite_on "$P"
+  # A private window can't ask it to keep a bookmark, and must not write the same file behind its back
+  curl -s "http://127.0.0.1:$P/api/window/private?tor=0" > /dev/null; until_ok 40 one_private; A=$(privates)
+  until_ok 40 bash -c "ss -ltnpH | grep -q 'pid=$A,'"; Q=$(port_of "$A")
+  until_ok 40 has "$Q" /api/tabs '"id"'
+  check "no socket: a private window says that a bookmark can't be kept" has "$Q" "/api/bookmarks/add?title=Lost&url=https%3A%2F%2Flost.invalid%2F" '"error":"The other WolfLite'
+  curl -s "http://127.0.0.1:$P/api/bookmarks/add?title=Mine&url=https%3A%2F%2Fmine.invalid%2F" > /dev/null
+  check "no socket: and does not show it either" has "$Q" "/api/bookmarks/check?url=https%3A%2F%2Flost.invalid%2F" '"bookmarked":false'
+  curl -s "http://127.0.0.1:$Q/api/window/close" > /dev/null; until_ok 20 no_private
   check "no socket: it closes" close "$P"
+  # The same with a version on probation: it is open and well, so starts that can't reach it are
+  # nothing to judge it by.
+  printf 'starts=0\nfrom=0.0.1\nto=9.9.9\n' > "$WOLFLITE_DATA_DIR/update-pending"
+  start; until_ok 80 wolflite_on "$P"
+  "$BIN" "https://unreachable.invalid/" > "$T/second.log" 2>&1 & SECOND=$!
+  until_ok 60 shown "^WolfLite can't start"
+  check "no socket: a start that can't reach a new version does not count against it" grep -qx starts=1 "$WOLFLITE_DATA_DIR/update-pending"
+  kill -9 $SECOND; wait $SECOND 2>/dev/null
+  check "no socket: the new version closes" close "$P"
+  rm -f "$WOLFLITE_DATA_DIR/update-pending"
 
   # ... and nothing can be locked
   rm -f "$LOCK"; mkdir "$LOCK"
@@ -221,6 +248,27 @@ updated() {
   timeout 30 "$BIN" https://third.invalid/ > "$T/log" 2>&1
   check "updated: the third start brings back the previous version" until_ok 20 test -s "$T/previous"
   check "updated: and gives it the address" grep -qx -- '--after-update https://third.invalid/' "$T/previous"
+
+  # It crashes before it is known whether another one runs (where it locks, or makes its socket)
+  crash() { timeout 30 strace -f -qq -o /dev/null -e trace="$1" -e inject="$1:signal=KILL" "$BIN" https://crashed.invalid/ > "$T/log" 2>&1; }
+  for at in flock bind; do
+    rm -f "$T/previous"; cp -f "$NEW" "$BIN"; install_it
+    crash $at; crash $at
+    check "crash at the start ($at): twice, and the previous version is still there" kept
+    crash $at
+    check "crash at the start ($at): the third start brings back the previous version" until_ok 20 test -s "$T/previous"
+    check "crash at the start ($at): and gives it the address" grep -qx -- '--after-update https://crashed.invalid/' "$T/previous"
+    check "crash at the start ($at): no note is left" bash -c "! ls '$WOLFLITE_DATA_DIR' | grep -q update-"
+  done
+  # ... but not while it runs
+  rm -f "$T/previous"; cp -f "$NEW" "$BIN"; install_it
+  start; until_ok 80 wolflite_on "$P"
+  for i in 1 2 3 4; do timeout 20 "$BIN" "https://beside.invalid/$i" > /dev/null 2>&1; done
+  check "updated: starts that the new one takes over don't count" counted 1
+  for i in 1 2 3; do crash flock; done
+  check "updated: crashes next to the new one don't replace it while it runs" kept
+  check "updated: and it is proven after a while" until_ok 80 proven
+  check "updated: it closes" close "$P"
 
   # It can't start
   rm -f "$T/previous"; cp -f "$NEW" "$BIN"; install_it; hold
@@ -307,6 +355,12 @@ if [ -n "$OLD" ]; then
   timeout 30 "$BIN" https://new-to-old.invalid/ > "$T/second.log" 2>&1
   check "older one runs: a start of this one ends well" [ $? = 0 ]
   check "older one runs: it opens the address" until_ok 10 has 8090 /api/tabs new-to-old.invalid
+  # ... also if its program has been given another name
+  kill -9 $OLDER; wait $OLDER 2>/dev/null; mkdir -p "$T/app"; cp "$OLD" "$T/app/browser"
+  "$T/app/browser" > "$T/log" 2>&1 & PID=$!; OLDER=$PID
+  until_ok 80 wolflite_on 8090 || bad "the older one does not start under another name"
+  timeout 30 "$BIN" https://other-name.invalid/ > "$T/second.log" 2>&1
+  check "older one runs, called something else: it opens the address" until_ok 10 has 8090 /api/tabs other-name.invalid
   # Updating from it: it is closing when this one starts
   start --after-update
   sleep 3; check "after an update: it waits for the older one to end" bash -c "! curl -s -o /dev/null http://127.0.0.1:8391/"

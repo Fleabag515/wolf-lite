@@ -318,7 +318,8 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   read (`own::old_page`), and the history leaves them out. The file changes with the next change
   you make. What own pages kept in localStorage starts anew once. `port.json` is only read.
 - **Together with an earlier version** (0.4.2 and before, which has a port and no channel):
-  it is found by its port, looked up in /proc/net/tcp and then asked, so a start of the new one
+  it is found by its port, looked up in /proc/net/tcp and then asked (only if a WolfLite can
+  have it: one runs by its program's name, or whoever listens has the web engine loaded), so a start of the new one
   hands over to it, and after an update the new one waits until that port is let go of. The
   other way round can't work: an earlier version that is started while this one runs finds no
   port and runs next to it, with the same data folder. Files stay whole (they are replaced in one
@@ -333,7 +334,10 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   dialog keeps it busy); the address waits for it. Only a WolfLite that is closing says nothing,
   and the second start then waits for the lock and runs itself.
 - **Where the socket is** depends on XDG_RUNTIME_DIR, so the one that runs writes it into
-  `running.socket`, next to the lock, and a second start looks there first.
+  `running.socket`, next to the lock, and a second start and private windows look there first.
+- **Bookmarks from a private window** are made by the WolfLite that runs. If it has the lock and
+  can't be reached, the private window says that the bookmark was not added; only when none runs
+  does it write the file itself.
 - **Tor windows**: Tor's own program still listens on a port of 127.0.0.1 (SOCKS), as the web
   engine has no other way to it. WolfLite itself doesn't.
 

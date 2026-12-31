@@ -1684,17 +1684,15 @@ fn quarantine(path: &std::path::Path, why: &str) {
 /// without your history, tabs and add-ons, and writes nothing down.
 static PRIVATE_OF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The channel of that WolfLite, if it has one (an older version only has the port).
-static OPENER: std::sync::OnceLock<wl_channel::Name> = std::sync::OnceLock::new();
+/// That WolfLite, and whether it has a channel (an older version only has the port).
+static OPENER: std::sync::OnceLock<(wl_channel::Which, bool)> = std::sync::OnceLock::new();
 
-pub fn go_private(opened_from: u16, channel: Option<wl_channel::Name>) {
+pub fn go_private(opened_from: u16, opener: wl_channel::Which, has_channel: bool) {
     PRIVATE_OF.store(opened_from.max(1).into(), std::sync::atomic::Ordering::Relaxed);
-    if let Some(c) = channel {
-        let _ = OPENER.set(c);
-    }
+    let _ = OPENER.set((opener, has_channel));
 }
 pub fn opener_channel() -> Option<&'static wl_channel::Name> {
-    OPENER.get()
+    OPENER.get().filter(|o| o.1).map(|o| &o.0.name)
 }
 pub fn is_private() -> bool {
     opened_from().is_some()
@@ -1703,12 +1701,26 @@ pub fn opened_from() -> Option<u16> {
     u16::try_from(PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed)).ok().filter(|p| *p != 0)
 }
 /// Has the window it was opened from make this change, if that is still open. `path`: the same
-/// as a request, for one without a channel.
+/// as a request, for one without a channel. If it is open and can't be reached, the answer is
+/// an error: it would not know of a change made here, and would undo it with its next one.
 fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Option<serde_json::Value> {
-    let patience = Duration::from_secs(3);
-    if let Some(channel) = OPENER.get() {
-        return wl_channel::ask(channel, &wl_channel::Command::Bookmark(change.clone()), patience).ok();
+    let (opener, has_channel) = OPENER.get()?;
+    let command = wl_channel::Command::Bookmark(change.clone());
+    let answer = if *has_channel { opener.ask(&command, Duration::from_secs(3)).ok() } else { ask_port(path) };
+    if answer.is_some() {
+        return answer;
     }
+    // (it may be closing just now)
+    for _ in 0..10 {
+        if opener.has_ended() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Some(serde_json::json!({ "error": "The other WolfLite window can't be reached, so your bookmarks were not changed." }))
+}
+fn ask_port(path: &str) -> Option<serde_json::Value> {
+    let patience = Duration::from_secs(3);
     let port = PRIVATE_OF.load(std::sync::atomic::Ordering::Relaxed);
     let answer = wl_net::get(&format!("http://127.0.0.1:{port}{path}")).timeout(patience).call().ok()?;
     serde_json::from_str(&answer.into_string().ok()?).ok()
@@ -3438,8 +3450,13 @@ pub(crate) mod tests {
         // The last window was closed before it got to that: who asked hears that it wasn't done.
         std::thread::scope(|s| {
             let asker = s.spawn(|| told("https://between.test/"));
-            while !matches!(rx.recv_timeout(Duration::from_secs(5)).expect("it does not ask"), ShellCommand::Staying { .. }) {}
+            // (with the command goes the way to answer it, and that has to come last)
+            let mut asks = rx.recv_timeout(Duration::from_secs(5)).expect("it does not ask");
+            while !matches!(asks, ShellCommand::Staying { .. }) {
+                asks = rx.recv_timeout(Duration::from_secs(5)).expect("it does not ask");
+            }
             server.ending();
+            drop(asks);
             assert!(asker.join().unwrap().is_err());
         });
         // From then on nothing opens here.

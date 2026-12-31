@@ -1201,7 +1201,9 @@ async function starTab(t, anchor) {
     const added = !id;
     if (added) {
       const last = +localStorage.getItem('marks-in');   // the folder chosen last time
-      id = (await mark('add', { ...page, in: last && seek(last) ? last : 0 })).id;
+      const made = await mark('add', { ...page, in: last && seek(last) ? last : 0 });
+      if (made.error) return openMenu(anchor, [form('Bookmark not added', [el('span', { textContent: made.error })], null, 'OK')], { width: 300 });
+      id = made.id;
     }
     if (t.url === starUrl) paintStar(id);
     await loadMarks();

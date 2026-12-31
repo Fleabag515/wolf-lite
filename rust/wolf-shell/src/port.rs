@@ -113,26 +113,41 @@ fn test_http(server: &wl_demo::ServerHandle, private: bool) {
 pub mod older {
     /// Does it run, on a port it would have? `hand_over` is asked, as in [`super::claim`].
     pub fn takes_over(hand_over: impl Fn(u16) -> bool) -> bool {
-        if !may_run() {
-            return false;
-        }
         let mut ports = super::ports();
         // (it tried others only to take one that is free, and then wrote that one down)
         ports.truncate(if super::asked_for().is_some() { 1 } else { 2 });
-        ports.into_iter().any(|p| is_open(p) && hand_over(p))
+        ports.into_iter().any(|p| is_open(p) && may_have(p) && hand_over(p))
     }
 
     /// After an update: the port of the version before, if that has one and still runs.
     pub fn port_in_use(is_wolflite: impl Fn(u16) -> bool) -> Option<u16> {
-        Some(super::first_choice()).filter(|p| may_run() && is_open(*p) && is_wolflite(*p))
+        Some(super::first_choice()).filter(|p| is_open(*p) && may_have(*p) && is_wolflite(*p))
     }
     /// Has the one on this port ended?
     pub fn has_ended(port: Option<u16>) -> bool {
         port.is_none_or(|p| !is_open(p))
     }
 
-    /// Does this user run any other WolfLite? If not, the ports are not even asked: whoever has
-    /// one is another program, which may take its time to answer, or never do.
+    /// Can it be a WolfLite that has this port? If not, it is not even asked: another program may
+    /// take its time to answer, or never do.
+    fn may_have(port: u16) -> bool {
+        may_run() || uses_the_engine(port)
+    }
+    /// WolfLite's program may have been given another name. But whichever it is, it has the web
+    /// engine loaded.
+    pub(super) fn uses_the_engine(port: u16) -> bool {
+        let Some(socket) = listener(port).map(|inode| format!("socket:[{inode}]")) else { return false };
+        let has_it = |process: &std::path::Path| std::fs::read_dir(process.join("fd")).into_iter().flatten().flatten().any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to.as_os_str() == socket.as_str()));
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|d| d.path())
+            .filter(|process| has_it(process)) // (another user's can't be read)
+            .any(|process| std::fs::read_to_string(process.join("maps")).is_ok_and(|m| m.contains("/libwebkit2gtk-")))
+    }
+
+    /// Does this user run any other WolfLite, by the name of the program?
     fn may_run() -> bool {
         use std::os::unix::fs::MetadataExt;
         let (Ok(all), Ok(me)) = (std::fs::read_dir("/proc"), std::fs::metadata("/proc/self")) else { return true };
@@ -157,19 +172,22 @@ pub mod older {
     /// Does a program of this user listen on 127.0.0.1, there? Any other isn't WolfLite, and is
     /// not even asked.
     fn is_open(port: u16) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let me = std::fs::metadata("/proc/self").map(|m| m.uid());
-        match (std::fs::read_to_string("/proc/net/tcp"), me) {
-            (Ok(all), Ok(me)) => listens(&all, port, me),
-            _ => true, // (it can't be known)
-        }
+        // (if it can't be known, it may be)
+        std::fs::metadata("/proc/net/tcp").is_err() || listener(port).is_some()
     }
-    pub(super) fn listens(all: &str, port: u16, user: u32) -> bool {
+    /// The number of its socket.
+    fn listener(port: u16) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+        let me = std::fs::metadata("/proc/self").ok()?.uid();
+        listens(&std::fs::read_to_string("/proc/net/tcp").ok()?, port, me).map(str::to_string)
+    }
+    pub(super) fn listens(all: &str, port: u16, user: u32) -> Option<&str> {
         // "  0: 0100007F:1F9A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 ..."
         let here = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
-        all.lines().any(|l| {
+        all.lines().find_map(|l| {
             let mut f = l.split_whitespace().skip(1);
-            f.next() == Some(&here) && f.nth(1) == Some("0A") && f.nth(3) == Some(&user.to_string())
+            let it = f.next() == Some(&here) && f.nth(1) == Some("0A") && f.nth(3) == Some(&user.to_string());
+            it.then(|| f.nth(1)).flatten()
         })
     }
 }
@@ -325,16 +343,18 @@ mod tests {
                    \x20  1: 00000000:1F9B 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n\
                    \x20  2: 0100007F:1F9C 0100007F:9000 01 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n";
         if cfg!(target_endian = "little") {
-            assert!(older::listens(all, 8090, 1000));
-            assert!(!older::listens(all, 8090, 1001), "somebody else's");
-            assert!(!older::listens(all, 8091, 1000), "not a WolfLite: that is on 127.0.0.1 only");
-            assert!(!older::listens(all, 8092, 1000) && !older::listens(all, 8093, 1000));
+            assert!(older::listens(all, 8090, 1000) == Some("1"));
+            assert!(older::listens(all, 8090, 1001).is_none(), "somebody else's");
+            assert!(older::listens(all, 8091, 1000).is_none(), "not a WolfLite: that is on 127.0.0.1 only");
+            assert!(older::listens(all, 8092, 1000).is_none() && older::listens(all, 8093, 1000).is_none());
         }
         // (and what the system really says)
         let (_l, p) = taken();
         let all = std::fs::read_to_string("/proc/net/tcp").unwrap();
         let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
-        assert!(older::listens(&all, p, me));
+        assert!(older::listens(&all, p, me).is_some());
+        assert!(older::uses_the_engine(p) == std::fs::read_to_string("/proc/self/maps").unwrap().contains("/libwebkit2gtk-"));
+        assert!(!older::uses_the_engine(1), "nobody has it");
     }
 
     #[cfg(target_os = "linux")]
