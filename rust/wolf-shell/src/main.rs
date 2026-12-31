@@ -1082,7 +1082,8 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     let chrome = attach(
         builder
             // It never shows anything else: a website in its place could draw a false address bar.
-            .with_navigation_handler(move |to| to == only)
+            // (Linux asks for frames too: that is the empty one an icon is loaded in, see chrome.html.)
+            .with_navigation_handler(move |to| to == only || to == "about:srcdoc")
             .with_new_window_req_handler(|_| false)
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())

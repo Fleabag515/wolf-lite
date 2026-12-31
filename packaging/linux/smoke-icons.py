@@ -391,7 +391,10 @@ try:
 
     showing(W + "/png", "green")
     app.go(t, named("none") + "/slow")
-    check("another site is there, and still loading: the old icon is gone", until(lambda: app.tab(t).get("url", "").endswith("/slow"), 5) and until(lambda: shown() == "", 1.5), (shown(), app.tab(t)))
+    # (until something of the other site is there, the tab shows the page before it, and says so)
+    going = until(lambda: (app.tab(t).get("going_to") or "").endswith("/slow"), 5)
+    fits = lambda: shown() == ("" if app.tab(t).get("url", "").endswith("/slow") else "green")
+    check("another site is still loading: the icon is that of the page that is there", going and until(fits, 1.5), (shown(), app.tab(t)))
 
     # (nothing but the toolbar's icons is ever given one here)
     check("icons neither send nor leave cookies", not cookies, cookies)
@@ -492,7 +495,6 @@ try:
     socks = T + "/socks.log"
     open(f"{DATA}/tor/{version}/tor", "w").write(f"""#!{sys.executable}
 import sys, socket, threading
-port = int(sys.argv[sys.argv.index("--SocksPort") + 1].split(":")[-1].split()[0])
 log = open({socks!r}, "a", buffering=1)
 def pump(a, b):
     try:
@@ -508,7 +510,8 @@ def one(c):
     log.write(f"{{host}} {{o.getsockname()[1]}}\\n")
     c.sendall(b"\\5\\0\\0\\1" + b"\\0" * 6)
     threading.Thread(target=pump, args=(c, o), daemon=True).start(); pump(o, c)
-s = socket.socket(); s.setsockopt(1, 2, 1); s.bind(("127.0.0.1", port)); s.listen(50)
+s = socket.socket(); s.setsockopt(1, 2, 1); s.bind(("127.0.0.1", 0)); s.listen(50)
+print("Opened Socks listener connection (ready) on 127.0.0.1:%d" % s.getsockname()[1], flush=True)
 print("Bootstrapped 100% (done): Done", flush=True)
 while True: threading.Thread(target=one, args=(s.accept()[0],), daemon=True).start()
 """)

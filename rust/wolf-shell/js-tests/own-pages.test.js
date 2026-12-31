@@ -9,7 +9,7 @@ const path = require("node:path");
 const src = fs.readFileSync(path.join(__dirname, "..", "..", "wl-demo", "assets", "api.js"), "utf8");
 
 function page(protocol, host) {
-  const ctx = vm.createContext({ URL, location: { protocol, host }, document: { currentScript: { dataset: {} } } });
+  const ctx = vm.createContext({ URL, location: { protocol, host }, document: { currentScript: { dataset: {} } }, addEventListener() {} });
   vm.runInContext("var window = globalThis;", ctx);
   vm.runInContext(src, ctx);
   return ctx;
