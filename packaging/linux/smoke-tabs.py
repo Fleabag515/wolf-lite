@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Headless test of the tabs: that they load whatever the others do, and that one whose page's
-process has died can be used again.
+"""Headless test of the tabs and the toolbar: that tabs load whatever the others do, that one whose
+page's process has died can be used again, and that nothing dropped on the toolbar takes its place.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
     smoke-tabs.py <path-to-wolf-shell> [<folder for screenshots>]
@@ -58,6 +58,13 @@ class Site(http.server.BaseHTTPRequestHandler):
             out += "<img src=/held-picture>"
         elif path.startswith("/many"):
             out += "<script>onload=()=>fetch('/said',{method:'POST',body:JSON.stringify({at:location.pathname,text:document.body.innerText.trim()})})</script>"
+        elif path == "/drag":  # all of it is a link; ?to= is the address it gives the drag instead of its own
+            out = f"""<title>drag</title><a id=a href="{W}/plain-link" style="position:fixed;inset:0;display:grid;place-items:center;font-size:90px">A link</a><script>
+              const to = new URL(location).searchParams.get('to'), tell = (at) => fetch('/said', {{ method: 'POST', body: JSON.stringify({{ at, text: '' }}) }});
+              a.ondragstart = (e) => {{ if (to) {{ e.dataTransfer.clearData(); e.dataTransfer.setData('text/uri-list', to); e.dataTransfer.setData('text/plain', to); }} tell('began'); }};
+              a.ondragend = () => tell('ended');</script>"""
+        elif path == "/chrome":  # (the same path as the toolbar's page, and what that is known by)
+            out += "<button id=setbtn>Not the toolbar</button>"
         elif path == "/no-scripts":
             more = {"Content-Security-Policy": "sandbox"}
         out = out.encode()
@@ -87,8 +94,9 @@ def free_port():
 T = tempfile.mkdtemp(prefix="wl-tabs-")
 PORT = free_port()
 os.mkdir(T + "/run", 0o700)
-env = {k: v for k, v in os.environ.items() if k not in ("WOLFLITE_PORT", "WOLFLITE_HIDDEN")}
-env |= {"WOLFLITE_DATA_DIR": T + "/data", "XDG_RUNTIME_DIR": T + "/run", "WOLFLITE_TEST_HTTP": str(PORT), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
+env = {k: v for k, v in os.environ.items() if k != "WOLFLITE_HIDDEN"}
+# (WOLFLITE_PORT: a copy of its own, also while an earlier version runs on this computer)
+env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_DATA_DIR": T + "/data", "XDG_RUNTIME_DIR": T + "/run", "WOLFLITE_TEST_HTTP": str(PORT), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
         "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
 log = open(T + "/log", "w+")
 app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -110,6 +118,48 @@ def go(i, url): api(f"/api/tabs/navigate?id={i}&url=" + quote(url, safe=""))
 def titled(i, title): return until(lambda: tab(i).get("title") == title)
 def asked(path, times=1): return until(lambda: asked_for.count(path) >= times)
 def x(*a): subprocess.run(["xdotool", *map(str, a)], capture_output=True)
+
+
+def pull(x0, y0, x1, y1):
+    """Drags with the mouse, in steps as a hand does."""
+    x("mousemove", x0, y0, "mousedown", 1)
+    for i in range(1, 12):
+        x("mousemove", x0 + 3 * i, y0 + (3 * i if y1 > y0 else -3 * i))
+        time.sleep(0.04)
+    for to in ((x1 - 8, y1 + 8), (x1, y1), (x1 + 1, y1)):
+        x("mousemove", *to)
+        time.sleep(0.2)
+    x("mouseup", 1)
+
+
+def replacements():
+    """How often WolfLite has made another toolbar because the one it had was gone."""
+    log.flush()
+    return open(T + "/log").read().count("the toolbar was gone")
+
+
+replaced = [0]  # that, before the last drop
+
+
+def drop(to, place):
+    """Drags the link in the page to that place on the toolbar. Did the page see it begin and end?"""
+    t = open_tab(W + "/drag?to=" + quote(to, safe=""))
+    until(lambda: tab(t).get("title") == "drag" and drawn())
+    said.clear()
+    asked_for.clear()
+    replaced[0] = replacements()
+    pull(200, 400, *place)
+    return t, until(lambda: "ended" in said) and "began" in said
+
+
+def toolbar_works():
+    """Ctrl+T opens a tab: that is done by the toolbar's page. (It wasn't replaced for that.)"""
+    before = len(tabs())
+    ok = until(lambda: x("key", "ctrl+t") or until(lambda: len(tabs()) > before, 3), 15)
+    return ok and replacements() == replaced[0]
+
+
+def kept(): return [(b["title"], b["url"]) for b in api("/api/bookmarks").get("bookmarks", [])]
 
 
 def shot(name):
@@ -157,6 +207,51 @@ try:
     check("WolfLite starts", until(lambda: tabs(), 40))
     until(lambda: front().get("title") == "WolfLite start", 30)
     check("the start page is drawn", until(drawn))
+
+    # ------------------------------------------------------------ what is dropped on the toolbar
+    api("/api/bookmarks/add?title=First&url=" + quote(W + "/first", safe=""))
+    until(lambda: api("/api/state").get("bar"))
+    STRIP, BAR, BUTTONS, ADDRESS = (1000, 20), (1000, 101), (130, 60), (500, 60)
+
+    t, done = drop("", STRIP)
+    check("a link dropped on the tab strip opens in a new tab", done and until(lambda: any(o["url"] == W + "/plain-link" and o["id"] != t for o in tabs()), 6), tabs())
+    check("and the toolbar is still there", toolbar_works())
+    t, done = drop("", BAR)
+    check("one dropped on the bookmarks bar is bookmarked, at the end", done and until(lambda: kept() == [("First", W + "/first"), ("A link", W + "/plain-link")], 6), kept())
+    check("and the toolbar is still there", toolbar_works())
+    shot("dropped")
+
+    refused = [("", BUTTONS), ("", ADDRESS)]
+    for to in (OWN + "/settings", "file:///etc/hostname", f"javascript:void(new Image().src='{W}/ran')"):
+        refused += [(to, STRIP), (to, BAR), (to, BUTTONS)]
+    refused.append((W + "/chrome", BUTTONS))
+    for to, place in refused:
+        for o in tabs()[1:]:
+            close_tab(o["id"])
+        marks = kept()
+        t, done = drop(to, place)
+        what = f"{to.split('(')[0] or 'a link'} dropped at {place}"
+        works = toolbar_works()
+        rest = [o["url"] for o in tabs() if o["id"] != t]
+        check(what + ": the toolbar stays, and nothing comes of it",
+              done and works and kept() == marks and "/ran" not in asked_for and W + "/plain-link" not in rest and OWN + "/settings" not in rest and not any(u.startswith("file") for u in rest),
+              (done, works, kept(), rest, "/ran" in asked_for))
+    shot("refused")
+
+    # The toolbar's own drags still work: a tab to another place, and onto the bar.
+    for o in tabs()[1:]:
+        close_tab(o["id"])
+    a, b = open_tab(W + "/tab-a"), open_tab(W + "/tab-b")
+    titled(a, "/tab-a"), titled(b, "/tab-b")
+    order = [o["id"] for o in tabs()]
+    time.sleep(0.5)  # (they slide into place)
+    pull(60, 20, 900, 20)
+    check("a tab is dragged to the end of the strip", until(lambda: [o["id"] for o in tabs()] == order[1:] + order[:1], 6), tabs())
+    time.sleep(0.5)
+    pull(60, 20, 1000, 101)
+    check("and one onto the bookmarks bar", until(lambda: ("/tab-a", W + "/tab-a") in kept(), 6), kept())
+    for o in tabs()[1:]:
+        close_tab(o["id"])
 
     # ------------------------------------------------------------ the tab that is kept ready
     if check("a tab is kept ready", until(lambda: len(pages()) >= 3, 40), pages()):
@@ -217,6 +312,7 @@ try:
     check("the history has what was loaded, once, and not what never came", visits.count(W + "/after") == 1 and W + "/held-page" not in visits, visits)
     let_go.set()
 
+    said.clear()
     many = {open_tab(W + f"/many-{i}"): f"/many-{i}" for i in range(8)}
     check("many tabs at once: each gets its page", until(lambda: len(said) == len(many), 40), said)
     check("and only that", all(said.get(p) == f"This is {p}" for p in many.values()) and all(titled(i, p) for i, p in many.items()), said)

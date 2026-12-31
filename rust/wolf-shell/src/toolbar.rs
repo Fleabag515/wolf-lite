@@ -43,8 +43,9 @@ impl Watch {
             (self.misses, self.allowed) = (0, MISSES);
         }
         let answered = self.answered.clone();
-        // Its last element, so that half a page doesn't count.
-        let _ = chrome.evaluate_script_with_callback("!!document.getElementById('setbtn') && location.pathname === '/chrome'", move |r| {
+        // Its last element, so that half a page doesn't count, and no other site's page does.
+        let ours = crate::js_str(&(crate::port::own_base() + "/chrome"));
+        let _ = chrome.evaluate_script_with_callback(&format!("!!document.getElementById('setbtn') && location.protocol + '//' + location.host + location.pathname === {ours}"), move |r| {
             if r == "true" {
                 answered.store(true, Relaxed);
             }

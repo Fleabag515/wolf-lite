@@ -1147,11 +1147,40 @@ document.addEventListener('drop', async (e) => {
   const t = tabs.find(t => t.id === id) || ((await api('/api/tabs?id=' + id)).tabs || [])[0];
   if (!t || !canMark(t.url)) return;
   if (!at) return starTab(t, spot);
-  const page = pageOf(t), had = (await mark('check', { url: page.url })).id;
+  keepAt(pageOf(t), at);
+});
+// Bookmarks a page in that place of the bar.
+async function keepAt(page, at) {
+  const had = (await mark('check', { url: page.url })).id;
   const made = had || (await mark('add', { ...page, ...(at.into ? { in: at.into.dataset.id } : { before: at.before ? at.before.dataset.id : 0 }) })).id;
   await loadMarks();
   if (had && made) showWhere(made);
-});
+}
+// Anything else that is dragged here comes from a page or another program. Left alone, the engine
+// would show a link in place of the toolbar, or run it here if it is a script. A web address
+// opens in a new tab on the strip and becomes a bookmark on the bar; the rest is refused.
+// (What nobody above has taken, so this comes last. Text may go into the address bar.)
+function overOther(e) {
+  const t = e.target.closest ? e.target : document.body;
+  if (e.defaultPrevented || t.closest('input, textarea')) return;
+  e.preventDefault();
+  const spot = !isOurs(e) && !dragged && e.dataTransfer.types.includes('text/uri-list') && t.closest('#strip, #marks');
+  if (!spot) return void (e.dataTransfer.dropEffect = 'none');
+  const at = spot.id === 'marks' && dropAt(e);
+  if (e.type !== 'drop') {
+    if (at && e.type === 'dragenter') markOver = e.target;
+    return at ? showDrop(at) : unmark();
+  }
+  markOver = null;
+  unmark();
+  let url = '';
+  try { url = new URL(e.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(l => l && l[0] !== '#')).href; } catch {}
+  if (!canMark(url)) return;
+  if (!at) return void api('/api/tabs/new?url=' + encodeURIComponent(url));
+  const title = new DOMParser().parseFromString(e.dataTransfer.getData('text/html'), 'text/html').body.textContent.trim();
+  keepAt(pageOf({ url, title }), at);
+}
+for (const what of ['dragenter', 'dragover', 'drop']) window.addEventListener(what, overOther);
 // It is bookmarked already: the bar shows for a moment where.
 function showWhere(id) {
   const top = marks.find(b => b.id === id || b.items && seek(id, b.items)), m = top && $('marklist').querySelector(`[data-id="${top.id}"]`);

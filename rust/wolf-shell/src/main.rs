@@ -965,8 +965,12 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     let builder = engine(WebViewBuilder::with_web_context(&mut context));
     #[cfg(not(target_os = "linux"))]
     let builder = builder.with_url(&url);
+    let only = url.clone();
     let chrome = attach(
         builder
+            // It never shows anything else: a website in its place could draw a false address bar.
+            .with_navigation_handler(move |to| to == only)
+            .with_new_window_req_handler(|_| false)
             .with_focused(false)
             .with_background_color(state.backdrop.toolbar())
             .with_initialization_script(&format!("{}window.WL_WIN={};window.WL_BAR={};window.WL_PRIVATE={private};window.WL_TOR={tor};", port_for_scripts(), state.id, state.server.marks_bar())),
