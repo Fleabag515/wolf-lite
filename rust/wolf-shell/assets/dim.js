@@ -17,7 +17,7 @@
     if (window.__wlDim.doc === document) return;
     if (window.__wlDim.stop) window.__wlDim.stop();
   }
-  var P = window.WL_PORT, ATTR = "data-wl-dim", ATTR_G = "data-wl-dim-g", ATTR_P = "data-wl-dim-p", pid = 0;
+  var P = window.WL_PORT, ATTR = "data-wl-dim", ATTR_G = "data-wl-dim-g", ATTR_P = "data-wl-dim-p", FIELD = "data-wl-dim-e", pid = 0;
   // What is changed inline, each with the attribute that says so on the element. (It has the
   // page's own inline value, for a copy the page makes of the element. For the element itself
   // `marks` has it: the page can't write there.)
@@ -239,6 +239,7 @@
         written.add(olds[i]);
       }
       el.setAttribute(PROPS[p], olds[i]);
+      if (p === "background-color") markField(el);
       s.setProperty(p, set[p], "important");
       var v = prev[p];
       if (!v || v.own !== olds[i] || v.set !== set[p]) {
@@ -249,6 +250,7 @@
     });
     watched(el, r);
   }
+  function markField(el) { if (/^(INPUT|TEXTAREA)$/.test(el.tagName)) el.setAttribute(FIELD, ""); } // for fieldRule()
   function watched(el, r) { r.at = epoch; touched = true; el.setAttribute(WATCH, ""); }
   // Takes our colors off one element again, leaving the page's own.
   function unmark(el) { careful(el, takeOff); }
@@ -288,6 +290,7 @@
       r.pseudo = null;
     }
     el.removeAttribute(ATTR_P);
+    el.removeAttribute(FIELD);
     if (isEdited(el)) el.removeAttribute(WATCH);
   }
   // One that was dimmed and then away from the page while its colors may have changed, or a copy
@@ -507,6 +510,7 @@
     }
     r.pseudo = j.pseudo;
     el.setAttribute(ATTR_P, id);
+    markField(el);
     watched(el, r);
   }
   // The rules in the "looks" sheet, by id. A color that keeps changing leaves one behind each
@@ -574,10 +578,12 @@
     if (inline(where)) mark(where, { "background-color": c }); else apply([{ el: where, set: {}, pseudo: [["", "background-color:" + c + "!important;"]] }]);
   }
   // What a field says while it is empty (also a date) is light grey, and is made as much darker as
-  // the field is, or it could not be read. (A filter: what is black there stays black.)
+  // the field is, or it could not be read. (A filter: what is black there stays black.) With an
+  // attribute that nothing but a field gets: each time an element gets or loses one that is in
+  // such a rule, Chromium works out the styles of all that is in it again.
   function fieldRule() {
     css("fields", ["::placeholder", "::-webkit-datetime-edit", "::-webkit-inner-spin-button"].map(function (p) {
-      return ":is([" + ATTR + "], [" + ATTR_P + "])" + p + " { filter: brightness(" + bright() + "); }";
+      return "[" + FIELD + "]" + p + " { filter: brightness(" + bright() + "); }";
     }).join(" "));
   }
   // The page's scrollbar, if it is the browser's plain one. A site that styled its own
