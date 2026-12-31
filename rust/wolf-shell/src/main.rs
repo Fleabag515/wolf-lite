@@ -450,7 +450,7 @@ fn main() {
             Ok(launch::Start::Runs(l, channel)) if asked.private => {
                 private = true;
                 opened_from = port::of(&l);
-                opener_channel = channel.as_ref().map(|_| launch::which().name);
+                opener_channel = channel.as_ref().and_then(|c| c.1.as_ref()).map(|_| launch::which().name);
                 // (The lock last: whoever has it next may listen under the same name.)
                 if let Some((lock, listener)) = channel {
                     drop(listener);
@@ -543,9 +543,9 @@ fn main() {
             }
         }
     } else {
-        channel.map(|(lock, l)| {
+        channel.and_then(|(lock, l)| {
             std::mem::forget(lock); // The system lets go of it when this process has ended.
-            launch::serve(launch::which().name, l, server.clone())
+            Some(launch::serve(launch::which().name, l?, server.clone()))
         })
     };
     if !private {

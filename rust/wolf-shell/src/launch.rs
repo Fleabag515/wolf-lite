@@ -31,9 +31,10 @@ pub fn which() -> Which {
 }
 
 pub enum Start {
-    /// This one runs now: where its pages are served, and its channel. That is missing if
-    /// WolfLite can't have one, and then others find it by its port, if there is one.
-    Runs(port::Served, Option<(Lock, Listener)>),
+    /// This one runs now: where its pages are served, what keeps a second one away from the same
+    /// data, and its channel. That is missing if there is no place for one: a second start then
+    /// says that it can't reach the first.
+    Runs(port::Served, Option<(Lock, Option<Listener>)>),
     /// A WolfLite runs already and has done what this one was started for.
     HandedOver,
 }
@@ -42,10 +43,9 @@ pub fn start(asked: &Asked) -> io::Result<Start> {
     let_it_come_to_the_front();
     let channel = match which().enter(&Command::Open { url: asked.url.clone(), private: asked.private }) {
         Entered::Done(_) => return Ok(Start::HandedOver),
-        Entered::First(lock, Ok(l)) => Some((lock, l)),
-        Entered::First(_, Err(e)) => {
-            eprintln!("WolfLite: no channel for other windows: {e}");
-            None
+        Entered::First(lock, l) => {
+            let l = l.inspect_err(|e| eprintln!("WolfLite: no channel for other windows: {e}")).ok();
+            Some((lock, l))
         }
         // Two would get in each other's way in the same data folder, and on Windows the web
         // engine refuses to start for the second.
