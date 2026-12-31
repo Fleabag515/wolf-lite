@@ -56,6 +56,40 @@ public static class SmokeWindows {
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
     [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr p);
     [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr p);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenThread(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll")] static extern uint SuspendThread(IntPtr t);
+    [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr t);
+    // Stops only the thread of the window with this title: the rest of the program goes on.
+    public static IntPtr Hang(int pid, string title) {
+        foreach (var w in Of(pid)) if (w.Value == title) {
+            int p; var t = OpenThread(2, false, GetWindowThreadProcessId(w.Key, out p));
+            if (t != IntPtr.Zero && SuspendThread(t) != 0xFFFFFFFF) return t;
+        }
+        throw new Exception("the window's thread can not be stopped");
+    }
+    public static void GoOn(IntPtr thread) { ResumeThread(thread); }
+
+    // Everything that is started from here on belongs to one job, also what outlives its parent.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr a, string name);
+    [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr p);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool QueryInformationJobObject(IntPtr job, int what, IntPtr to, int size, IntPtr got);
+    static IntPtr job;
+    public static void Follow() {
+        job = CreateJobObjectW(IntPtr.Zero, null);
+        if (!AssignProcessToJobObject(job, GetCurrentProcess())) throw new Exception("no job for the processes");
+    }
+    public static int[] Started() {
+        const int Most = 4000;
+        var b = Marshal.AllocHGlobal(8 + Most * IntPtr.Size);
+        try {
+            // (3: JobObjectBasicProcessIdList: how many, how many are listed, and those)
+            if (!QueryInformationJobObject(job, 3, b, 8 + Most * IntPtr.Size, IntPtr.Zero)) throw new Exception("the processes can not be listed");
+            var ids = new int[Marshal.ReadInt32(b, 4)];
+            for (int i = 0; i < ids.Length; i++) ids[i] = (int)Marshal.ReadIntPtr(b, 8 + i * IntPtr.Size);
+            return ids;
+        } finally { Marshal.FreeHGlobal(b); }
+    }
     static List<KeyValuePair<IntPtr, string>> Of(int pid) {
         var all = new List<KeyValuePair<IntPtr, string>>();
         EnumWindows(delegate(IntPtr w, IntPtr l) {
@@ -176,15 +210,24 @@ function Start-Again([string]$Name, [string[]]$Arguments) {
     Check "$Name ends by itself, exit code 0" ($ended -and $p.ExitCode -eq 0) $(if ($ended) { "exit code $($p.ExitCode); $(Get-Printed $p)" } else { "still there after 30 s; windows: $([SmokeWindows]::Titles($p.Id) -join ' | ')" })
     if (-not $ended) { $p.Kill() }
 }
-# All processes of this program and of the web engine with one of these data folders
-function Get-Rest([string]$Folder = $work) {
-    @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' OR Name='wolflite-smoke.exe'" | Where-Object {
-        $_.ExecutablePath -eq $wolf -or ($_.CommandLine -and $_.CommandLine.IndexOf("$Folder\", [StringComparison]::OrdinalIgnoreCase) -ge 0) })
+# All processes of this program, of the web engine with one of these data folders, and whatever
+# else any of them started
+function Get-Rest {
+    $started = [SmokeWindows]::Started()
+    @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ProcessId -ne $PID -and ($started -contains [int]$_.ProcessId -or $_.ExecutablePath -eq $wolf -or
+            ($_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -and $_.CommandLine.IndexOf("$work\", [StringComparison]::OrdinalIgnoreCase) -ge 0)) })
+}
+# It was told to close: it does, and well
+function Test-Closes($P, [string]$What = 'it closes') {
+    $ended = $P.WaitForExit(20000)
+    Check "$What, exit code 0" ($ended -and $P.ExitCode -eq 0) $(if ($ended) { "exit code $($P.ExitCode)$(if ($P.Log) { '; ' + (Get-Printed $P) })" } else { 'still there after 20 s' })
 }
 function Get-Privates { @(Get-CimInstance Win32_Process -Filter "Name='wolflite-smoke.exe'" | Where-Object { $_.CommandLine -match '--private \d' }) }
+# (a private window's folder is deleted by a process that tries for a minute)
 function Test-NothingStays([string]$What) {
-    $none = Wait-Until 30 { (Get-Rest).Count -eq 0 }
-    Check "$What leaves no process of WolfLite or the web engine behind" $none ((Get-Rest | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')
+    $none = Wait-Until 75 { (Get-Rest).Count -eq 0 }
+    Check "$What leaves no process behind" $none ((Get-Rest | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')
 }
 function Remove-Rest {
     foreach ($s in $script:sites) { $s.Stop() }
@@ -219,6 +262,22 @@ function Stop-Hard($P) {
     if (-not $P.WaitForExit(10000)) { throw 'it can not be killed' }
 }
 
+# What a page answers to a script, by way of developer tools: `$Is` says which page.
+function Get-Eval([int]$Tools, [scriptblock]$Is, [string]$Js) {
+    $ws = (@(Get-Api $Tools '/json' | ForEach-Object { $_ }) | Where-Object { $_.type -eq 'page' } | Where-Object $Is | Select-Object -First 1).webSocketDebuggerUrl
+    if (-not $ws) { return 'developer tools do not know the page' }
+    $ask = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $Js; awaitPromise = $true; returnByValue = $true } } | ConvertTo-Json -Compress -Depth 5
+    $c = New-Object Net.WebSockets.ClientWebSocket
+    $stop = (New-Object Threading.CancellationTokenSource 20000).Token
+    try {
+        $null = $c.ConnectAsync([uri]$ws, $stop).GetAwaiter().GetResult()
+        $null = $c.SendAsync((New-Object 'ArraySegment[byte]' (, [Text.Encoding]::UTF8.GetBytes($ask))), 'Text', $true, $stop).GetAwaiter().GetResult()
+        $b = New-Object 'ArraySegment[byte]' (, (New-Object byte[] 65536))
+        $n = $c.ReceiveAsync($b, $stop).GetAwaiter().GetResult().Count
+        [Text.Encoding]::UTF8.GetString($b.Array, 0, $n)
+    } catch { "no answer in 20 s: $($_.Exception.Message)" } finally { $c.Dispose() }
+}
+
 # It makes the Start menu entry point to itself: put back what was there.
 $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\WolfLite.lnk'
 $lnkBefore = if (Test-Path $lnk) { [IO.File]::ReadAllBytes($lnk) }
@@ -230,7 +289,20 @@ if (/bridge/.test(location.search)) window.__wlApi("/api/report-title?tab_id=" +
 </script>
 '@
 
+# Something that only this own page says, and the end of its title in a tab
+$own = [ordered]@{
+    '/chrome'    = 'id="setbtn"', ''
+    '/start'     = 'id="recents"', 'WolfLite start'
+    '/settings'  = '>Settings</h1>', 'settings'
+    '/history'   = '>History</h1>', 'history'
+    '/bookmarks' = '>Bookmarks</h1>', 'bookmarks'
+    '/about'     = '>Principles</h2>', 'about'
+    '/import'    = '>Import from another browser</h1>', 'import'
+    '/addons'    = '>Add-ons</h1>', 'add-ons'
+}
+
 try {
+    [SmokeWindows]::Follow()
     if (Get-NetTCPConnection -State Listen -LocalPort 8090 -ErrorAction SilentlyContinue) { throw 'port 8090 is taken: close the WolfLite or the other program that has it' }
 
     Part 'started for the first time' {
@@ -242,9 +314,9 @@ try {
         Check 'its window is there' (Wait-Until 30 { [SmokeWindows]::Titles($first.Id) -contains 'WolfLite' }) ([SmokeWindows]::Titles($first.Id) -join ' | ')
         $addresses = @((Get-Listening $first.Id).LocalAddress | Sort-Object -Unique)
         Check 'it listens on 127.0.0.1 only' ("$addresses" -eq '127.0.0.1') "$addresses"
-        foreach ($path in '/chrome', '/start', '/settings', '/history', '/bookmarks', '/about', '/import', '/addons') {
-            $said = try { $r = Invoke-WebRequest "http://127.0.0.1:$port$path" -UseBasicParsing -TimeoutSec 10; "$($r.StatusCode) $($r.Headers['Content-Type']) $($r.Content.Length) $($r.Content -match '(?i)<!doctype html')" } catch { "$($_.Exception.Message)" }
-            Check "own page $path" ($said -match '^200 text/html.* \d{3,} True$') $said
+        foreach ($path in $own.Keys) {
+            $said = try { $r = Invoke-WebRequest "http://127.0.0.1:$port$path" -UseBasicParsing -TimeoutSec 10; "$($r.StatusCode) $($r.Headers['Content-Type']) $($r.Content.Length) $($r.Content -match '(?i)<!doctype html') $($r.Content.Contains($own[$path][0]))" } catch { "$($_.Exception.Message)" }
+            Check "own page $path is served" ($said -match '^200 text/html.* \d{3,} True True$') "$said; it should have $($own[$path][0])"
         }
         $status = try { [int](Invoke-WebRequest "http://127.0.0.1:$port/api/history" -Headers @{ 'Sec-Fetch-Site' = 'cross-site'; Origin = 'https://evil.example' } -UseBasicParsing -TimeoutSec 10).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
         Check 'a website can not read the history' ($status -eq 403) "$status"
@@ -284,15 +356,14 @@ try {
         Check 'a bookmark made in it is in the first' (Wait-Until 10 { (Get-Api $port '/api/bookmarks/check?url=https%3A%2F%2Fkept.invalid%2F').bookmarked })
         Save-Screen 'smoke-windows.png'
         $null = Get-Api $pport '/api/window/close'
-        Check 'the private window closes' $private.WaitForExit(20000)
-        Check 'its folder is deleted' (Wait-Until 30 { -not (Test-Path "$data\private") }) ((Get-ChildItem "$data\private" -Recurse -Name -ErrorAction SilentlyContinue | Select-Object -First 8) -join ', ')
+        Test-Closes $private 'the private window closes'
+        Check 'its folder is deleted' (Wait-Until 75 { -not (Test-Path "$data\private") }) ((Get-ChildItem "$data\private" -Recurse -Name -ErrorAction SilentlyContinue | Select-Object -First 8) -join ', ')
         Check 'the first is still there' (-not $first.HasExited -and (Test-IsWolf $port))
-        if ((Get-Printed $first) -match 'toolbar was gone') { Note "the toolbar had to be made again: $(Get-Printed $first)" }
+        Check 'its toolbar was there all the time' ((Get-Printed $first) -notmatch 'toolbar was gone') (Get-Printed $first)
 
         # Closed as with the X
         [SmokeWindows]::Close($first.Id, 'WolfLite')
-        $ended = $first.WaitForExit(20000)
-        Check 'closing its window ends it, exit code 0' ($ended -and $first.ExitCode -eq 0) $(if ($ended) { "exit code $($first.ExitCode)" } else { 'still there after 20 s' })
+        Test-Closes $first 'closing its window ends it'
         Test-NothingStays 'closing it'
         Check 'no port was written down: 8090 is the usual one' (-not (Test-Path "$data\port.json"))
     }
@@ -316,12 +387,12 @@ try {
         # Closed and started in the same moment: the new one waits, and runs
         $null = Get-Api $port '/api/window/close'
         $three = Start-Wolf 'while-it-closes'
-        Check 'the old one ends' $two.WaitForExit(20000)
+        Test-Closes $two 'the old one ends'
         $port = Wait-Runs $three 'one that is started while the other closes'
         $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString($url))
         Check 'and a page loads in it' (Wait-Until 60 { (Get-Tabs $port).title -contains 'Smoke page' }) "$(Get-Tabs $port | ConvertTo-Json -Compress); $(Get-Printed $three)"
         $null = Get-Api $port '/api/window/close'
-        Check 'it closes' $three.WaitForExit(20000)
+        Test-Closes $three
         Test-NothingStays 'closing it'
     }
 
@@ -346,7 +417,7 @@ try {
         Start-Again 'with both taken, a second start' @('https://third.invalid/')
         Check 'with both taken, it finds the first' (Wait-Tab $new 'https://third.invalid/')
         $null = Get-Api $new '/api/window/close'
-        Check 'it closes' $two.WaitForExit(20000)
+        Test-Closes $two
         Test-NothingStays 'closing it'
     }
 
@@ -394,33 +465,38 @@ try {
         $env:WOLFLITE_DEVTOOLS_PORT = $tools = Get-FreePort
         $one = Start-Wolf 'website'
         $port = Wait-Runs $one 'a copy with a port of its own'
+        # WolfLite's own pages in the engine: each shows its text, and the toolbar its buttons
+        $shows = '[document.title, document.body.innerText.trim().length > 20, document.body.getBoundingClientRect().height > 100].join("|")'
+        foreach ($path in @($own.Keys) -ne '/chrome') {
+            $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$port$path"))
+            $want = [regex]::Escape($own[$path][1]) + '|true|true"'
+            $want = $want.Replace('|', '\|')
+            $shown = Wait-Until 30 { ($script:said = Get-Eval $tools { ([uri]$_.url).AbsolutePath -eq $path } $shows) -match $want }
+            Check "own page $path shows in a tab" $shown $script:said
+        }
+        $shown = Wait-Until 30 { ($script:said = Get-Eval $tools { ([uri]$_.url).AbsolutePath -eq '/chrome' } '"" + (document.getElementById("setbtn").getBoundingClientRect().width > 10)') -match '"true"' }
+        Check 'the toolbar shows its buttons' $shown $script:said
         $tab = (Get-Api $port '/api/tabs/new?url=https%3A%2F%2Fexample.com%2F').tab_id
         if (-not (Wait-Until 45 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Example Domain' })) {
-            Note 'example.com did not load, so this was not looked at'
+            Note 'example.com did not load, so page scripts on a website were not looked at'
+            Write-Host '::warning::smoke.ps1: example.com did not load, so page scripts on a website were not looked at'
         } else {
-            $ws = (@(Get-Api $tools '/json' | ForEach-Object { $_ }) | Where-Object { $_.type -eq 'page' -and $_.url -eq 'https://example.com/' })[0].webSocketDebuggerUrl
             $js = 'window.__wlApi("/api/report-title?tab_id=" + WL_TAB_ID + "&tok=" + encodeURIComponent(WL_TOKEN) + "&title=Said+by+a+website").then(JSON.stringify)'
-            $ask = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $js; awaitPromise = $true; returnByValue = $true } } | ConvertTo-Json -Compress -Depth 5
-            $c = New-Object Net.WebSockets.ClientWebSocket
-            $stop = (New-Object Threading.CancellationTokenSource 20000).Token
-            $said = try {
-                $null = $c.ConnectAsync([uri]$ws, $stop).GetAwaiter().GetResult()
-                $null = $c.SendAsync((New-Object 'ArraySegment[byte]' (, [Text.Encoding]::UTF8.GetBytes($ask))), 'Text', $true, $stop).GetAwaiter().GetResult()
-                $b = New-Object 'ArraySegment[byte]' (, (New-Object byte[] 65536))
-                $n = $c.ReceiveAsync($b, $stop).GetAwaiter().GetResult().Count
-                [Text.Encoding]::UTF8.GetString($b.Array, 0, $n)
-            } catch { "no answer in 20 s: $($_.Exception.Message)" }
+            $said = Get-Eval $tools { $_.url -eq 'https://example.com/' } $js
             Check 'page scripts reach WolfLite from an https website' (Wait-Until 5 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Said by a website' }) $said
             Save-Screen 'smoke-windows-website.png'
         }
         $other = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($site.Port)/page"))).tab_id
-        if (Wait-Until 20 { (Get-Tabs $port | Where-Object { $_.id -eq $other }).title -eq 'Changed by an add-on' }) {
-            $own = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$($site.Port)/page"))).tab_id
-            $title = Wait-Until 20 { (Get-Tabs $port | Where-Object { $_.id -eq $own }).title -eq 'Smoke page' }
-            Check 'an add-on can not change what is on 127.0.0.1' ($title -and -not (Wait-Until 2 { (Get-Tabs $port | Where-Object { $_.id -eq $own }).title -ne 'Smoke page' })) "$(Get-Tabs $port | Where-Object { $_.id -eq $own } | ConvertTo-Json -Compress)"
-        } else { Note 'the engine did not take the test add-on, so what add-ons may do was not looked at' }
+        # (if the engine doesn't take the test add-on any more, this needs another way to give it one)
+        $taken = Wait-Until 30 { (Get-Tabs $port | Where-Object { $_.id -eq $other }).title -eq 'Changed by an add-on' }
+        Check 'the engine takes the test add-on' $taken "$(Get-Tabs $port | Where-Object { $_.id -eq $other } | ConvertTo-Json -Compress)"
+        if ($taken) {
+            $mine = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$($site.Port)/page"))).tab_id
+            $title = Wait-Until 20 { (Get-Tabs $port | Where-Object { $_.id -eq $mine }).title -eq 'Smoke page' }
+            Check 'an add-on can not change what is on 127.0.0.1' ($title -and -not (Wait-Until 2 { (Get-Tabs $port | Where-Object { $_.id -eq $mine }).title -ne 'Smoke page' })) "$(Get-Tabs $port | Where-Object { $_.id -eq $mine } | ConvertTo-Json -Compress)"
+        }
         $null = Get-Api $port '/api/window/close'
-        Check 'it closes' $one.WaitForExit(20000)
+        Test-Closes $one
         Test-NothingStays 'closing it'
     }
 
@@ -454,32 +530,44 @@ try {
             if ($listens.Count) { $null = Get-Api $listens[0].LocalPort '/api/window/close' }
         }
         Check 'they close' (Wait-Until 30 { (Get-Privates).Count -eq 0 })
-        Check 'their folder is deleted' (Wait-Until 30 { -not (Test-Path "$data\private") })
+        Check 'their folder is deleted' (Wait-Until 75 { -not (Test-Path "$data\private") })
         $null = Get-Api $port '/api/window/close'
-        Check 'the one they were opened from closes' $first.WaitForExit(20000)
+        Test-Closes $first 'the one they were opened from closes'
         Test-NothingStays 'closing it'
     }
 
-    # One that runs and does not answer: no second one in the same data folder
-    Part 'one that hangs' {
-        Use-NewData 'hangs'
-        $one = Start-Wolf 'hangs'
-        $port = Wait-Runs $one 'one that will hang'
-        $null = [SmokeWindows]::NtSuspendProcess($one.Handle)
-        $two = Start-Wolf 'second-to-one-that-hangs' @('https://lost.invalid/')
-        $said = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "WolfLite can't start" }
-        $what = if ($two.HasExited) { "it ended with exit code $($two.ExitCode)" } else { "its windows: $([SmokeWindows]::Titles($two.Id) -join ' | ')" }
-        Check 'a second start says so in a window' ($said -and -not $two.HasExited) "$what; it printed: $(Get-Printed $two)"
-        Check 'and prints it' ((Get-Printed $two) -match 'does not answer') (Get-Printed $two)
-        Save-Screen 'smoke-windows-hangs.png'
-        [SmokeWindows]::Close($two.Id, "WolfLite can't start")
-        $ended = $two.WaitForExit(10000)
-        Check 'once that is closed it ends, exit code 1' ($ended -and $two.ExitCode -eq 1) $(if ($ended) { "exit code $($two.ExitCode)" } else { 'still there after 10 s' })
-        $null = [SmokeWindows]::NtResumeProcess($one.Handle)
-        Check 'the first goes on' (Wait-Until 20 { Test-IsWolf $port })
-        $null = Get-Api $port '/api/window/close'
-        Check 'and closes' $one.WaitForExit(20000)
-        Test-NothingStays 'closing it'
+    # One that runs and does not answer: no second one in the same data folder, and no silence
+    # either. All of it hangs, or (more likely) only its window.
+    foreach ($how in 'all of it', 'only its window', 'all of it, with WOLFLITE_PORT') {
+        Part "one that hangs: $how" {
+            Use-NewData ('hangs-' + $how.Length)
+            if ($how -match 'PORT') { $env:WOLFLITE_PORT = Get-FreePort }
+            $one = Start-Wolf 'hangs'
+            $port = Wait-Runs $one 'one that will hang'
+            $thread = $null
+            if ($how -eq 'only its window') {
+                if (-not (Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' })) { throw 'it has no window' }
+                $thread = [SmokeWindows]::Hang($one.Id, 'WolfLite')
+                Check 'the rest of it still answers' (Test-IsWolf $port)
+            } else { $null = [SmokeWindows]::NtSuspendProcess($one.Handle) }
+            $two = Start-Wolf 'second-to-one-that-hangs' @('https://lost.invalid/')
+            $said = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "WolfLite can't start" }
+            $what = if ($two.HasExited) { "it ended with exit code $($two.ExitCode)" } else { "its windows: $([SmokeWindows]::Titles($two.Id) -join ' | ')" }
+            Check 'a second start says so in a window' ($said -and -not $two.HasExited) "$what; it printed: $(Get-Printed $two)"
+            Check 'and prints it' ((Get-Printed $two) -match 'running already, but it does not answer') (Get-Printed $two)
+            Save-Screen "smoke-windows-hangs-$($how.Length).png"
+            [SmokeWindows]::Close($two.Id, "WolfLite can't start")
+            $ended = $two.WaitForExit(10000)
+            Check 'once that is closed it ends, exit code 1' ($ended -and $two.ExitCode -eq 1) $(if ($ended) { "exit code $($two.ExitCode)" } else { 'still there after 10 s' })
+            if ($thread) { [SmokeWindows]::GoOn($thread) } else { $null = [SmokeWindows]::NtResumeProcess($one.Handle) }
+            Check 'the first goes on' (Wait-Until 20 { Test-IsWolf $port })
+            Start-Again 'and a start after that' @('https://found.invalid/')
+            Check 'opens its address in it' (Wait-Tab $port 'https://found.invalid/')
+            Check 'what was said to have failed did not open later' (-not ((Get-Tabs $port).url -contains 'https://lost.invalid/'))
+            $null = Get-Api $port '/api/window/close'
+            Test-Closes $one 'and closes'
+            Test-NothingStays 'closing it'
+        }
     }
 } catch {
     Check 'the test runs to its end' $false $_.Exception.Message

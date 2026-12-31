@@ -351,7 +351,7 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 
 | `packaging/windows/` | What it tests |
 |---|---|
-| `smoke.ps1` | Starts; own pages; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; no process stays behind |
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; add-ons kept out of own pages; no process stays behind |
 | `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing over an open WolfLite; uninstalling. Port 8090 is taken meanwhile |
 
 - Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
@@ -362,7 +362,11 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
   `engine()` (`main.rs`) may depend on the window or its port.
 - **A port that another program has on all addresses** (0.0.0.0) can be taken on 127.0.0.1 all
   the same on Windows. `on_all_addresses` (`port.rs`) looks first.
-- **One that hangs**: a second start says so and ends, as on Linux.
+- **One that hangs**: a second start says so and ends, as on Linux, whether all of it hangs or
+  only its window. For the second, `/api/window/start` asks the window first, like the channel
+  does (`is_staying`): the port is still tried when the channel gave no answer.
+- **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every
+  process that is started from then on belongs to it, whatever its name and its parent.
 - Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,
   Tor windows, updating itself, more than one screen or a scaled one, Windows 10 (the runner is
   Windows Server 2025).
