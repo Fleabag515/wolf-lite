@@ -227,8 +227,12 @@
       }
       el.setAttribute(PROPS[p], olds[i]);
       s.setProperty(p, set[p], "important");
-      var v = r.on[p] = value(p, olds[i], set[p], s.getPropertyValue(p));
-      if (prev[p] && prev[p] !== v) remember(r, p, prev[p]);
+      var v = prev[p];
+      if (!v || v.own !== olds[i] || v.set !== set[p]) {
+        if (v) remember(r, p, v);
+        v = value(p, olds[i], set[p], s.getPropertyValue(p));
+      }
+      r.on[p] = v;
     });
     watched(el, r);
   }
@@ -242,7 +246,8 @@
       had = r.prev = r.on;
       r.on = {};
     }
-    for (var prop in PROPS) {
+    // (one we know: only what was changed in it at some time)
+    for (var prop in r ? Object.assign({}, r.was, r.prev) : PROPS) {
       var o = el.getAttribute(PROPS[prop]), last = r && r.prev && r.prev[prop], older = r && r.was && r.was[prop];
       if (o !== null) el.removeAttribute(PROPS[prop]);
       if (!s || !last && !older && o === null) continue;
@@ -253,9 +258,10 @@
         else if (now && !strong) [last].concat(older || []).some(function (w) { if (w && w.ours === now) o = w.own; return o !== null; });
         if (o === null) continue;
       } else if (!strong || !isPlainColor(prop, o) && !written.has(o)) continue; // a copy
+      if (!o) { s.removeProperty(prop); continue; }
       var v = /^(?:@([\w-]+):)?([^]*?)(!important)?$/.exec(o);
       if (v[1]) { s.removeProperty(prop); whole.push(v); }
-      else if (o) s.setProperty(prop, v[2], v[3] ? "important" : ""); else s.removeProperty(prop);
+      else s.setProperty(prop, v[2], v[3] ? "important" : "");
     }
     whole.forEach(function (v) {
       // (the shorthand would undo what follows it)
@@ -388,7 +394,10 @@
     return look;
   }
   // Something in an editor, which is not the editor itself. (Also a part of it that can't be edited.)
+  var editors = null; // (are there any? looked up once each time something is checked)
   function isEdited(el) {
+    if (editors === null) editors = document.designMode === "on" || Array.from(roots).some(function (r) { return !!r.querySelector("[contenteditable]"); });
+    if (!editors) return false;
     var p = up(el);
     if (!p || el === document.body) return false;
     return !!(el.isContentEditable && p.isContentEditable || p.closest && p.closest('[contenteditable]:not([contenteditable="false" i])'));
@@ -806,8 +815,6 @@
     if (paused.size) sweeping = setTimeout(sweep, 500);
   }
   function noteStyle(el, before) {
-    var p = paused.get(el);
-    if (p) { p.moved = true; return; }
     if (isOdd(el)) return;
     var now = colorsIn(el.getAttribute("style")), was = colorsIn(before);
     if (now !== was) { dull.delete(el); return recolored(el, now, was); }
@@ -847,6 +854,7 @@
     muts.forEach(function (m) {
       var t = m.target;
       if (m.type === "attributes") {
+        if (paused.size && m.attributeName === "style" && paused.has(t)) { paused.get(t).moved = true; return; }
         var a = m.attributeName || "";
         if (a.indexOf("data-wl-") === 0) return;
         if (isSheetLink(t) || isPageStyle(t)) { restyled = true; return; }
@@ -883,6 +891,7 @@
   }
   // Runs fn, which changes the page, without taking its changes for the page's own.
   function seenChanges(fn) {
+    editors = null;
     if (obs) noteAll(obs.takeRecords());
     fn();
     if (obs) obs.takeRecords();
@@ -1038,6 +1047,7 @@
   var STILL_RULE = ["", "::before", "::after"].map(function (p) { return "[" + STILL + "]" + p; }).join() + "{ transition-duration: 0s !important; transition-delay: 0s !important; }";
   function atOnce(fn) {
     moving = false;
+    editors = null;
     roots.forEach(function (r) { moving = moving || !r.getAnimations || r.getAnimations().length > 0; });
     still = true;
     css("still", "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; }");

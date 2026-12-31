@@ -59,6 +59,7 @@ function page(opts = {}) {
   const document = {
     nodeType: 9, readyState: "complete", documentElement: html, head, body,
     adoptedStyleSheets: [],
+    querySelector: () => null,
     querySelectorAll: (q) => matching(els.filter((e) => e.isConnected), q),
     getElementById: (id) => extra.find((x) => x.id === id) || null,
     createElementNS: () => ({}), // (what tests if the page is drawn on something dark)
