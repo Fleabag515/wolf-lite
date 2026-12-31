@@ -319,11 +319,14 @@ fn forget(window: u32, tor: bool, beside: bool) {
         // (a private window that is just opening puts something in there before its engine runs)
         #[cfg(windows)]
         let Some(_nobody_opens) = hold(&wl_demo::data_dir().join(FOLDERS_LOCK)) else { continue };
-        if !in_use() && dir.join(wl_demo::addons::MARKER).exists() {
+        // (asked once: if the engine ended between two answers, the folder would be deleted and
+        // what add-ons stored not kept)
+        let free = !in_use();
+        if free && dir.join(wl_demo::addons::MARKER).exists() {
             wl_demo::addons::keep_private_data(&dir);
             let _ = std::fs::remove_file(dir.join(wl_demo::addons::MARKER));
         }
-        if !in_use() && std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+        if free && std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
             return;
         }
     }

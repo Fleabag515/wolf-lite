@@ -75,8 +75,8 @@ const key = document.documentElement.dataset.key;  // (what main.js, which ran i
 const say = (o) => fetch("SITE/said", { method: "POST", body: JSON.stringify({ who: "NAME", at: location.href, ...o }) }).catch(() => {});
 document.title = "NAME " + document.title;
 chrome.storage.local.get("last", (d) => {  // (what it stored on another page before)
-  chrome.storage.local.set({ last: location.href });
-  say({ here: true, key, before: d.last || "" });
+  // (said once that is stored: the window may be closed as soon as it is heard)
+  chrome.storage.local.set({ last: location.href }, () => say({ here: true, key, before: d.last || "" }));
 });
 if (location.origin !== "SITE") setTimeout(async () => {
   const api = await fetch("/api/tabs").then(async (r) => r.status + " " + await r.text(), String);
