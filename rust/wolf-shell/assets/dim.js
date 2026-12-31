@@ -78,6 +78,7 @@
     roots.add(root);
     adopt(root);
     if (obs) obs.observe(root, WHAT);
+    root.addEventListener("animationend", animated, { capture: true, passive: true }); // (isn't told outside)
     // (so that a change around the component is followed into it)
     if (!root.host.isContentEditable) root.host.setAttribute(WATCH, "");
   }
@@ -205,7 +206,7 @@
   // What was changed: element -> { on, prev, was, bare, at, pseudo }. `on` has a value() for
   // each property that is changed now, `prev` those from before the last check, and `was` a few
   // older ones: a page that highlights something puts back the color it found there, which can
-  // be ours. `bare`: it had no style attribute. `at`: the `epoch` it was done in (see restore()).
+  // be ours. `bare`: it had no style attribute. `at`: the `epoch` it was done in (see isOutdated()).
   var marks = new WeakMap(), epoch = 1, touched = false;
   function on(el, prop) { var r = marks.get(el); return !!(r && r.on[prop]); }
   function record(el) { var r = marks.get(el); if (!r) marks.set(el, r = { on: {}, prev: null, was: null, bare: false, at: 0, pseudo: null }); return r; }
@@ -288,7 +289,8 @@
     el.removeAttribute(ATTR_P);
     if (isEdited(el)) el.removeAttribute(WATCH);
   }
-  // One that was dimmed and then away from the page for a while, or a copy of a dimmed one.
+  // One that was dimmed and then away from the page while its colors may have changed, or a copy
+  // of a dimmed one.
   function isOutdated(el) {
     if (!el.hasAttribute(WATCH)) return false;
     var r = marks.get(el), id = el.getAttribute(ATTR_P);
@@ -669,6 +671,7 @@
     var jobs = [], batch = [], drawings = new Set(), seen = new Set(), samples = new Map(), inverted = isInverted();
     var html = document.documentElement, body = document.body, themed = changed.has(html) || changed.has(body);
     var root = themed || alone.has(html) || alone.has(body);
+    if (themed) epoch++;
     seenChanges(function () {
       if (frame) { cancelAnimationFrame(frame); frame = 0; } // (asked for by the last changes, which are in this one)
       alone.forEach(function (el) {
@@ -753,6 +756,8 @@
   function check() {
     var t0 = Date.now();
     missed = false;
+    epoch++; // (for what is away from the page now)
+    calm = new WeakMap();
     listen();
     seenChanges(function () {
       prune();
@@ -775,6 +780,9 @@
   function onLoad(e) { if (e.target && isSheetLink(e.target)) recheckSoon(); }
   function onError(e) { if (e.target && e.target.tagName === "LINK") failed.add(e.target); }
 
+  function isPage(el) { return el === document.documentElement || el === document.body; }
+  // The dark look of a page can also be just this in its style.
+  function lookIn(style) { return style ? (/(^|;)\s*color-scheme\s*:[^;]*/i.exec(style) || [""])[0] + (/filter\s*:[^;]*invert\([^;]*/i.exec(style) || [""])[0] : ""; }
   // The colors in a style attribute. Sites that animate do so by writing other things there
   // (or a variable with a size or a number) all the time.
   function colorsIn(style) {
@@ -790,6 +798,7 @@
   // followed at once.
   var often = new WeakMap();
   function noteChange(el, name) {
+    calm = new WeakMap();
     if (changed.get(el) === false || isOdd(el)) return; // (it is about to be looked at)
     var names = often.get(el), now = Date.now();
     if (!names) often.set(el, names = {});
@@ -808,7 +817,7 @@
   // until it is quiet, each time for longer. The page itself is always followed.
   var paces = new WeakMap();
   function follow(el) {
-    if (el !== document.documentElement && el !== document.body) {
+    if (!isPage(el)) {
       var o = paces.get(el), now = Date.now();
       if (!o || now - o.last > 3000 + o.wait) paces.set(el, o = { n: 0, wait: 0 });
       o.last = now;
@@ -841,17 +850,19 @@
   }
   function noteStyle(el, before) {
     if (isOdd(el)) return;
+    if (isPage(el) && lookIn(el.getAttribute("style")) !== lookIn(before)) recheckSoon();
     var now = colorsIn(el.getAttribute("style")), was = colorsIn(before);
     if (now !== was) { dull.delete(el); return recolored(el, now, was); }
     // (moved ten times and still the same colors: likely an animation)
     var n = (dull.get(el) || 0) + 1;
     dull.set(el, n);
-    if (n >= 10) pause(el, { colors: now });
+    if (n >= 10 && !isPage(el)) pause(el, { colors: now });
   }
   // (a color in a variable can be used anywhere in the element, and one of <html> anywhere)
   function recolored(el, now, was) {
     var vars = varsIn(now) !== varsIn(was);
-    if (vars && (el === document.documentElement || el === document.body)) newVars();
+    calm = new WeakMap();
+    if (vars && isPage(el)) newVars();
     else if (vars || el.namespaceURI === SVG_NS) noteChange(el, "style");
     if (varsIn(now, true) !== varsIn(was, true)) follow(el);
   }
@@ -900,7 +911,7 @@
       }
     });
     if (document.hidden && added.size + changed.size > 500) { missed = true; added.clear(); changed.clear(); }
-    if (added.size || missed) soon();
+    if (added.size || missed) { calm = new WeakMap(); soon(); }
     if (restyled) recheckSoon();
   }
   // What an animation writes comes just before a frame is drawn, and waiting for the next one
@@ -944,13 +955,16 @@
   // The mouse. What it went into (the biggest part around it that is small) is tried out, at
   // most every 0.1 s; if it has other colors under the mouse it is `lit`, until the mouse is
   // somewhere else.
-  var entered = new Set(), lit = new Set(), hoverAt = 0, hovering = false;
+  // `calm`: what the mouse was over, with the part that was tried out for it in vain. That isn't
+  // done again until something changes in the page.
+  var entered = new Map(), lit = new Set(), calm = new WeakMap(), hoverAt = 0, hovering = false;
   function pointed(e) {
     if (!obs) return;
     if (e.type === "mouseover") {
       var from = e.relatedTarget ? chain(e.relatedTarget) : [];
-      var el = chain(e.composedPath()[0]).filter(function (x) { return x.nodeType === 1 && from.indexOf(x) < 0 && !isOdd(x) && count(x) <= SMALL; }).pop();
-      if (el) entered.add(el);
+      var over = e.composedPath()[0], el = chain(over).filter(function (x) { return x.nodeType === 1 && from.indexOf(x) < 0 && !isOdd(x) && count(x) <= SMALL; }).pop();
+      var tried = calm.get(over);
+      if (el && !(tried && tried.contains(el))) entered.set(el, over);
     } else if (e.relatedTarget) return; // (mouseout: only when it leaves the page)
     if (hovering || !entered.size && !lit.size) return;
     hovering = true;
@@ -962,7 +976,10 @@
     hoverAt = Date.now();
     if (!obs) return;
     lit.forEach(function (el) { if (!el.isConnected || !el.matches(":hover")) { lit.delete(el); changed.set(el, false); } });
-    entered.forEach(function (el) { if (el.isConnected && el.matches(":hover") && !isInnerSvg(el) && differs(el)) { lit.add(el); changed.set(el, false); } });
+    entered.forEach(function (over, el) {
+      if (!el.isConnected || !el.matches(":hover") || isInnerSvg(el)) return;
+      if (differs(el)) { lit.add(el); changed.set(el, false); } else if (over.matches(":hover")) calm.set(over, el);
+    });
     entered.clear();
     if (!changed.size) return;
     if (frame) cancelAnimationFrame(frame);
@@ -995,9 +1012,12 @@
   function used(e) {
     var t = obs && e.composedPath()[0];
     if (!t || t.nodeType !== 1) return;
+    calm = new WeakMap();
     changed.set((e.type === "change" && up(t)) || t, false);
     soon();
   }
+  // The site's animation is over: the color it ends on can stay.
+  function animated(e) { if (obs && e.target.nodeType === 1) follow(e.target); }
   var resized = 0;
   function onResize() { clearTimeout(resized); resized = setTimeout(recheckSoon, 150); }
   // (Again and again: document.open() takes them away. One that is there isn't added twice.)
@@ -1006,6 +1026,7 @@
     document.addEventListener("load", onLoad, true);
     document.addEventListener("error", onError, true);
     ["mouseover", "mouseout"].forEach(function (t) { document.addEventListener(t, pointed, quietly); });
+    document.addEventListener("animationend", animated, quietly);
     ["focusin", "focusout", "change"].forEach(function (t) { document.addEventListener(t, used, quietly); });
     window.addEventListener("resize", onResize);
     if (!shell) window.addEventListener("message", told, true);
@@ -1150,7 +1171,7 @@
       if (n !== question) return;
       if (!/^\d+,[01]$/.test(now)) return setTimeout(again, 1000);
       now = now.split(",");
-      setTo(+now[0], now[1] === "1");
+      if (+now[0] !== level || (now[1] === "1") !== media) setTo(+now[0], now[1] === "1");
       askShell();
     }, function () { setTimeout(again, 1000); });
   }
