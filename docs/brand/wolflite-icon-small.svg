@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="32" height="32" role="img" aria-label="WolfLite">
+  <!-- WolfLite app icon for 32 px and below (wolflite-icon-16.svg is sharper at exactly 16). Author: WolfLite project (own artwork). -->
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#24345F"/><stop offset="1" stop-color="#0D1428"/></linearGradient></defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="232" fill="url(#g)"/>
+  <rect x="16" y="16" width="992" height="992" rx="216" fill="none" stroke="#6E9BFF" stroke-opacity="0.28" stroke-width="32"/>
+  <path d="M521 348 512 351 393 311 226 106 175 426 123 580 274 700 411 863 512 910 521 905Z" fill="#EAF1FF"/>
+  <path d="M512 351 631 311 798 106 849 426 901 580 750 700 613 863 512 910Z" fill="#6E9BFF"/>
+  <path d="M259 498 444 575 415 650 312 626ZM765 498 580 575 609 650 712 626ZM411 771 613 771 512 879Z" fill="#0D1428"/>
+</svg>

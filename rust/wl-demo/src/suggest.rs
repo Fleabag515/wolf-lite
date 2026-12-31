@@ -1,247 +1,16 @@
-//! Address bar suggestions, worked out on your computer: the pages you visited or
-//! bookmarked and the tabs you have open that match what you typed, ranked the way
-//! Firefox ranks them ("frecency": visited often and lately ranks first), plus the
-//! site address to complete inline as you type ("gi" -> "github.com/").
-//!
-//! Search predictions from the web come from [`web`], only when that setting is on.
+//! Address bar suggestions. What matches in your history, bookmarks and tabs is worked out
+//! by [`wl_search::suggest`]; search predictions from the web come from [`web`], only when
+//! that setting is on.
 
 use crate::{bookmarks::Bookmark, HistoryEntry, TabInfo};
-use std::collections::HashMap;
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct Item {
-    /// "tab", "bookmark" or "history".
-    pub kind: &'static str,
-    pub title: String,
-    pub url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tab_id: Option<u64>,
-}
-
-/// The rest of the address to fill in after what was typed.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct Autofill {
-    /// What the address bar shows: what was typed, then the completion (selected).
-    pub text: String,
-    /// The address Enter opens.
-    pub url: String,
-}
-
-#[derive(Debug, Default, PartialEq, serde::Serialize)]
-pub struct Local {
-    pub autofill: Option<Autofill>,
-    /// Open tabs that match, to switch to.
-    pub tabs: Vec<Item>,
-    /// Matching history and bookmarks, best first.
-    pub pages: Vec<Item>,
-}
-
-const DAY: u64 = 86_400;
-
-/// Firefox's visit weights: a visit counts for less the older it is.
-fn visit_weight(age: u64) -> u64 {
-    match age / DAY {
-        0..=4 => 100,
-        5..=14 => 70,
-        15..=31 => 50,
-        32..=90 => 30,
-        _ => 10,
-    }
-}
-
-/// "https://www.github.com/x" -> ("https://www.", "github.com/x"). The first part is
-/// what is left out when matching what you type.
-fn split_prefix(url: &str) -> Option<(&str, &str)> {
-    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
-    let scheme = if lower.starts_with("https://") {
-        8
-    } else if lower.starts_with("http://") {
-        7
-    } else {
-        return None;
-    };
-    let rest = &url[scheme..];
-    let www = if rest.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("www.")) { 4 } else { 0 };
-    Some(url.split_at(scheme + www))
-}
-
-fn host_of(core: &str) -> &str {
-    core.split(['/', '?', '#']).next().unwrap_or(core)
-}
-
-/// WolfLite's own pages and other local addresses are never suggested.
-fn is_local(core: &str) -> bool {
-    let host = host_of(core).rsplit('@').next().unwrap_or("");
-    let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host);
-    matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]" | "")
-}
-
-struct Page<'a> {
-    url: &'a str,
-    title: &'a str,
-    frecency: u64,
-    bookmarked: bool,
-}
-
-/// How well the typed words match a page, or None if one of them is missing.
-/// A site whose name starts with the first word ranks far ahead.
-fn match_boost(words: &[String], title: &str, core: &str) -> Option<u64> {
-    let title = title.to_lowercase();
-    let core_l = core.to_lowercase();
-    let mut boost = 1;
-    for (i, w) in words.iter().enumerate() {
-        if !title.contains(w.as_str()) && !core_l.contains(w.as_str()) {
-            return None;
-        }
-        if i == 0 && host_of(&core_l).starts_with(w.as_str()) {
-            boost = 8;
-        } else if i == 0 && boost == 1 {
-            let starts_word = |s: &str| s.split(|c: char| !c.is_alphanumeric()).any(|p| p.starts_with(w.as_str()));
-            if starts_word(&title) || starts_word(&core_l) {
-                boost = 2;
-            }
-        }
-    }
-    Some(boost)
-}
+use wl_search::suggest::{Local, Mark, Tab, Visit};
 
 /// Suggestions for `q` from history (newest first), bookmarks and open tabs.
 pub fn local(q: &str, history: &[HistoryEntry], bookmarks: &[&Bookmark], tabs: &[TabInfo], now: u64) -> Local {
-    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
-    if words.is_empty() {
-        return Local::default();
-    }
-
-    // One entry per address: its visits (the ten newest count) and whether it is bookmarked.
-    let mut pages: Vec<Page> = Vec::new();
-    let mut at: HashMap<&str, usize> = HashMap::new();
-    let mut counted: HashMap<&str, u32> = HashMap::new();
-    for h in history {
-        if split_prefix(&h.url).is_none_or(|(_, core)| is_local(core)) {
-            continue;
-        }
-        let n = counted.entry(&h.url).or_insert(0);
-        *n += 1;
-        let w = if *n <= 10 { visit_weight(now.saturating_sub(h.ts)) } else { 0 };
-        match at.get(h.url.as_str()) {
-            Some(&i) => pages[i].frecency += w,
-            None => {
-                at.insert(&h.url, pages.len());
-                pages.push(Page { url: &h.url, title: &h.title, frecency: w, bookmarked: false });
-            }
-        }
-    }
-    for b in bookmarks {
-        if split_prefix(&b.url).is_none_or(|(_, core)| is_local(core)) {
-            continue;
-        }
-        match at.get(b.url.as_str()) {
-            Some(&i) => {
-                pages[i].frecency += 100;
-                pages[i].bookmarked = true;
-                if !b.title.is_empty() {
-                    pages[i].title = &b.title;
-                }
-            }
-            None => {
-                at.insert(&b.url, pages.len());
-                pages.push(Page { url: &b.url, title: &b.title, frecency: 100, bookmarked: true });
-            }
-        }
-    }
-
-    let autofill = autofill(q, &pages);
-
-    let tabs: Vec<Item> = tabs
-        .iter()
-        .filter(|t| !t.active)
-        .filter_map(|t| {
-            let (_, core) = split_prefix(&t.url)?;
-            (!is_local(core) && match_boost(&words, &t.title, core).is_some()).then(|| Item {
-                kind: "tab",
-                title: if t.title.is_empty() { t.url.clone() } else { t.title.clone() },
-                url: t.url.clone(),
-                tab_id: Some(t.id),
-            })
-        })
-        .take(3)
-        .collect();
-
-    let mut ranked: Vec<(u64, &Page)> = pages
-        .iter()
-        .filter_map(|p| {
-            let (_, core) = split_prefix(p.url)?;
-            let title = if p.title == p.url { "" } else { p.title };
-            Some(((p.frecency + 1) * match_boost(&words, title, core)?, p))
-        })
-        .filter(|(_, p)| autofill.as_ref().is_none_or(|a| a.url != p.url))
-        // A page that is open in a tab is offered once, as the tab to switch to.
-        .filter(|(_, p)| !tabs.iter().any(|t| t.url == p.url))
-        .collect();
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let pages = ranked
-        .into_iter()
-        .take(8)
-        .map(|(_, p)| Item {
-            kind: if p.bookmarked { "bookmark" } else { "history" },
-            title: if p.title.is_empty() { p.url.to_string() } else { p.title.to_string() },
-            url: p.url.to_string(),
-            tab_id: None,
-        })
-        .collect();
-
-    Local { autofill, tabs, pages }
-}
-
-/// The address to complete inline. With no "/" typed, the site whose name starts with
-/// what you typed, visited most; after a "/", the visited address that continues it,
-/// up to its next "/".
-fn autofill(q: &str, pages: &[Page]) -> Option<Autofill> {
-    // Addresses are plain ASCII here; that also keeps the byte slicing below safe.
-    if q.is_empty() || !q.is_ascii() || q.contains(char::is_whitespace) || q.len() > 200 {
-        return None;
-    }
-    // What you typed, without the scheme and "www." it may start with.
-    let typed = match split_prefix(q) {
-        Some((_, core)) => core,
-        None if q.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("www.")) => &q[4..],
-        None => q,
-    };
-    if typed.is_empty() {
-        return None;
-    }
-    let lead = &q[..q.len() - typed.len()];
-    let continues = |s: &str| s.len() >= typed.len() && s.as_bytes()[..typed.len()].eq_ignore_ascii_case(typed.as_bytes());
-
-    if !typed.contains('/') {
-        // Sites: the visits of all their pages add up.
-        let mut sites: HashMap<String, (u64, &str)> = HashMap::new();
-        for p in pages {
-            let Some((prefix, core)) = split_prefix(p.url) else { continue };
-            let host = host_of(core);
-            if !host.is_ascii() || !continues(host) {
-                continue;
-            }
-            let e = sites.entry(host.to_ascii_lowercase()).or_insert((0, prefix));
-            e.0 += p.frecency + 1;
-        }
-        let (host, (_, prefix)) = sites.into_iter().max_by(|a, b| a.1 .0.cmp(&b.1 .0).then_with(|| b.0.cmp(&a.0)))?;
-        return Some(Autofill { text: format!("{lead}{typed}{}/", &host[typed.len()..]), url: format!("{prefix}{host}/") });
-    }
-
-    // Addresses: the most visited one that continues what was typed.
-    let (_, prefix, core) = pages
-        .iter()
-        .filter_map(|p| {
-            let (prefix, core) = split_prefix(p.url)?;
-            (core.len() > typed.len() && continues(core)).then_some((p.frecency, prefix, core))
-        })
-        .max_by_key(|(f, _, _)| *f)?;
-    let typed_core = typed;
-    let rest = &core[typed_core.len()..];
-    let cut = rest.find('/').map(|i| i + 1).unwrap_or(rest.len());
-    let done = &core[..typed_core.len() + cut];
-    Some(Autofill { text: format!("{lead}{typed_core}{}", &rest[..cut]), url: format!("{prefix}{done}") })
+    let mut visits = history.iter().map(|h| Visit { title: &h.title, url: &h.url, ts: h.ts });
+    let marks: Vec<Mark> = bookmarks.iter().map(|b| Mark { title: &b.title, url: &b.url }).collect();
+    let tabs: Vec<Tab> = tabs.iter().filter(|t| !t.active).map(|t| Tab { id: t.id, title: &t.title, url: &t.url }).collect();
+    wl_search::suggest::local(q, &mut visits, &marks, &tabs, now)
 }
 
 /// Search predictions from DuckDuckGo for what you typed, as their own little service:
@@ -321,11 +90,12 @@ pub mod web {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wl_search::suggest::{Autofill, Item};
 
     const NOW: u64 = 2_000_000_000;
 
     fn h(url: &str, title: &str, days_ago: u64) -> HistoryEntry {
-        HistoryEntry { url: url.into(), title: title.into(), ts: NOW - days_ago * DAY }
+        HistoryEntry { url: url.into(), title: title.into(), ts: NOW - days_ago * 86_400 }
     }
     fn tab(id: u64, url: &str, title: &str, active: bool) -> TabInfo {
         TabInfo { id, win: 1, url: url.into(), title: title.into(), active, split: false, asleep: false, title_url: String::new(), playing: None }
