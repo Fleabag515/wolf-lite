@@ -22,7 +22,7 @@ KNOWN_FAILING = {
     # Addresses are kept whole, however long, for as long as the tab is open
     "flood-addresses-size",
     # Requests that make no sense, taken for others that do
-    "last-tab-closed", "switch-missing", "switch-nonsense",
+    "last-tab-closed",
     "own-page-unknown",
     # HTTP (Linux: only the tests; Windows: the port)
     "http-not-utf8",
@@ -549,8 +549,9 @@ def damaged_pages():
     check("html-control", "(the marker does run where HTML is let in)", a.titled(i, "PWNED"), a.tab(i))
     a.api("/api/tabs/navigate", id=i, url=W + "/harmless")
     until(lambda: not a.pwned())
+    LAST_TIME = "220x24+130+592"  # (the tab from last time. The picture below it comes from YouTube, or not.)
     # Each of its pages, with a look at a part of it that is empty unless the hostile rows are there.
-    for page, title, part in (("start", "WolfLite start", "600x240+300+570"), ("history", "WolfLite — history", "600x240+300+570"), ("bookmarks", "WolfLite — bookmarks", "600x240+300+570"),
+    for page, title, part in (("start", "WolfLite start", LAST_TIME), ("history", "WolfLite — history", "600x240+300+570"), ("bookmarks", "WolfLite — bookmarks", "600x240+300+570"),
                               ("import", "WolfLite — import", "40x16+312+486"), ("addons", "WolfLite — add-ons", "600x240+300+320")):
         i = a.open(f"{OWN}/{page}")
         until(lambda: a.tab(i).get("title") in (title, "PWNED"), 15)
@@ -569,7 +570,7 @@ def damaged_pages():
     shot("suggestions")
     x("key", "Escape")
     i = a.open(OWN + "/start")
-    ready = until(lambda: varied("600x240+300+570") > 0.06)  # (by its title one can't tell: it was made ahead of time)
+    ready = until(lambda: varied(LAST_TIME) > 0.06)  # (by its title one can't tell: it was made ahead of time)
     x("type", "--delay", "30", "zebra")
     found = until(lambda: varied("500x24+390+480") > 0.06, 5)
     check("html-start-suggestions", "and those on the start page", ready and found and stays(lambda: not seen(), 2), (ready, found, seen()))

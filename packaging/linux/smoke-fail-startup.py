@@ -26,18 +26,15 @@ KNOWN_FAILING = {
     "args-no-scheme": "ignored", "args-space": "ignored", "args-about": "ignored",
     "args-several": "only the first is opened",
     "args-unknown-flag": "ignored",
-    "args-misspelt-private": "opened in a normal window",
     "args-help": "starts the browser", "args-version": "starts the browser",
     "args-too-long": "says that WolfLite does not answer, and to log out",
     # A data folder that can't be written is only mentioned on stderr
     "data-is-file-shown": "not shown", "data-readonly-shown": "not shown", "data-forbidden-shown": "not shown",
     "data-shared-mode": "set to 700 at each start",
     "data-not-utf8": "the web engine's files go to another folder",
-    "home-relative-xdg": "used, below the current folder",
     "runtime-unset-private": "a private window's files are in the data folder",
     "runtime-unset-private-crash": "they stay there",
     "runtime-other": "says that WolfLite does not answer",
-    "runtime-none-second": "a second browser runs in the same data folder",
     "env-port-bad-says": "no message",
     "port-silent": "5 s before there is a window",
 }
@@ -798,7 +795,7 @@ def menu():
     check("menu-launch", "its menu entry, started as a desktop does it, opens the address", a.has_tab("launched.invalid"), b.how())
 
 
-@section("install-space", "install-signs")
+@section("install-space", "install-signs", "install-letters", "install-kept")
 def install():
     tar, stubs = new_dir("tar"), new_dir("stubs")
     for name, src in ("bin/wolf-shell", BIN), ("share/applications/wolflite.desktop", HERE / "wolflite.desktop"), ("install.sh", HERE / "install.sh"):
@@ -809,7 +806,7 @@ def install():
     for s in "apt-get", "sudo":  # (it must not install anything here)
         (stubs / s).write_text("#!/bin/sh\nexit 0\n")
         (stubs / s).chmod(0o755)
-    for name, folder in ("install-space", "my home"), ("install-signs", "a&b|c"):
+    for name, folder in ("install-space", "my home"), ("install-signs", "a&b|c"), ("install-letters", "jürgen/.local"):
         prefix = new_dir("prefix") / folder
         r = subprocess.run(["sh", tar / "install.sh"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            env=os.environ | {"PREFIX": str(prefix), "HOME": str(T / "home"), "PATH": f"{stubs}:{os.environ['PATH']}"})
@@ -822,6 +819,13 @@ def install():
             starts = None
         check(name, f"installed into a folder called {folder!r}: the menu entry starts it", r.returncode == 0 and starts == str(prefix / "bin/wolf-shell"),
               f"exit code {r.returncode}, Exec={line.replace(str(T), '...')} {r.stderr[-150:]}")
+    # (the last of them is where it looks for its own)
+    entry = prefix / "share/applications/wolflite.desktop"
+    with open(entry, "a") as f:
+        f.write("X-Old=1\n")
+    a = App(binary=str(prefix / "bin/wolf-shell"), env={"HOME": str(prefix.parent)}).up()
+    check("install-kept", "WolfLite keeps the menu entry up to date that install.sh wrote there", until(lambda: "X-Old" not in entry.read_text(), 10) and "wolf-shell" in entry.read_text(), entry.read_text()[-300:])
+    a.close()
 
 
 @section("locale")

@@ -21,33 +21,17 @@ KNOWN_FAILING = {name: why for names, why in {
         "new tabs load one after the other: one that hasn't finished holds up all that come after it",
     "hang-leave-first stall-leave":
         "a script sends the tab on, and none runs before the first page is there",
-    "sandbox-reload sandbox-go sandbox-back no-back-back busy-go":
-        "Back, Reload and the address bar are done by a script in the page, not by the engine",
-    "reload-first reload-later":
-        "Reload on the page about a failure opens about:blank, and the address is lost",
+    "sandbox-go busy-go":
+        "the address bar sends the tab on by a script in the page, not by the engine",
     "redirect-to-file-message redirect-to-file-message-first proxy-502":
         "nothing at all is said",
     "proxy-refuses-https":
         "not every time: often the tab stays empty, with nothing said",
-    "failed-title":
-        "the title of the page before stays",
-    "failed-history":
-        "it is noted as a visit",
     "died-message":
         "the last picture of the page stays, and nothing is said",
-    "died-reload":
-        "Reload is a script in a page that isn't there any more",
     # Addresses
     "go-unreadable-0 go-unreadable-1 go-unreadable-2":
         "an http(s) address that the engine can't read is noted before anything loads",
-    "typed-localhost typed-ipv6 typed-umlaut typed-cyrillic":
-        "the toolbar's rule for what is an address is too narrow, and the rest is sent to the search engine",
-    "typed-local-http":
-        "always https, and no second try",
-    "tls-lock":
-        "the lock only depends on the address beginning with https",
-    "basic-address basic-not-saved lookalike-user":
-        "what stands before the @ of an address is shown and saved",
     # Downloads
     "download-link-tab":
         "the empty tab stays",
@@ -623,8 +607,10 @@ def addresses_typed():
         w.titled(i, "DIR")
     wrong = [p for h, p in asked if p.startswith("/dir/") and p != "/dir/page"]
     check("typed-not-sent", "and is not asked of the site that was open", went and not wrong, (went, wrong))
+    type_address(W + "/typed plain with space")
+    check("typed-space", "an address with spaces opens", until(lambda: times("/typed%20plain%20with%20space")), w.tab(i))
     type_address(f"{SITE}:{PORT}/local")
-    check("typed-local-http", "an address in the local network without https opens by http", w.titled(i, "page local", limit("typed-local-http")), w.tab(i))
+    check("typed-local-http", "an address of this computer without https opens by http", w.titled(i, "page local", limit("typed-local-http")), w.tab(i))
     w.quit("typed-end")
 
 
@@ -792,6 +778,9 @@ def downloads():
     check("download-plain", "a .zip that the server sends without saying that it is a download: saved, not dropped without a word", new == ["pack.zip"], new)
     new = fetch("/d/none", limit("download-no-type"))
     check("download-no-type", "nor is one whose kind isn't known", len(new) == 1, new)
+    PAGES.update({f"/d/{n}": lambda r, n=n: r.give(b"", n, "application/octet-stream") for n in (204, 205)})
+    new = [f for n in (204, 205) for f in fetch(f"/d/{n}", 1.5)]
+    check("download-nothing", "an answer that says that there is nothing, though it names a kind, is not saved", times("/d/204") and times("/d/205") and not new, new)
     had = files()
     w.go(i, W + "/d/tar?1")
     w.open(W + "/d/tar?2")

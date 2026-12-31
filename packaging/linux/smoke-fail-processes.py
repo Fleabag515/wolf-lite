@@ -826,9 +826,14 @@ def private():
 
 @part
 def without_runtime_dir():
-    """As from cron or su. (The socket is in /tmp/wolflite-UID then, which others may be using: not looked at.)"""
+    """As from cron or su. The socket is in /tmp/wolflite-UID then. Others may be using that, so this one sees a
+    folder of the test's own there, where that can be arranged."""
     w = Wolf("no-runtime-dir")
-    first = w.start("--private-window", W + "/on-disk?cookie", without=["XDG_RUNTIME_DIR"])
+    os.makedirs(f"{w.dir}/tmp", 0o700)
+    def own(unshare, uid): return [*unshare, "sh", "-c", 'mkdir -p -m 700 "$2" && mount --bind "$1" "$2" && shift 2 && exec "$@"', "sh", f"{w.dir}/tmp", f"/tmp/wolflite-{uid}"]
+    ways = own(["unshare", "-m"], os.getuid()), own(["unshare", "-rm"], 0)
+    before = next((c for c in ways if subprocess.run([*c, "true"], capture_output=True).returncode == 0), [])
+    first = w.start("--private-window", W + "/on-disk?cookie", without=["XDG_RUNTIME_DIR"], before=before)
     port = need("no private window", until(lambda: first.poll() is None and w.port_of(first.pid), 40))
     need("the private page is not there", until(lambda: "on-disk" in w.titles(port), 30))
     first.kill(); first.wait()
@@ -926,7 +931,7 @@ threading.Thread(target=go, daemon=True).start()
 while True:  # (Tor asks this too, every 15 s; and gets "yes" for a zombie)
     try: os.kill(owner, 0)
     except OSError: break
-    time.sleep(0.5)
+    time.sleep(15)
 '''
 
 
@@ -1009,7 +1014,7 @@ def tor():
     need("no Tor", until(lambda: state().get("ready"), 15))
     mine = fakes()[-1]
     os.kill(p.pid, signal.SIGKILL)
-    check("Tor window killed: its Tor ends", until(lambda: not alive(mine), 10))
+    check("Tor window killed: its Tor ends", until(lambda: not alive(mine), 20))
     w.close()
 
 

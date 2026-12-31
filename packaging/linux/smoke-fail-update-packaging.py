@@ -13,7 +13,7 @@ Offers are signed with a throwaway key. The program under test is a copy of the 
 public key (PUBLIC_KEY_HEX, 64 characters) is replaced by the throwaway one, which is what building it
 with WOLFLITE_UPDATE_KEY would do. Checks that are not about genuine offers use the given program as it is.
 
-One line per check: ok, FAIL, known failing (see KNOWN_FAILING), or skip. Exit code 1 if any says FAIL."""
+One line per check: ok, FAIL, known failing (see KNOWN_FAILING), or skipped. Exit code 1 if any says FAIL."""
 import http.server, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
@@ -22,9 +22,6 @@ from urllib.request import ProxyHandler, build_opener
 # KNOWN_FAILING: WolfLite does these wrong today. The checks say what should happen. Whoever repairs one
 # takes it off this list; from then on it counts. (A check that wasn't reached fails all the same.)
 KNOWN_FAILING = {
-    "3": "after the program was replaced, a private window's folder stays (starts '... (deleted)' --forget)",
-    "4": "after the program was replaced, private windows don't open, without a word",
-    "5": "after the program was replaced, Update fails with 'No such file or directory'",
     "10-says-so": "an offer that can't be verified looks like 'Up to date'",
     "13-redirect": "redirects to plain http are followed",
     "17-no-agent": "no way to ask for the password: the same message as when it is cancelled",
@@ -69,7 +66,7 @@ def check(id, what, ok, more=""):
 
 def skip(id, why):
     results[id] = "skip"
-    say(f"skip: [{id}] {why}")
+    say(f"skipped: [{id}] {why}")
 
 
 def until(f, seconds=10, every=0.1):
@@ -519,6 +516,15 @@ def new_one_exits():
         back = sha(a.exe) == orig and until(a.answers, 10)
     check("1", "the new version exits at once: the user has a browser again, at the third start at the latest", back,
           f"apply said {r}; the old one (pid {before}) quit; three starts gave {codes}; in the folder: {os.listdir(a.inst)}")
+    # The one that stayed (it came from a file that was replaced meanwhile) is as good as before
+    r = a.api("/api/window/private?tor=0")
+    private = until(lambda: a.pids("--private"), 15)
+    check("1-private", "... after that a private window opens", private, (r, a.said()[-250:]))
+    kill(private)
+    new, before = KEYED.read_bytes() + b"\0", a.pids()
+    r = a.get(new)
+    done = until(lambda: sha(a.exe) == sha(new) and a.pids() and not set(before) & set(a.pids()) and a.answers(), 30)
+    check("1-then-good", "... and a good update is installed and starts", r.get("ok") and done, (r, a.said()[-250:]))
     a.end()
 
 
@@ -959,7 +965,7 @@ GROUPS = [
     (offers, "11 10 10-says-so 10-notes 12 13-file 13-redirect 26 26-file 16 14-changed 14-cut 14-short 14-long 14-endless 14-then-good 14-data 14-settles 14-closes 14-quiet"),
     (slow_to_close, "28-slow"),
     (hung, "28-hung"),
-    (new_one_exits, "1"),
+    (new_one_exits, "1 1-private 1-then-good"),
     (new_one_is_no_program, "7 7-again 5 5-whole"),
     (deb_package, "20-dpkg 24-install 19 19-second 13 24-upgrade 24-data 24-remove"),
     (private_windows, "10-other-key 3-control 4 3"),

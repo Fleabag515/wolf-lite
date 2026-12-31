@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs all smoke-fail-*.py (what WolfLite does when something goes wrong) and sums up.
 #   smoke-failures.sh <path-to-wolf-shell> [folder for the logs]
+# AS_ROOT="update-packaging" runs those by sudo: without root it skips what needs a full disk or a .deb.
 # JOBS=N runs that many at a time (2). ONLY="network startup" runs some of them.
 # Each brings its own screen, session bus, ports and data folders. What is known to go wrong
 # today is in KNOWN_FAILING at the top of each script: it is reported, and doesn't fail this.
@@ -18,8 +19,12 @@ for f in "$HERE"/smoke-fail-*.py; do
 done
 
 run() {
-  local began=$SECONDS
-  timeout -k 30 600 python3 "$HERE/smoke-fail-$1.py" "$BIN" > "$LOGS/fail-$1.log" 2>&1
+  local began=$SECONDS by=()
+  case " ${AS_ROOT:-} " in *" $1 "*) by=(sudo -E) ;; esac
+  # (told to end, `timeout` tells the test, which then ends what it started)
+  "${by[@]}" timeout -k 30 600 python3 "$HERE/smoke-fail-$1.py" "$BIN" > "$LOGS/fail-$1.log" 2>&1 &
+  trap "kill $!; wait $!; exit 1" TERM
+  wait $!
   echo "$? $((SECONDS - began))" > "$LOGS/fail-$1.code"
 }
 for n in ${ONLY:-$ORDER}; do
