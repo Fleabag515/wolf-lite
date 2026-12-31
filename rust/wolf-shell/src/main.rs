@@ -566,6 +566,7 @@ fn main() {
         _ => Place { maximized: true, ..Place::default() },
     });
     let mut wins: Vec<Win> = Vec::new();
+    if let Some(n) = std::env::var("SAB_SLOW").ok().and_then(|n| n.parse().ok()) { std::thread::sleep(Duration::from_secs(n)); }
     for (win, id, url, token) in server.first_tabs() {
         let place = match wins.last() {
             Some(before) => before.place().beside(),
