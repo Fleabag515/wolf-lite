@@ -339,7 +339,7 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke.sh` | Starts, loads pages, screenshot |
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
-| `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't; muting tabs |
+| `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't; muting tabs; zoom |
 
 ## 8b. Muting tabs
 
@@ -386,6 +386,30 @@ choice in light and dark and with the keyboard, each engine with `c++ & c# 100% 
 toolbar, the start page and a private window, predictions, Back after a search on the start page,
 Enter in an input method, and whether WebView2's menu for selected text has a "search the web" item:
 that one would ignore the choice.
+
+## 8d. Zoom for each site
+
+`wl-demo/src/zoom.rs` has the steps, what a site is (`www.` is dropped, all ports of a host are one,
+WolfLite's own pages are `wolf://localhost`) and the levels, which are written to `zoom.json`: at most
+500 sites, never 100%, and not from a private window. `Components.zoom` is the only truth. No command
+says a percentage: `ShellCommand::Zoom { site }` goes to every window, and whoever sets a webview asks
+`zoom_for` for the page it shows at that moment. The engine keeps a webview's level when it goes to
+another site, so every page load sets one (`tab_events_linux.rs`, `tab_events.rs`).
+
+"Clear history" and "Remember tabs and history" leave `zoom.json` alone, so it names the sites that
+were zoomed; Settings > Display lists them and can remove each. On Linux WolfLite takes Ctrl and the
+wheel before the page, so maps and drawing tools that use it themselves no longer get it (say so in
+the release notes). A touchpad and Wayland, which turn finely (`Wheel`), are only tested as arithmetic.
+
+**Windows has only been compiled.** WebView2 zooms by itself with Ctrl and the wheel and says so
+afterwards; `zoom` in `tab_events.rs` replaces its level by WolfLite's next step. It counts as yours
+only with Ctrl down and the mouse on that page, so a step can be lost if Ctrl is let go at once. To
+check there: the keys (also of the number pad, held down, in both split panes, in the toolbar), that
+Ctrl+0 is 100%, one step per notch from 67, at 30 and at 300, two tabs of a site and two private
+windows on one (nothing may flicker), going between sites at 150% and 100% also with Ctrl held, the
+first page of a new tab, that the toolbar and add-on windows never zoom, maps, PDFs, sign-in windows,
+pinching (which `with_hotkeys_zoom` switches on, and which must not change the percentage), and a
+display at 125% or 150%.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 
