@@ -22,7 +22,13 @@ pub fn asked(args: &[String]) -> Asked {
         let l = a.to_ascii_lowercase();
         (l.starts_with("http://") || l.starts_with("https://")) && !a.chars().any(|c| c.is_whitespace() || c.is_control())
     };
-    Asked { private: args.iter().any(|a| a == "--private-window"), url: args.iter().find(web).cloned() }
+    // (Also if it is misspelt, or what other browsers call it: what was meant to be private must
+    // not open where it is remembered.)
+    let private = |a: &String| {
+        let l = a.trim_start_matches('-').to_ascii_lowercase();
+        a.starts_with('-') && a != "--private" && (l.starts_with("priv") || l.starts_with("incognito"))
+    };
+    Asked { private: args.iter().any(private), url: args.iter().find(web).cloned() }
 }
 
 /// The WolfLite of this data folder, or of the port that was asked for.
@@ -183,6 +189,10 @@ mod tests {
         assert_eq!(ask(&["wolf-shell"]), Asked::default());
         assert_eq!(ask(&["wolf-shell", "--new-window"]), Asked::default());
         assert_eq!(ask(&["w", "--private-window", "https://a.test/?b"]), Asked { private: true, url: Some("https://a.test/?b".into()) });
+        for private in ["--privat-window", "--private_window", "-private-window", "--incognito", "--Private-Window"] {
+            assert!(ask(&["w", private, "https://a.test/"]).private, "{private}");
+        }
+        assert!(!ask(&["w", "--private", "0", "https://a.test/"]).private, "that is how WolfLite starts one itself");
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "http://a.test/ --tor", "chrome-extension://abc/x.html"] {
             assert_eq!(ask(&["w", bad]).url, None, "{bad}");
         }
