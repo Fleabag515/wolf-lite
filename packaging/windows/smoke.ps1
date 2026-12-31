@@ -107,6 +107,20 @@ public static class SmokeWindows {
     public static string[] Titles(int pid) {
         var t = new List<string>(); foreach (var w in Of(pid)) t.Add(w.Value); return t.ToArray();
     }
+    [StructLayout(LayoutKind.Sequential)] struct Box { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct Screen { public int Size; public Box All, Work; public uint Flags; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Box b);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr w, uint how);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr m, ref Screen s);
+    // Left, top, right and bottom of the window with this title, and then of its screen without the taskbar
+    public static int[] Where(int pid, string title) {
+        foreach (var w in Of(pid)) if (w.Value == title) {
+            Box b; var s = new Screen(); s.Size = Marshal.SizeOf(typeof(Screen));
+            if (GetWindowRect(w.Key, out b) && GetMonitorInfoW(MonitorFromWindow(w.Key, 2), ref s))
+                return new int[] { b.L, b.T, b.R, b.B, s.Work.L, s.Work.T, s.Work.R, s.Work.B };
+        }
+        throw new Exception("no window of that title");
+    }
     // What the X of a window does.
     public static void Close(int pid, string title) {
         foreach (var w in Of(pid)) if (w.Value == title) PostMessageW(w.Key, 0x10, IntPtr.Zero, IntPtr.Zero);
@@ -162,7 +176,7 @@ New-Item -ItemType Directory -Path $work | Out-Null
 # (a copy, so that its processes can be told from any other WolfLite)
 $wolf = Join-Path $work 'wolflite-smoke.exe'
 Copy-Item (Resolve-Path $Exe) $wolf
-foreach ($v in 'WOLFLITE_PORT', 'WOLFLITE_HIDDEN', 'WOLFLITE_DEVTOOLS_PORT', 'WOLFLITE_ENGINE_ARGS', 'WOLFLITE_SLOW_START', 'WOLFLITE_DATA_DIR') {
+foreach ($v in 'WOLFLITE_PORT', 'WOLFLITE_HIDDEN', 'WOLFLITE_DEVTOOLS_PORT', 'WOLFLITE_ENGINE_ARGS', 'WOLFLITE_SLOW_START', 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WOLFLITE_DATA_DIR') {
     Remove-Item "env:$v" -ErrorAction SilentlyContinue
 }
 function Use-NewData([string]$Name) {
@@ -238,7 +252,7 @@ function Remove-Rest {
         foreach ($r in (Get-Rest)) { Stop-Process -Id $r.ProcessId -Force -ErrorAction SilentlyContinue }
         (Get-Rest).Count -eq 0
     }
-    foreach ($v in 'WOLFLITE_PORT', 'WOLFLITE_HIDDEN', 'WOLFLITE_DEVTOOLS_PORT', 'WOLFLITE_ENGINE_ARGS', 'WOLFLITE_SLOW_START') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
+    foreach ($v in 'WOLFLITE_PORT', 'WOLFLITE_HIDDEN', 'WOLFLITE_DEVTOOLS_PORT', 'WOLFLITE_ENGINE_ARGS', 'WOLFLITE_SLOW_START', 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
 }
 function New-Site([string]$Address, [int]$Port, [string]$Html) {
     $s = New-Object SmokeSite $Address, $Port, $(if ($Html) { $Html } else { [NullString]::Value })
@@ -331,6 +345,7 @@ try {
         $tab = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("${url}?bridge"))).tab_id
         $title = Wait-Until 30 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Said over the bridge' }
         Check 'page scripts are there and reach WolfLite' $title "the tab: $(Get-Tabs $port | Where-Object { $_.id -eq $tab } | ConvertTo-Json -Compress)"
+        Check 'the history knows the page' (Wait-Until 10 { (Get-Api $port '/api/history' | ConvertTo-Json -Depth 5) -match '/page\?bridge' }) (Get-Api $port '/api/history' | ConvertTo-Json -Depth 5 -Compress)
         Check 'its data is in its folder' (Wait-Until 15 { (Test-Path "$data\running.lock") -and (Test-Path "$data\webview\EBWebView") })
 
         # A second start
@@ -370,6 +385,59 @@ try {
         Check 'no port was written down: 8090 is the usual one' (-not (Test-Path "$data\port.json"))
     }
 
+    # All of the first window is on the screen, whatever size that has.
+    Part 'where the first window is' {
+        $env:WOLFLITE_PORT = Get-FreePort
+        # Starts it, and returns where its window is (and closes it)
+        function Get-Place([string]$What) {
+            $p = Start-Wolf 'place'
+            $port = Wait-Runs $p $What
+            # (it is made ready before the first of its pages asks for anything)
+            $null = Wait-Until 30 { (Get-Tabs $port).Count -and (Test-Path "$data\webview\EBWebView") -and [SmokeWindows]::Titles($p.Id) -contains 'WolfLite' }
+            $script:at = [SmokeWindows]::Where($p.Id, 'WolfLite')
+            $l, $t, $r, $b, $wl, $wt, $wr, $wb = $script:at
+            $script:is = "the window: $l,$t to $r,$b; the work area: $wl,$wt to $wr,$wb"
+            Note "${What}: $script:is"
+            Check "${What}: all of its window is on the screen" ($l -ge $wl -and $t -ge $wt -and $r -le $wr -and $b -le $wb -and $r - $l -ge 400 -and $b - $t -ge 300) $script:is
+            $null = Get-Api $port '/api/window/close'
+            Test-Closes $p
+        }
+        Use-NewData 'place'
+        Get-Place 'started for the first time'
+        $before = "$at"
+        Get-Place 'started again'
+        Check 'it is where it was' ("$at" -eq $before) "$at, before: $before"
+        # Where it was the last time, on a screen that was bigger
+        $x, $y = $at[4], $at[5]
+        [IO.File]::WriteAllText("$data\window.json", "{`"at`":[$($at[6] - 500),$($at[7] - 300)],`"size`":[700,500],`"maximized`":false}")
+        Get-Place 'it was partly off the screen'
+        Check 'it keeps its size' ($at[2] - $at[0] -eq 700 -and $at[3] - $at[1] -eq 500) $is
+        [IO.File]::WriteAllText("$data\window.json", "{`"at`":[$($x + 30),$($y + 20)],`"size`":[9000,7000],`"maximized`":false}")
+        Get-Place 'it was bigger than the screen'
+        [IO.File]::WriteAllText("$data\window.json", "{`"at`":[$($x + 50),$($y + 40)],`"size`":[700,500],`"maximized`":false}")
+        Get-Place 'it was on the screen'
+        Check 'it is just there' ("$($at[0..3])" -eq "$($x + 50) $($y + 40) $($x + 750) $($y + 540)") $is
+    }
+
+    # The web engine isn't there. (This variable names the folder to take it from.)
+    Part 'the window can not be made' {
+        Use-NewData 'noengine'
+        $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = (New-Item -ItemType Directory -Path "$work\noengine").FullName
+        $one = Start-Wolf 'no-engine'
+        Check 'without a web engine, it says so in a window' (Wait-Until 40 { [SmokeWindows]::Titles($one.Id) -contains "WolfLite can't start" }) ($(if ($one.HasExited) { "it ended with $($one.ExitCode); $(Get-Printed $one)" } else { [SmokeWindows]::Titles($one.Id) -join ' | ' }))
+        Check 'and prints it, not a panic' ((Get-Printed $one) -match 'could not open its window' -and (Get-Printed $one) -notmatch 'panicked') (Get-Printed $one)
+        Save-Screen 'smoke-windows-no-engine.png'
+        [SmokeWindows]::Close($one.Id, "WolfLite can't start")
+        $ended = $one.WaitForExit(10000)
+        Check 'once that is closed it ends, exit code 1' ($ended -and $one.ExitCode -eq 1) $(if ($ended) { "exit code $($one.ExitCode)" } else { 'still there after 10 s' })
+        $env:WOLFLITE_PORT = Get-FreePort
+        $env:WOLFLITE_HIDDEN = '1'
+        $two = Start-Wolf 'no-engine-hidden'
+        $ended = $two.WaitForExit(40000)
+        Check 'with WOLFLITE_HIDDEN it ends without a window, exit code 1' ($ended -and $two.ExitCode -eq 1) $(if ($ended) { "exit code $($two.ExitCode)" } else { "still there; windows: $([SmokeWindows]::Titles($two.Id) -join ' | ')" })
+        Test-NothingStays 'that'
+    }
+
     Part 'killed, and started again' {
         Use-NewData 'killed'
         $site = New-Site '127.0.0.1' 0 $html
@@ -393,6 +461,10 @@ try {
         $port = Wait-Runs $three 'one that is started while the other closes'
         $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString($url))
         Check 'and a page loads in it' (Wait-Until 60 { (Get-Tabs $port).title -contains 'Smoke page' }) "$(Get-Tabs $port | ConvertTo-Json -Compress); $(Get-Printed $three)"
+        Check 'split view' (Get-Api $port "/api/tabs/split?id=$((Get-Tabs $port)[0].id)").ok
+        Check 'dimming pages' ((Get-Api $port '/api/dim/set?on=1&strength=20').level -eq 20)
+        Check 'settings are in its folder' (Wait-Until 10 { Test-Path "$data\settings.json" })
+        Check 'it looks for other browsers' ($null -ne (Get-Api $port '/api/import/scan'))
         $null = Get-Api $port '/api/window/close'
         Test-Closes $three
         Test-NothingStays 'closing it'
