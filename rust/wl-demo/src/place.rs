@@ -94,7 +94,26 @@ fn in_use(dir: &Path) -> bool {
     })
 }
 
+/// Windows: one at a time. It renames what was opened under the old name, also if somebody else
+/// has renamed that meanwhile, so that two could take it for their own doing, and one of them
+/// would undo it. The file that is locked for this stays, in the folder for temporary files.
+#[cfg(windows)]
+fn turn(old: &Path) -> io::Result<std::fs::File> {
+    let name: String = Sha256::digest(old.to_string_lossy().as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let file = std::fs::File::options().create(true).truncate(false).write(true).open(std::env::temp_dir().join(format!("litewolf-{name}.lock")))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, "another one is renaming it")),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 fn rename(old: &Path, new: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let _turn = turn(old)?;
+    if !is_there(old) || is_taken(new) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "another one has just renamed it"));
+    }
     let _ = std::fs::remove_dir(new); // (only ever an empty one)
     std::fs::rename(old, new)?;
     if let Err(e) = link(new, old) {
