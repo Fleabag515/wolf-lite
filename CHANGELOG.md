@@ -14,6 +14,7 @@ versions are phase-based until the first release train starts.
 - A recovery key to save as a text file, as a QR code on a card, or on paper. WolfLite asks you to show that you have it.
 - Encrypted copies of your passwords: with the recovery key, one brings them back on any computer.
 - Linux, from the .deb: a service with a system account of its own keeps the vault from your other programs.
+- Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part.
 
 ### Changed
 - What drops down from the toolbar lies over the page, which keeps its size.
