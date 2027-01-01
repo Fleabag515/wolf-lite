@@ -63,6 +63,7 @@ fn page(route: &str) -> Option<(&'static str, Packed)> {
         "/import" => (HTML, packed!("import.html")),
         "/bookmarks" => (HTML, packed!("bookmarks.html")),
         "/addons" => (HTML, packed!("addons.html")),
+        "/passwords" => (HTML, packed!("passwords.html")),
         "/ui.css" => ("text/css; charset=utf-8", packed!("ui.css")),
         "/api.js" => ("text/javascript; charset=utf-8", packed!("api.js")),
         "/suggest.js" => ("text/javascript; charset=utf-8", packed!("suggest.js")),
@@ -449,6 +450,9 @@ pub enum ShellCommand {
     ToolbarCheck,
     /// Its process has ended. Sent by the shell itself.
     ToolbarGone,
+    /// There is something to do about passwords (wolf-shell/src/passwords.rs). Sent by the shell
+    /// itself; what it is about isn't in here, and never goes through the server.
+    Passwords,
 }
 
 /// For so long the address a tab was sent to is shown, if nothing comes of it.
@@ -1657,6 +1661,19 @@ fn is_openable_url(u: &str) -> bool {
 /// `WOLFLITE_DATA_DIR` overrides it (tests, portable installs). The first call
 /// creates the folder (owner-only on Unix) and copies over data that earlier
 /// builds kept in the temp folder.
+/// Where it is if WOLFLITE_DATA_DIR says nothing else.
+pub fn usual_data_dir() -> std::path::PathBuf {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    if cfg!(windows) {
+        env("APPDATA").map(|p| p.join("WolfLite"))
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|p| p.join("Library/Application Support/WolfLite"))
+    } else {
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|p| p.join("wolflite"))
+    }
+    .unwrap_or_else(|| std::env::temp_dir().join("wolflite"))
+}
+
 pub fn data_dir() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     #[cfg(test)]
@@ -1665,16 +1682,7 @@ pub fn data_dir() -> std::path::PathBuf {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         let overridden = env("WOLFLITE_DATA_DIR");
         let dir = overridden.clone().unwrap_or_else(|| {
-            if cfg!(windows) {
-                env("APPDATA").map(|p| p.join("WolfLite"))
-            } else if cfg!(target_os = "macos") {
-                env("HOME").map(|p| p.join("Library/Application Support/WolfLite"))
-            } else {
-                env("XDG_DATA_HOME")
-                    .or_else(|| env("HOME").map(|h| h.join(".local/share")))
-                    .map(|p| p.join("wolflite"))
-            }
-            .unwrap_or_else(|| std::env::temp_dir().join("wolflite"))
+            usual_data_dir()
         });
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]

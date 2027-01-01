@@ -13,6 +13,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static 
         (0x54, true) => Some("reopen"), // Shift+T: the tab closed last
         (0x57, false) => Some("w"),     // W: close tab
         (0x4C, false) => Some("l"),     // L: address bar
+        (0x4C, true) => Some("pass"),   // Shift+L: the login for this page
         (0x4E, false) => Some("n"),     // N: new window
         (0x44, false) => Some("d"),     // D: bookmark this page
         (0x42, true) => Some("bar"),    // Shift+B: the bookmarks bar
@@ -77,6 +78,7 @@ mod tests {
         assert_eq!(shortcut(0x54, true, false, false), Some("t"));
         assert_eq!(shortcut(0x57, true, false, false), Some("w"));
         assert_eq!(shortcut(0x4C, true, false, false), Some("l"));
+        assert_eq!(shortcut(0x4C, true, true, false), Some("pass"));
         assert_eq!(shortcut(0x54, false, false, false), None, "a plain T is typing");
         assert_eq!(shortcut(0x54, true, true, false), Some("reopen"));
         assert_eq!((shortcut(0x44, true, false, false), shortcut(0x42, true, true, false)), (Some("d"), Some("bar")), "bookmarks");

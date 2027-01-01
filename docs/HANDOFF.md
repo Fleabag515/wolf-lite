@@ -357,6 +357,7 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
+| `smoke-passwords.py` | The vault in the real program, alone and with the service: made, locked, filled, saved, imported, moved, damaged; what no website gets |
 | `smoke-icons.py` | Tabs show the icon their page declares; no page can misuse that; nothing of private windows is left on disk or goes around Tor |
 
 **Icons in tabs** (all systems): `wolf-shell/assets/icon.js` in the page says which one it declares, `wl-demo/src/tab_icon.rs` decides whether that address may be loaded, and `setFav` in `chrome.html` asks `/api/tabs/icon` for it and draws it; icons that hold up the toolbar for more than a moment are not loaded again for ten minutes, or, if it had to be replaced twice, those of all sites for an hour (`lookAtClock` there, `Watch` in `tab_icon.rs`). Linux: running `icon.js` as the page begins to load makes the page count as clicked from then on (`navigator.userActivation.hasBeenActive`; before, once it had loaded). WebKit does that for every script a browser runs in a page; there is no way to say otherwise, and adding the script to the page's own would have pop-up windows speak for the tab.
@@ -408,6 +409,27 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 - Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,
   Tor windows, updating itself, more than one screen or a scaled one, Windows 10 (the runner is
   Windows Server 2025).
+
+## 8c. Passwords in the browser
+
+What they protect against is in [PASSWORDS.md](PASSWORDS.md); the vault itself is `rust/wl-vault`.
+
+- `wolf-shell/src/passwords.rs` answers the toolbar, `/passwords` and `/import` (`wlVault` in `api.js`) and
+  nobody else. Linux: a message handler with a reply, the address of the page that is there, and the
+  key that only own pages have. Windows: the address that WebView2 gives with the message. Never
+  over the server in `wl-demo`.
+- The vault is asked on threads; what needs a window goes back through `on_ui`. Don't hold `kept()` while
+  calling something that takes it too: that hangs the window.
+- `assets/login.js` finds the fields, fills them and notices a login. It runs in the script world
+  `wolflite`: on Linux by name, on Windows over the developer tools protocol (`Page.createIsolatedWorld`;
+  what it notices is fetched with a promise, `next`. `Runtime.addBinding` stayed silent there
+  without `Runtime.enable`, which websites can notice). Page elements can stand in the way of anything that is
+  read from `document` or a form by its name, so the engine's own getters are used there.
+- Tests (Linux): `WOLFLITE_TEST_SCRIPT=FOLDER` runs scripts in own pages, `WOLFLITE_TEST_VAULT=SOCKET` names a service,
+  `WOLFLITE_TEST_FILE` is the file that is chosen, `WOLFLITE_TEST_FILL_WAIT=MS` puts off the filling. They need
+  `WOLFLITE_TEST_HTTP` and `WOLFLITE_DATA_DIR`, and with those the vault that you use is never opened.
+- Not done: fingerprint before each password (`Session::allowed`), `hide_memory()` in the browser itself,
+  logins in frames of another origin, and anything on macOS.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

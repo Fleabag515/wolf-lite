@@ -175,6 +175,11 @@ pub fn shows_own(page: &WebView) -> bool {
     VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| own::path(&v.shows.borrow()).is_some()))
 }
 
+/// The address of the page that is there.
+pub fn shown(page: &WebView) -> String {
+    VIEWS.with(|v| v.borrow().get(&name_of(page)).map(|v| v.shows.borrow().clone())).unwrap_or_default()
+}
+
 /// Sends a tab to an address, which may be one of WolfLite's own pages.
 pub fn send_to(webview: &wry::WebView, url: &str) -> wry::Result<()> {
     let page = webview.webview();

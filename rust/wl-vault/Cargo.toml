@@ -1,0 +1,37 @@
+[package]
+name = "wl-vault"
+description = "WolfLite's passwords: the encrypted file, which site gets which one, and the Linux service that keeps them from other programs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "wl_vault"
+path = "src/lib.rs"
+
+# The service is for Linux; elsewhere this only says so.
+[[bin]]
+name = "wolflite-vault"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+getrandom = "0.2"
+zeroize = { version = "1", features = ["derive"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+hkdf = "0.12"
+# Which site a page belongs to (the public suffix list is in psl).
+url = "2"
+psl = "2"
+idna = "1"
+unicode-script = "0.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# (the version the shell uses)
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Memory"] }

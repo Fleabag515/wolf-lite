@@ -181,13 +181,21 @@ YouTube's home and channel pages also become an even grid. You pick the **thumbn
 
 History is stored on your computer only. WolfLite remembers the last 1,000 pages after it closes, or none if you prefer. Filter it, or clear all of it with one button. History you imported from another browser is cleared along with it.
 
+### Passwords, kept on your computer
+
+WolfLite keeps your passwords encrypted on your computer, without an account and without an outside service. Press the key in the toolbar (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>) to fill in the login for the site you are on. Nothing is filled in by itself, and another site gets nothing, even if its name looks the same. After you log in somewhere, WolfLite offers to save it; private windows never do. It also makes up passwords and shows one-time codes.
+
+**Import** your passwords from your old browser, or from a file of Proton Pass, Bitwarden, 1Password, KeePassXC or LastPass, on the Import page.
+
+On Linux, installed from the .deb, a service with a system account of its own keeps them from your other programs and from somebody who logs in over the network. On Windows and from the .tar.gz the protection is weaker. [What it protects against, and what it doesn't](docs/PASSWORDS.md).
+
 ### And also
 
 - **Import** bookmarks, with their folders, and history from Chrome, Edge, Brave, Vivaldi, Opera, Firefox and LibreWolf. On Linux this includes their Flatpak and Snap versions.
 - **One-click updates.** When there's a newer version, a small pop-up says what changed and an **Update** button stays in the toolbar. One click installs it whenever it suits you: WolfLite closes, opens again a few seconds later, and your tabs are back. WolfLite checks at most once a day and only installs an update whose signature matches a key built into the app. You can turn the check off in Settings.
 - **Each tab shows its site's own icon,** also one that the site changes while it is open, such as a mail site's count of unread messages.
 - **Start menu entry** on Windows, so pressing the Windows key and typing "WolfLite" finds it. It's a switch in Settings → Updates.
-- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> next tab, <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd> that tab, <kbd>Ctrl</kbd>+<kbd>N</kbd> new window, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>F</kbd> find in page, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are.
+- **Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>T</kbd> new tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> close tab, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> reopen it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> next tab, <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd> that tab, <kbd>Ctrl</kbd>+<kbd>N</kbd> new window, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> private window, <kbd>Ctrl</kbd>+<kbd>L</kbd> address bar, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> passwords, <kbd>Ctrl</kbd>+<kbd>F</kbd> find in page, <kbd>Ctrl</kbd>+<kbd>D</kbd> bookmark, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> bookmarks bar, <kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> reload. They work wherever you are.
 - **On Linux, WolfLite can be your default browser:** choose it in the system's settings under Default Apps, and links from other programs open in it.
 - **Links that open a new window open as tabs**, with ad blocking and dimming like any other tab. Sign-in windows still open as small pop-ups, and pop-ups you didn't ask for are blocked.
 - **Copy a YouTube video's link from the address bar.** Copying the whole address gives just the video, plus its start time if it has one, without the playlist or Watch Later list it's playing from. The address bar follows you from video to video, and shows the video's address while it plays in the small player.
@@ -308,7 +316,8 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-demo/src/tor.rs` | "Hide my address": gets the Tor Project's program and runs it for a private window |
 | `rust/wl-search/src/suggest.rs` | Address bar suggestions from your history, bookmarks and tabs |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
-| `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
+| `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history; can also read their saved passwords and exported password files |
+| `rust/wl-vault` | The password vault, and the Linux service that keeps it ([how passwords are kept](docs/PASSWORDS.md)) |
 | `rust/wl-net` | The one way out for WolfLite's own requests |
 | `rust/wl-channel` | How WolfLite's processes on one computer ask each other for something, without a network port |
 | `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |

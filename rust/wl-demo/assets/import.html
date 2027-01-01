@@ -30,6 +30,11 @@
   .done .next { margin-top: var(--space-2); display: flex; gap: var(--space-2); }
   .fine { margin-top: var(--space-8); color: var(--text-3); font-size: var(--fs-sm); line-height: var(--lh-sm); }
   .err { color: var(--danger); }
+  .pw-step { display: grid; gap: var(--space-3); }
+  .pw-step p { margin: 0; }
+  .pw-step form { display: grid; gap: var(--space-3); max-width: 360px; }
+  .pw-step ul { margin: 0; padding-left: 20px; color: var(--text-2); }
+  .ends { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .empty { padding: var(--space-10) var(--space-6); font-size: var(--fs-base); }
   .empty .icon { display: block; margin: 0 auto var(--space-3); color: var(--text-3); }
 </style>
@@ -55,7 +60,11 @@
     </div>
   </div>
 
-  <p class="fine">Saved passwords are not imported. Your old browser stays untouched: we only read copies of its bookmark and history files. Close the old browser first if an import reports a locked file.</p>
+  <h2 class="title" id="passwords" style="margin: var(--space-10) 0 0">Passwords</h2>
+  <p class="lead-text" style="margin-bottom: var(--space-4)">They go into your encrypted vault on this computer. You see how many were found before anything is stored.</p>
+  <div id="pw"></div>
+
+  <p class="fine">Your old browser stays untouched: we only read copies of its files. Keep it until you have looked at what arrived here and logged in with some of it. Passkeys can't be moved this way: make new ones on their sites. Close the old browser first if an import reports a locked file.</p>
 
 <script src="/api.js"></script>
 <script>
@@ -89,6 +98,89 @@ async function scan() {
   $('controls').hidden = false;
 }
 
+/* ------------------------------------------------------------------ passwords */
+// (Text only, never markup. None of the passwords ever comes in here: the program reads them,
+// and puts them in the vault.)
+const el = (tag, set, ...kids) => { const e = Object.assign(document.createElement(tag), set); e.append(...kids.flat().filter((k) => k)); return e; };
+const p = (text, cls = '') => el('p', { textContent: text, className: cls });
+const button = (text, onclick, cls = 'btn') => el('button', { type: 'button', className: cls, textContent: text, onclick });
+const step = (...kids) => $('pw').replaceChildren(el('section', { className: 'card pw-step' }, ...kids));
+const count = (n, one = 'login', many = 'logins') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const again = (text = 'Import from somewhere else') => button(text, () => { wlVault('import_forget').catch(() => {}); choosePasswords(); }, 'btn btn-ghost');
+function asking(kids, main, act) {
+  const why = p('', 'err'), go = el('button', { className: 'btn', type: 'submit', textContent: main }), f = el('form', {}, kids, why, el('div', { className: 'ends' }, go, again('Back')));
+  why.hidden = true;
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    go.disabled = true;
+    try { await act(); } catch (e) { why.textContent = e.message; why.hidden = false; }
+    go.disabled = false;
+  };
+  return f;
+}
+const secret = (placeholder) => el('input', { type: 'password', autocomplete: 'off', placeholder });
+
+async function choosePasswords() {
+  let state;
+  try { state = await wlVault('state'); } catch (e) { return step(p(e.message)); }
+  if (state.private) return step(p('This is a private window. Import passwords in a normal window.'));
+  if (state.state === 'none') return step(p('First make the vault they go into. It takes a master password, and a minute.'), el('div', { className: 'ends' }, el('a', { className: 'btn', href: '/passwords', textContent: 'Set up your vault' })));
+  if (state.state === 'locked') {
+    const m = secret('Master password');
+    return step(p('Unlock your vault first.'), asking([m], 'Unlock', async () => { try { await wlVault('unlock', { master: m.value }); } finally { m.value = ''; } choosePasswords(); }));
+  }
+  if (state.state !== 'unlocked') return step(p(state.error_text || 'Your vault needs your attention first.'), el('div', { className: 'ends' }, el('a', { className: 'btn', href: '/passwords', textContent: 'Look at it' })));
+  const row = (name, meta, ...act) => el('div', { className: 'list-row' }, el('span', { className: 'mono-tile', textContent: name[0] }), el('span', { className: 'list-row-main' }, el('span', { className: 'list-row-title', textContent: name, style: 'display: block' }), el('span', { className: 'list-row-meta', textContent: meta, style: 'display: block; white-space: normal' })), ...act);
+  $('pw').replaceChildren(el('div', { className: 'list' },
+    sources.flatMap((s) => s.profiles.map((f) => row(s.profiles.length > 1 ? `${s.name} · ${f.name}` : s.name, 'The passwords saved in this browser', button('Look for passwords', () => read(s, f), 'btn secondary btn-sm')))),
+    row('File', 'An export of Proton Pass, Bitwarden, 1Password, KeePassXC, LastPass, Chrome, Edge, Firefox or Safari', button('Choose a file', () => file(), 'btn secondary btn-sm'))));
+}
+async function read(s, f, primary = '') {
+  step(p(`Reading the passwords of ${s.name}…`), p('If a window of the system asks to unlock your keyring, that is for this.', 'dim'));
+  let r;
+  try { r = await wlVault('import_read', { source: s.id, profile: f.id, primary }); } catch (e) { return step(p(e.message, 'err'), el('div', { className: 'ends' }, again('Back'))); }
+  if (r.need === 'primary') {
+    const m = secret('Primary password');
+    return step(p(r.wrong ? `That is not the primary password of ${s.name}.` : `${s.name} protects them with a primary password. Type it to read them. It isn't kept.`, r.wrong ? 'err' : ''), asking([m], 'Read them', async () => { const v = m.value; m.value = ''; await read(s, f, v); }));
+  }
+  if (r.need === 'keyring') return step(p(`The passwords of ${s.name} are protected by the keyring of your system, and that stayed locked. Try again, and answer its question with the password you log in to this computer with.`), el('div', { className: 'ends' }, button('Try again', () => read(s, f)), again('Back')));
+  if (r.need === 'file') return step(p(`${s.name} lets no other program read its passwords. It can write them to a file, which you then choose here:`), p(r.how), p('That file is not encrypted. You can delete it right after the import, here.', 'dim'), el('div', { className: 'ends' }, button('Choose the file', () => file()), again('Back')));
+  found(r, s.name);
+}
+async function file() {
+  let r;
+  try { r = await wlVault('import_file'); } catch (e) { return step(p(e.message, 'err'), el('div', { className: 'ends' }, button('Choose another file', () => file()), again('Back'))); }
+  if (!r.none) found(r, r.file, true);
+}
+function left(r) {
+  const why = [...(r.unreadable ? [`${count(r.unreadable, 'password', 'passwords')} could not be read`] : []), ...r.why];
+  return why.length && el('div', {}, p(r.unreadable ? 'Not everything is there:' : 'Left out:', r.unreadable ? 'err' : 'dim'), el('ul', {}, why.map((t) => el('li', { textContent: t }))));
+}
+function found(r, from, isFile) {
+  if (!r.found) return step(p(`No passwords were found in ${from}.`), left(r), el('div', { className: 'ends' }, again()));
+  const go = button(`Store ${count(r.found)}`, async () => {
+    go.disabled = true;
+    try { stored(await wlVault('import_store'), r, isFile); } catch (e) { go.disabled = false; if (e.kind === 'locked') return choosePasswords(); why.textContent = e.message; }
+  }), why = p('', 'err');
+  step(p(`${count(r.found)} found in ${from}. Nothing is stored yet.`), left(r), why, el('div', { className: 'ends' }, go, again("Don't")));
+}
+function stored(d, r, isFile) {
+  const say = el('div', { className: 'pw-step' }, p(`${count(d.added)} added to your vault.` + (d.same ? ` ${count(d.same, 'was', 'were')} there already.` : '')), left(r));
+  const end = () => {
+    const ends = el('div', { className: 'ends' }, el('a', { className: 'btn', href: '/passwords', textContent: 'Look at them' }), again());
+    const del = isFile && el('div', { className: 'pw-step' }, p('The file you chose has all your passwords in it, and is not encrypted. Delete it as soon as you have seen that everything is here.'), el('div', { className: 'ends' }, button('Delete the file', async (e) => { try { await wlVault('import_delete_file'); del.replaceChildren(p('The file is deleted.')); } catch (x) { del.append(p(x.message, 'err')); } }, 'btn btn-danger')));
+    say.append(...[del, p('Keep your old browser until you have looked at the result.', 'dim'), ends].filter(Boolean));
+  };
+  step(say);
+  if (!d.differ) return end();
+  const box = el('div', { className: 'pw-step' }), pick = (how) => async () => {
+    try { if (how) await wlVault('import_differ', { how }); box.replaceChildren(p(how === 'both' ? `Both are kept for ${count(d.differ)}.` : how ? `${count(d.differ)} replaced. The passwords from before are in their history.` : `${count(d.differ)} left as they were in your vault.`)); end(); } catch (e) { box.append(p(e.message, 'err')); }
+  };
+  box.append(p(`${count(d.differ)} ${d.differ === 1 ? 'is' : 'are'} in your vault with another password:`), el('ul', {}, d.some.slice(0, 12).map((c) => el('li', { textContent: [c.title, c.username].filter(Boolean).join(' · ') })), d.differ > 12 && el('li', { textContent: `and ${d.differ - 12} more` })),
+    el('div', { className: 'ends' }, button('Keep both', pick('both')), button('Take the imported ones', pick('replace'), 'btn secondary'), button('Keep mine', pick(''), 'btn secondary')));
+  say.append(box);
+}
+
 $('go').onclick = async () => {
   const picks = [...document.querySelectorAll('#found input[type=checkbox]:checked')];
   const wb = $('w-bookmarks').checked, wh = $('w-history').checked;
@@ -113,7 +205,7 @@ $('go').onclick = async () => {
     <div class="next"><a class="btn btn-sm" href="/start">Start browsing</a><a class="btn btn-secondary btn-sm" href="/bookmarks">View bookmarks</a></div></div></div>`;
 };
 
-scan();
+scan().catch(() => {}).then(choosePasswords).then(() => { if (location.hash === '#passwords') $('passwords').scrollIntoView(); });
 </script>
 </body>
 </html>

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["wl-session", "wl-adblock", "wl-sponsorblock", "wl-search", "wl-import", "wl-update", "wl-net", "wl-channel", "wl-demo", "wolf-shell"]
+members = ["wl-session", "wl-adblock", "wl-sponsorblock", "wl-search", "wl-import", "wl-update", "wl-net", "wl-channel", "wl-vault", "wl-demo", "wolf-shell"]
 
 [workspace.package]
 edition = "2021"
 license = "MPL-2.0"
-version = "0.4.3"
+version = "0.4.4"
 
 # Small and quick to load. WolfLite itself computes little; the web engine does the work.
 [profile.release]
@@ -27,3 +27,13 @@ miniz_oxide.opt-level = 3
 # (3, as "s" leaves it slower than "s" everywhere)
 wl-adblock.opt-level = 3
 adblock.opt-level = 3
+
+# The password vault's key is slow to make on purpose: 0.3 s when built for speed, 20 without.
+[profile.release.package.argon2]
+opt-level = 3
+[profile.release.package.blake2]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

@@ -81,7 +81,7 @@ pub fn forget() {
 /// those of older versions, which have the site's cookies and storage in them.
 pub fn forget_ended() {
     let user = |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.is_dir()).map(|m| m.uid());
-    let me = user(Path::new("/proc/self/"));
+    let me = wl_demo::tor::user();
     for f in places().filter_map(|p| std::fs::read_dir(p).ok()).flatten().flatten() {
         let name = f.file_name();
         let Some(window) = name.to_str().and_then(|n| n.strip_prefix(NAME)?.parse::<u32>().ok()) else { continue };

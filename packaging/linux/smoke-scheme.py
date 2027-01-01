@@ -172,7 +172,7 @@ try:
     titled(settings, "WolfLite — settings")
     time.sleep(1.2)
     click(640, 170)
-    x("key", "--delay", "40", *["Tab"] * 13, "space")  # ("Block ads" on YouTube: clicking it would depend on the fonts)
+    x("key", "--delay", "40", *["Tab"] * 14, "space")  # ("Block ads" on YouTube: clicking it would depend on the fonts)
     check("a switch in Settings is saved (POST)", until(lambda: saved() is False))
     settings = open_tab(OWN + "/settings")
     titled(settings, "WolfLite — settings")

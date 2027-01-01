@@ -217,7 +217,7 @@ button.secondary:hover, .btn.secondary:hover, .btn-secondary:hover { background:
 .btn-lg { height: var(--control-lg); padding: 0 var(--space-4); font-size: var(--fs-md); }
 
 /* ------------------------------------------------------------------ inputs */
-.input, input:not([type]), input[type=text], input[type=url], input[type=search], input[type=number], input[type=email], select, textarea {
+.input, input:not([type]), input[type=text], input[type=url], input[type=search], input[type=number], input[type=email], input[type=password], select, textarea {
   width: 100%; height: var(--control); padding: 0 var(--space-3);
   background: var(--bg); color: var(--text);
   border: 1px solid var(--border-strong); border-radius: var(--radius-md);
@@ -228,7 +228,7 @@ textarea { height: auto; min-height: 80px; padding: var(--space-2) var(--space-3
 select { appearance: none; padding-right: var(--space-8); cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
   background-position: calc(100% - 15px) 50%, calc(100% - 11px) 50%; background-size: 4px 4px; background-repeat: no-repeat; }
-.input:hover, input:not([type]):hover, input[type=text]:hover, input[type=url]:hover, input[type=search]:hover, input[type=number]:hover, select:hover, textarea:hover { border-color: var(--text-4); }
+.input:hover, input:not([type]):hover, input[type=text]:hover, input[type=url]:hover, input[type=search]:hover, input[type=password]:hover, input[type=number]:hover, select:hover, textarea:hover { border-color: var(--text-4); }
 .input:focus, input:focus, select:focus, textarea:focus {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft-2);
 }

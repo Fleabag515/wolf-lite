@@ -1,0 +1,23 @@
+#!/bin/sh
+# The password service: its account, and its socket, which systemd listens at.
+set -e
+if [ "$1" = configure ]; then
+  adduser --system --group --quiet --no-create-home --home /nonexistent \
+    --shell /usr/sbin/nologin --gecos "WolfLite passwords" wolflite-vault
+
+  # (As Debian's own packages do it: who turned it off finds it off after an update.)
+  deb-systemd-helper unmask wolflite-vault.socket >/dev/null || true
+  if deb-systemd-helper --quiet was-enabled wolflite-vault.socket; then
+    deb-systemd-helper enable wolflite-vault.socket >/dev/null || true
+  else
+    deb-systemd-helper update-state wolflite-vault.socket >/dev/null || true
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+    # An update: the old program ends here, which locks what was unlocked. A file is written as
+    # a whole or not at all, so this can't break a vault. The new one starts when it is asked.
+    systemctl stop wolflite-vault.service >/dev/null 2>&1 || true
+    deb-systemd-invoke restart wolflite-vault.socket >/dev/null ||
+      echo "WolfLite: the password service could not be started. WolfLite works without it, but not its passwords." >&2
+  fi
+fi

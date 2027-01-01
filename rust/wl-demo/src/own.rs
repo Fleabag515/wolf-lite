@@ -15,7 +15,7 @@ pub const BASE: &str = "wolf://localhost";
 pub const KEY_HEADER: &str = "x-wolf-key";
 
 /// All of them. (The same list as in assets/api.js.)
-const PAGES: [&str; 7] = ["/start", "/history", "/settings", "/about", "/import", "/bookmarks", "/addons"];
+const PAGES: [&str; 8] = ["/start", "/history", "/settings", "/about", "/import", "/bookmarks", "/addons", "/passwords"];
 
 /// The path of one of these pages (never of an /api/ route).
 pub fn path(url: &str) -> Option<&str> {
@@ -27,6 +27,11 @@ pub fn path(url: &str) -> Option<&str> {
 pub fn key() -> &'static str {
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     KEY.get_or_init(crate::random_name)
+}
+
+/// Is this [`key`]?
+pub fn is_key(text: &str) -> bool {
+    crate::ct_eq(text.as_bytes(), key().as_bytes())
 }
 
 /// The page, with the key in it for api.js.

@@ -3,6 +3,20 @@
 All notable changes to WolfLite. Format loosely follows Keep a Changelog;
 versions are phase-based until the first release train starts.
 
+## [0.4.4] — 2027-01-01
+
+### Added
+- Passwords: an encrypted vault on your computer, with a page of its own, a generator and one-time codes.
+- The key in the toolbar (Ctrl+Shift+L) fills in the login for the site you are on.
+- WolfLite offers to save a login after you used it. Never in a private window.
+- Import passwords from other browsers, and from files of Proton Pass, Bitwarden, 1Password, KeePassXC and LastPass.
+- Linux, from the .deb: a service with a system account of its own keeps the vault from your other programs.
+
+### Changed
+- What drops down from the toolbar lies over the page, which keeps its size.
+- SponsorBlock skips only sponsors unless you choose more.
+- A site without an icon shows the wolf.
+
 ## [0.4.3] — 2026-12-31
 
 ### Added

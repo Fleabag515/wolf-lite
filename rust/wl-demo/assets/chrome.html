@@ -219,6 +219,24 @@
   .upd-bar i { display: block; width: 0; height: 100%; border-radius: 2px; background: var(--accent-solid); transition: width var(--dur) var(--ease); }
   .upd-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
+  /* passwords: the panel under the key, and the offer to save one */
+  #passoffer { z-index: 41; }
+  .pw { padding: 10px; display: grid; gap: 10px; }
+  .pw-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .pw-head b { flex: 1; min-width: 0; font-size: var(--fs-md); line-height: var(--lh-md); font-weight: var(--fw-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pw-text { color: var(--text-2); font-size: var(--fs-sm); line-height: var(--lh-base); overflow-wrap: anywhere; }
+  .pw-warn { padding: 8px 10px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-sm); line-height: var(--lh-base); overflow-wrap: anywhere; }
+  .pw-login { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .pw-who { flex: 1; min-width: 0; height: 44px; padding: 0 10px; display: grid; align-content: center; justify-content: stretch; justify-items: start; gap: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text); font: var(--fs-base)/18px var(--font-sans); text-align: left; cursor: pointer; }
+  .pw-who:hover, .pw-who:focus-visible { background: var(--hover); outline: 0; }
+  .pw-who span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pw-who .sub { color: var(--text-3); font-size: var(--fs-sm); }
+  .pw-made { padding: 8px 10px; border-radius: var(--radius-md); background: var(--surface-3); font: var(--fs-base)/20px var(--font-mono); overflow-wrap: anywhere; }
+  .pw-ends { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .pw-ends .left { margin-right: auto; }
+  .pw form { display: grid; gap: 10px; }
+  .pw label { display: grid; gap: 4px; color: var(--text-2); font-size: var(--fs-sm); }
+
   /* ------------------------------- address bar suggestions (suggest.js) */
   /* Drawn over the page: the shell grows this webview and clips it to the toolbar plus
      this panel's rounded rectangle (radius 12px), so nothing outside it may show. */
@@ -269,6 +287,7 @@
     </div>
     <button id="popbtn" aria-label="What was blocked on this page" aria-expanded="false"><svg class="icon icon-sm"><use href="/icons.svg#shield"/></svg><span id="poptxt"></span></button>
     <button id="updbtn" aria-label="Update WolfLite"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
+    <button class="btn-icon" id="passbtn" title="Passwords (Ctrl+Shift+L)" aria-label="Passwords" aria-expanded="false"><svg class="icon"><use href="/icons.svg#key"/></svg></button>
     <button class="btn-icon" id="dimbtn" title="Dim bright pages" aria-label="Dim bright pages" aria-pressed="false"><svg class="icon"><use href="/icons.svg#contrast"/></svg></button>
     <button class="btn-icon" id="dimmore" title="Dimming options" aria-label="Dimming options" aria-expanded="false" aria-controls="dimshelf"><svg class="icon"><use href="/icons.svg#chevron-down"/></svg></button>
     <button class="btn-icon" id="splitbtn" title="Split view" aria-label="Split view" aria-pressed="false"><svg class="icon"><use href="/icons.svg#split"/></svg></button>
@@ -324,6 +343,7 @@
     <button class="btn" id="popopen">Open it</button>
   </div>
 </div>
+<div class="upd" id="passoffer" role="region" aria-live="polite" aria-label="Save password" hidden></div>
 <div id="menu" role="menu" hidden></div>
 <div class="sg" id="sg" role="listbox" aria-label="Suggestions" hidden></div>
 <script src="/api.js"></script>
@@ -340,7 +360,7 @@ const icon = (n, c) => `<svg class="icon${c ? ' ' + c : ''}"><use href="${ICONS}
 // Compare parsed origins: a plain startsWith() is fooled by http://127.0.0.1:PORT@evil.example/
 const isInternal = (u) => { if (!u) return true; try { return originOf(new URL(u)) === ORIGIN; } catch { return false; } };
 const looksLikeUrl = (s) => /^(https?:\/\/)/.test(s) || (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(s) && !s.includes(' '));
-const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import' };
+const PAGE_NAMES = { '/start': '', '/history': 'History', '/bookmarks': 'Bookmarks', '/settings': 'Settings', '/about': 'About', '/addons': 'Add-ons', '/import': 'Import', '/passwords': 'Passwords' };
 
 document.body.classList.toggle('private', !!window.WL_PRIVATE);
 // A window that hides your address says so only while that is true, whatever tab is open.
@@ -660,7 +680,7 @@ function show(d) {
   renderTabs();
   if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
-  if (a && a.id !== inFront) { closeDrops(); inFront = a.id; }
+  if (a && a.id !== inFront) { closeDrops(); inFront = a.id; passNews(); }
   // The address and the lock are those of the page that is there. What was asked for may be
   // shown while it loads, but without a lock: the page that is there can keep it from coming.
   // (Not WolfLite's own pages: they come at once, and a website would look like one of them.)
@@ -880,14 +900,14 @@ function navigateActive(url) {
   shownUrl = null;
   $('url').blur();
 }
-// Panels laid over the page: the suggestions, a menu, a shelf, what was blocked, or else the pop-up about an update. Each time
+// Panels laid over the page: the suggestions, a menu, a shelf, what was blocked, the offer to save a password, or else the pop-up about an update. Each time
 // the one on top opens, changes size or closes, the shell is told where it is (in order).
-const panels = { suggestions: '', menu: '', shelf: '', blocked: '', update: '' };
+const panels = { suggestions: '', menu: '', shelf: '', blocked: '', pass: '', update: '' };
 let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
 function layOver(name, r) {
   const x = r && Math.floor(r.left), y = r && Math.floor(r.top);   // (all of it, also if it begins at half a pixel)
   panels[name] = r ? `x=${x}&y=${y}&w=${Math.ceil(r.right) - x}&h=${Math.ceil(r.bottom) - y}` : '';
-  const q = panels.suggestions || panels.menu || panels.shelf || panels.blocked || panels.update || 'h=0';
+  const q = panels.suggestions || panels.menu || panels.shelf || panels.blocked || panels.pass || panels.update || 'h=0';
   if (q === overlayNow) return;
   overlayNow = q;
   overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).then(r => fitMenu(r.height)).catch(() => {});
@@ -896,6 +916,7 @@ function layOver(name, r) {
 function placeUpd() {
   hang('shelf', shelf === 'dim' ? $('dimshelf') : $('shelf'), shelf === 'dim' ? $('dimmore') : $('extbtn'), !shelf);
   hang('blocked', $('pop'), $('popbtn'));
+  hang('pass', $('passoffer'), $('passbtn'));
   hang('update', $('upd'), $('updbtn'));
 }
 function hang(name, el, button, hidden = el.hidden) {
@@ -1039,7 +1060,7 @@ function openMenu(anchor, kids, { width = 240, at, done } = {}) {
   const m = $('menu'), r = at || anchor.getBoundingClientRect();
   menuOf = anchor;
   menuDone = done || null;
-  if (anchor.classList.contains('mk')) anchor.classList.add('open');
+  if (anchor.classList.contains('mk')) { anchor.classList.add('open'); anchor.removeAttribute('title'); }   // (the tip would lie on the first entry)
   m.replaceChildren(...kids);
   m.hidden = false;
   m.style.maxHeight = '';
@@ -1060,7 +1081,9 @@ function closeMenu(keep = true) {
   if (!menuOf) return;
   const done = menuDone;
   menuOf.classList.remove('open');
+  if (menuOf.classList.contains('mk')) menuOf.title = menuOf.textContent;
   menuOf = menuDone = null;
+  $('passbtn').setAttribute('aria-expanded', false);
   $('menu').hidden = true;
   layOver('menu', null);
   if (keep && done) done();
@@ -1375,6 +1398,107 @@ async function starTab(t, anchor) {
   } finally { starBusy = false; }
 }
 
+/* ------------------------------------------------------------- passwords */
+// What is asked here goes straight to the program (wlVault in api.js). A password comes in here
+// only if it is made up just now; those you have are filled in or copied by the program itself.
+const pwButton = (text, onclick, cls = 'btn') => el('button', { className: cls, type: 'button', textContent: text, onclick });
+const pwHead = (title, close) => el('div', { className: 'pw-head' }, svg('key'), el('b', { textContent: title }), close && el('button', { className: 'btn-icon', type: 'button', title: 'Close', onclick: close }, svg('close-sm')));
+function pwForm(kids, main, act, others = []) {
+  const why = el('div', { className: 'pw-warn', hidden: true }), go = el('button', { className: 'btn', type: 'submit', textContent: main });
+  const f = el('form', {}, ...kids, why, el('div', { className: 'pw-ends' }, ...others, go));
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    if (go.disabled) return;
+    go.disabled = true;
+    try { await act(); } catch (e) { why.textContent = e.message; why.hidden = false; placeMenu(); placeUpd(); }
+    go.disabled = false;
+  };
+  return f;
+}
+const pwMaster = () => el('input', { type: 'password', autocomplete: 'off', placeholder: 'Master password' });
+const pwPage = () => { closeMenu(); openPage('/passwords'); };
+let pwTurn = 0;   // (another one each time the panel shows something else)
+function pwShow(...kids) {
+  const turn = ++pwTurn;
+  openMenu($('passbtn'), [el('div', { className: 'pw', id: 'pw' }, ...kids.filter(Boolean))], { width: 320 });
+  $('passbtn').setAttribute('aria-expanded', true);
+  const first = $('menu').querySelector('input, .pw-who');
+  if (first) first.focus();
+  return () => turn === pwTurn && menuOf === $('passbtn');
+}
+const pwSay = (title, text, ...buttons) => pwShow(pwHead(title), el('div', { className: 'pw-text', textContent: text }), buttons.length && el('div', { className: 'pw-ends' }, ...buttons));
+async function openPasswords() {
+  if (menuOf === $('passbtn')) return closeMenu();
+  let d;
+  try { d = await wlVault('panel'); } catch (e) { return pwSay('Passwords', e.message, pwButton('Open passwords', pwPage, 'btn secondary')); }
+  const warn = d.warning && el('div', { className: 'pw-warn', textContent: d.warning }), all = pwButton('All passwords', pwPage, 'btn btn-ghost left');
+  if (d.state === 'none') return pwSay('Passwords', 'WolfLite can keep your passwords, encrypted on this computer, and fill them in for you.', pwButton('Set it up', pwPage));
+  if (d.state === 'locked') {
+    const m = pwMaster();
+    return pwShow(pwHead('Unlock your passwords'), warn, pwForm([m], 'Unlock', async () => {
+      try { await wlVault('unlock', { master: m.value }); } finally { m.value = ''; }
+      closeMenu();
+      openPasswords();
+    }, [all]));
+  }
+  if (d.state !== 'unlocked') return pwSay('Passwords', d.error_text || 'The vault needs your attention.', pwButton('Open passwords', pwPage));
+  if (!d.site) return pwSay('Passwords', 'Your logins for a site are here when you are on it.', pwButton('All passwords', pwPage, 'btn secondary'));
+  const logins = (d.logins || []).map(({ login: l, fits }) => el('div', { className: 'pw-login' },
+    el('button', { className: 'pw-who', type: 'button', title: 'Fill it in', onclick: () => pwFill({ id: l.id }) }, el('span', { textContent: l.username || l.title }), el('span', { className: 'sub', textContent: fits === 'same' ? l.title : `Saved for ${pwHost(l)}` })),
+    el('button', { className: 'btn-icon', type: 'button', title: 'Copy the password', onclick: async () => { try { const r = await wlVault('copy', { id: l.id }); pwSay('Copied', `It is taken off the clipboard in ${r.seconds} seconds.`); } catch (e) { pwSay('Not copied', e.message); } } }, svg('copy'))));
+  pwShow(pwHead(d.site), warn, d.cant ? el('div', { className: 'pw-text', textContent: d.cant }) : logins.length ? el('div', {}, ...logins) : el('div', { className: 'pw-text', textContent: 'No login for this site.' }),
+    el('div', { className: 'pw-ends' }, all, !d.cant && pwButton('Make up a password', pwNew, 'btn secondary')));
+}
+const pwHost = (l) => { try { return new URL(l.urls[0]).host; } catch { return l.title; } };
+async function pwFill(what, c = 'fill') {
+  try {
+    const r = await wlVault(c, what);
+    closeMenu();
+    if (r.name_only) pwSay('Username filled in', 'This page asks for the password in a second step. Press the key again there.');
+  } catch (e) {
+    const again = (more) => pwButton('Fill it in all the same', () => pwFill({ ...what, ...more }, c), 'btn secondary'), no = pwButton("Don't", () => closeMenu());
+    if (e.kind === 'ask_first') pwSay('Another address of this site', `This login was saved for ${e.more.saved}, and you are on ${e.more.here}.`, again({ other_host: e.more.here }), no);
+    else if (e.kind === 'ask_target') pwSay('It goes to another site', `What is filled in here is sent to ${e.more.target}. That can be right, but make sure.`, again({ other_target: e.more.target }), no);
+    else if (e.kind === 'locked') { closeMenu(); openPasswords(); }
+    else pwSay('Nothing was filled in', e.message);
+  }
+}
+async function pwNew() {
+  let r;
+  try { r = await wlVault('generate', { length: 20 }); } catch (e) { return pwSay('Passwords', e.message); }
+  pwShow(pwHead('A new password'), el('div', { className: 'pw-made', textContent: r.password }), el('div', { className: 'pw-text', textContent: 'For a new account, or a new password for one you have. When you send the form, WolfLite offers to save it.' }),
+    el('div', { className: 'pw-ends' }, pwButton('Another one', pwNew, 'btn btn-ghost left'), pwButton('Copy', async () => { await wlVault('copy_text', { text: r.password }); pwSay('Copied', 'It is taken off the clipboard in 30 seconds.'); }, 'btn secondary'), pwButton('Fill it in', () => pwFill({ password: r.password }, 'fill_new'))));
+}
+$('passbtn').onclick = openPasswords;
+// The offer to save what you just logged in with. It stays until you say what to do, for two minutes.
+let offerTimer = 0;
+async function passNews() {
+  let d = { none: true };
+  try { d = await wlVault('offer'); } catch {}
+  clearTimeout(offerTimer);
+  const box = $('passoffer');
+  if (d.none) { box.hidden = true; box.replaceChildren(); return placeUpd(); }
+  offerTimer = setTimeout(passNews, 10000);
+  const drawn = JSON.stringify(d);
+  if (!box.hidden && box.dataset.drawn === drawn) return;
+  box.dataset.drawn = drawn;
+  const shut = (c) => async () => { await wlVault(c).catch(() => {}); passNews(); };
+  const user = el('input', { type: 'text', value: d.user, spellcheck: false, autocomplete: 'off', readOnly: d.kind === 'update' }), m = d.state === 'locked' && pwMaster();
+  const never = pwButton('Never for this site', shut('offer_never'), 'btn btn-ghost left');
+  if (d.state !== 'unlocked' && d.state !== 'locked') {
+    box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead('Keep this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: d.state === 'none' ? `WolfLite can keep your password for ${d.site}, encrypted on this computer. Set up your vault within two minutes, and you are asked again.` : 'Your passwords can\u2019t be reached just now.' }), el('div', { className: 'pw-ends' }, never, pwButton(d.state === 'none' ? 'Set it up' : 'Look', () => openPage('/passwords')))));
+  } else {
+    box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead(d.kind === 'update' ? 'Save the new password?' : 'Save this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: `For ${d.site}` }),
+      pwForm([el('label', {}, 'Username', user), m && el('label', {}, 'Your vault is locked', m)].filter(Boolean), d.kind === 'update' ? 'Save it' : 'Save', async () => {
+        await wlVault('offer_save', { user: user.value, master: m ? m.value : '' });
+        passNews();
+      }, [never])));
+  }
+  box.hidden = false;
+  placeUpd();
+}
+window.__wlPasswords = passNews;
+
 /* shelves (extensions, dimming): one at a time, under their button, over the page. */
 // Your add-ons. A click opens the add-on's window below its button, or its settings if it
 // has no window.
@@ -1465,7 +1589,7 @@ document.addEventListener('mousedown', (e) => {
 
 /* keyboard. While a page has focus, the shell sees Ctrl+T, Ctrl+Shift+T, Ctrl+W and
    Ctrl+L before the page does and calls __wlShortcut with the letter (or "reopen"), and so
-   for Ctrl+D (bookmark), Ctrl+Shift+B (the bookmarks bar), Ctrl+N (a new window) and
+   for Ctrl+D (bookmark), Ctrl+Shift+L (passwords), Ctrl+Shift+B (the bookmarks bar), Ctrl+N (a new window) and
    Ctrl+Shift+N or P (a private window). */
 const newWindow = () => api('/api/window/new');
 const goPrivate = (url = '') => api('/api/window/private?url=' + encodeURIComponent(url));
@@ -1476,6 +1600,7 @@ function shortcut(k) {
   else if (k === 'w') { const a = activeTab(); if (a) closeTab(a.id); }
   else if (k === 'd') $('star').onclick();
   else if (k === 'bar') toggleBar();
+  else if (k === 'pass') openPasswords();
   else if (k === 'private') goPrivate();
   else if (k === 'n') newWindow();
   else if (k === 'next' || k === 'prev' || /^[1-9]$/.test(k)) {
@@ -1489,7 +1614,7 @@ function shortcut(k) {
 window.__wlShortcut = shortcut;
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
+  if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', l: 'pass', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape' && closeDrops(false)) toPage = true;
 });

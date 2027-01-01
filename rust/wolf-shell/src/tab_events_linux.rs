@@ -15,11 +15,12 @@ use crate::scheme_linux;
 use crate::shown_linux::Shown;
 
 /// Where icon.js runs: the page's own scripts can't reach it.
-const ICON_WORLD: &str = "wolflite";
+pub const ICON_WORLD: &str = "wolflite";
 
 /// `shown`: the address of the page that is there. `open_tab` opens a new tab at the given
 /// address. `icon`: icon.js in the page said this.
-pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab: impl Fn(String) + Clone + 'static, icon: impl Fn(&str) + 'static) {
+/// `watcher`: another script to run there in the page with this address, if any.
+pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab: impl Fn(String) + Clone + 'static, icon: impl Fn(&str) + 'static, watcher: impl Fn(&str) -> Option<String> + 'static) {
     let page = webview.webview();
     // (Neither the page nor a frame in it can see this handler.)
     if let Some(m) = page.user_content_manager() {
@@ -111,6 +112,10 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
                 if now.borrow().starts_with("http") {
                     g.ran();
                     page.evaluate_javascript(&icon_script, Some(ICON_WORLD), None, gio::Cancellable::NONE, |_| {});
+                    if let Some(script) = watcher(&now.borrow()) {
+                        g.ran();
+                        page.evaluate_javascript(&script, Some(ICON_WORLD), None, gio::Cancellable::NONE, |_| {});
+                    }
                 }
             }
             _ => {}

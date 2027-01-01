@@ -17,7 +17,7 @@ function page(protocol, host) {
 const linux = page("wolf:", "localhost"), windows = page("http:", "127.0.0.1:8090");
 
 test("its own pages are links, written as the engine writes them", () => {
-  for (const p of ["start", "history", "settings", "about", "import", "bookmarks", "addons"]) {
+  for (const p of ["start", "history", "settings", "about", "import", "bookmarks", "addons", "passwords"]) {
     assert.strictEqual(linux.wlSafeUrl("wolf://localhost/" + p), "wolf://localhost/" + p);
     assert.strictEqual(windows.wlOwn("http://127.0.0.1:8090/" + p), "http://127.0.0.1:8090/" + p);
   }
