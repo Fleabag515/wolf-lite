@@ -169,6 +169,14 @@ jobs:
           kill $SERVER
           echo "INSTALL TEST OK"
 
+      - name: Rename test (the .deb takes the place of WolfLite 0.4.3, and its data arrives)
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/wolflite-0.4.3.deb \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.4.3/wolflite-linux-x86_64.deb"
+          echo "be1f9f2d39068bf598dbe43a360e3c5130149350c2baa694a5ebf641256e401b  /tmp/wolflite-0.4.3.deb" | sha256sum -c -
+          sudo xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-rename.py /tmp/wolflite-0.4.3.deb "$PWD/out/litewolf-linux-x86_64.deb"
+
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
