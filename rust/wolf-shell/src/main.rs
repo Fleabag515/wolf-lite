@@ -55,6 +55,7 @@ mod shown_linux;
 mod test_linux;
 mod otp;
 mod passwords;
+mod qr;
 #[cfg(target_os = "linux")]
 mod passwords_linux;
 #[cfg(windows)]

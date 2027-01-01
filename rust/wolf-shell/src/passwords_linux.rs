@@ -64,7 +64,6 @@ unsafe extern "C" fn asked(
     reply: *mut ffi::WebKitScriptMessageReply,
     data: glib::ffi::gpointer,
 ) -> glib::ffi::gboolean {
-    const LONGEST: usize = 1024 * 1024;
     thread_local!(static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     let listener = &*(data as *const Listener);
     let message: javascriptcore::Value = from_glib_none(message);
@@ -73,7 +72,7 @@ unsafe extern "C" fn asked(
     REPLIES.with(|r| r.borrow_mut().insert(to, (ffi::webkit_script_message_reply_ref(reply), context)));
     let text = if message.is_string() { message.to_string() } else { String::new() };
     let shown = listener.page.upgrade().map(|p| scheme_linux::shown(&p)).unwrap_or_default();
-    let has_key = text.len() < LONGEST && serde_json::from_str::<HasKey>(&text).is_ok_and(|k| wl_demo::own::is_key(&k.key));
+    let has_key = text.len() < passwords::LONGEST && serde_json::from_str::<HasKey>(&text).is_ok_and(|k| wl_demo::own::is_key(&k.key));
     let who = passwords::asker(listener.toolbar, wl_demo::own::path(&shown)).filter(|_| has_key);
     passwords::heard(listener.win, who, text, to);
     glib::ffi::GTRUE
@@ -151,7 +150,8 @@ pub fn copy(text: Secret, keep: Duration) {
     });
 }
 
-pub fn choose_file(w: &Win, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+/// `copy`: an encrypted copy of a vault, and not what another program exported.
+pub fn choose_file(w: &Win, copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     use tao::platform::unix::WindowExtUnix;
     // FOR TESTS ONLY: the file that is chosen.
     if let Some(file) = std::env::var_os("WOLFLITE_TEST_FILE").filter(|_| crate::port::is_tested()) {
@@ -160,8 +160,9 @@ pub fn choose_file(w: &Win, done: impl FnOnce(Option<PathBuf>) + Send + 'static)
     if DIALOG.with(|d| d.borrow().is_some()) {
         return done(None); // (one is open already)
     }
-    let d = gtk::FileChooserNative::new(Some("The file with your passwords"), Some(w.window.gtk_window()), gtk::FileChooserAction::Open, Some("Open"), Some("Cancel"));
-    for (name, patterns) in [("Exported passwords", &["*.csv", "*.json", "*.zip", "*.CSV"][..]), ("All files", &["*"])] {
+    let d = gtk::FileChooserNative::new(Some(if copy { "Your encrypted copy" } else { "The file with your passwords" }), Some(w.window.gtk_window()), gtk::FileChooserAction::Open, Some("Open"), Some("Cancel"));
+    let kind = if copy { ("Encrypted copies", &["*.wolfvault"][..]) } else { ("Exported passwords", &["*.csv", "*.json", "*.zip", "*.CSV"][..]) };
+    for (name, patterns) in [kind, ("All files", &["*"])] {
         let f = gtk::FileFilter::new();
         f.set_name(Some(name));
         patterns.iter().for_each(|p| f.add_pattern(p));
