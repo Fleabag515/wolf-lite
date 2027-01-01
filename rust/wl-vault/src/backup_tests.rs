@@ -283,7 +283,8 @@ fn whatever_fails_the_old_ones_stay_whole() {
     for name in [NEWEST, PREVIOUS] {
         let in_the_way = folder.join(format!("{name}.tmp"));
         fs::create_dir_all(in_the_way.join("x")).unwrap();
-        assert!(matches!(back_up(&mut h.s, &folder), Err(Trouble::Disk(_))), "{name}");
+        // (Windows says "access denied" to that.)
+        assert!(matches!(back_up(&mut h.s, &folder), Err(Trouble::Disk(_) | Trouble::ReadOnly)), "{name}");
         fs::remove_dir_all(in_the_way).unwrap();
         good(&mut h, name);
     }
@@ -291,13 +292,16 @@ fn whatever_fails_the_old_ones_stay_whole() {
     let none = save(&mut |r| if matches!(r, Request::Copy) { Err(Error::Locked) } else { h.s.answer(r) }, &folder, None, false);
     assert_eq!(none, Err(Trouble::Vault(Error::Locked)));
     good(&mut h, "locked");
-    // The stick is pulled out in between.
-    let away = folder.with_extension("away");
-    let gone = save(&mut |r| { let copy = matches!(r, Request::Copy); let a = h.s.answer(r); if copy { fs::rename(&folder, &away).unwrap(); } a }, &folder, None, false);
-    assert!(gone.is_err() && !folder.exists());
-    fs::rename(&away, &folder).unwrap();
-    let _ = fs::remove_file(folder.join(format!("{NEWEST}.tmp")));
-    good(&mut h, "pulled out");
+    // The stick is pulled out in between. (Windows doesn't rename a folder with an open file in it.)
+    #[cfg(unix)]
+    {
+        let away = folder.with_extension("away");
+        let gone = save(&mut |r| { let copy = matches!(r, Request::Copy); let a = h.s.answer(r); if copy { fs::rename(&folder, &away).unwrap(); } a }, &folder, None, false);
+        assert!(gone.is_err() && !folder.exists());
+        fs::rename(&away, &folder).unwrap();
+        let _ = fs::remove_file(folder.join(format!("{NEWEST}.tmp")));
+        good(&mut h, "pulled out");
+    }
     // A cloud program brings another one in between.
     let newest = folder.join(NEWEST);
     let other = save(&mut |r| { if matches!(r, Request::Copy) { fs::write(&newest, b"from elsewhere").unwrap(); } h.s.answer(r) }, &folder, None, false);
