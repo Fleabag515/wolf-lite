@@ -11,7 +11,7 @@
 //!   which already reloads and goes back or forward.
 //! - **Links that open a new window** (target=_blank, window.open). WebView2 would
 //!   open a bare window with no toolbar, ad blocking or dimming. They open as a
-//!   WolfLite tab instead, and so do pages an add-on opens. A window the site asks for at a set size or position stays
+//!   LiteWolf tab instead, and so do pages an add-on opens. A window the site asks for at a set size or position stays
 //!   a pop-up window, as in other browsers, because sign-in windows report back to
 //!   the page that opened them. A window a site opens without you clicking anything
 //!   is blocked: WebView2 has no pop-up blocker of its own. So are pop-up ads you did
@@ -45,7 +45,7 @@ use crate::{address_change, popup_guard::Guard, shortcuts::shortcut};
 /// How a new window that a page may open does.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NewWindow {
-    /// Open the address as a WolfLite tab.
+    /// Open the address as a LiteWolf tab.
     Tab,
     /// Let WebView2 open its own pop-up window.
     Popup,
@@ -168,12 +168,12 @@ pub fn install(
             Ok(())
         }));
         if let Err(e) = controller.add_AcceleratorKeyPressed(&keys, &mut token) {
-            eprintln!("WolfLite: keyboard shortcuts in pages: {e}");
+            eprintln!("LiteWolf: keyboard shortcuts in pages: {e}");
         }
 
         let Ok(core) = controller.CoreWebView2() else { return };
         if let Some(Err(e)) = guard.clone().map(|g| watch(&core, g, icon)) {
-            eprintln!("WolfLite: pop-up ads: {e}");
+            eprintln!("LiteWolf: pop-up ads: {e}");
         }
         let sends = guard.clone();
         let windows = NewWindowRequestedEventHandler::create(Box::new(move |core, args| {
@@ -209,7 +209,7 @@ pub fn install(
             Ok(())
         }));
         if let Err(e) = core.add_NewWindowRequested(&windows, &mut token) {
-            eprintln!("WolfLite: links that open a new window: {e}");
+            eprintln!("LiteWolf: links that open a new window: {e}");
         }
 
         let fullscreen = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
@@ -220,7 +220,7 @@ pub fn install(
             Ok(())
         }));
         if let Err(e) = core.add_ContainsFullScreenElementChanged(&fullscreen, &mut token) {
-            eprintln!("WolfLite: fullscreen: {e}");
+            eprintln!("LiteWolf: fullscreen: {e}");
         }
 
         // The way the tab is on, and whether it came to an end: at another page, or because it
@@ -247,7 +247,7 @@ pub fn install(
             Ok(())
         }));
         if let Err(e) = core.add_NavigationStarting(&started, &mut token).and_then(|_| core.add_NavigationCompleted(&ended, &mut token)) {
-            eprintln!("WolfLite: pages that don't load: {e}");
+            eprintln!("LiteWolf: pages that don't load: {e}");
         }
 
         // This also fires when a new page starts showing; that's reported by the
@@ -269,7 +269,7 @@ pub fn install(
             Ok(())
         }));
         if let Err(e) = core.add_SourceChanged(&source, &mut token) {
-            eprintln!("WolfLite: address changes: {e}");
+            eprintln!("LiteWolf: address changes: {e}");
         }
     }
 }

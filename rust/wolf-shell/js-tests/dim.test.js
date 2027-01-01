@@ -156,7 +156,7 @@ test("content a late stylesheet turns white is dimmed again (GitHub loads styles
   assert.ok(q.blocks[3].hasAttribute("data-wl-dim"), "a <style> the page adds counts too");
 });
 
-test("WolfLite's own style tags and dimming off never start a recheck", () => {
+test("LiteWolf's own style tags and dimming off never start a recheck", () => {
   const p = page({ level: 20, blocks: 3 });
   p.nextFrame();
   p.addNode({ nodeType: 1, tagName: "STYLE", id: "wl-dim-style", querySelectorAll: () => [] });

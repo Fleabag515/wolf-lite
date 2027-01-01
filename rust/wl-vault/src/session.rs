@@ -1,5 +1,5 @@
 //! What can be done with a vault. The service has one [`Session`] for each connection, and a
-//! WolfLite without the service has one of its own.
+//! LiteWolf without the service has one of its own.
 
 use crate::crypto::{self, Kdf, Key};
 use crate::disk::{now, Folder, Locked};

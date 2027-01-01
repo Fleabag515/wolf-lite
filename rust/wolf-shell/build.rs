@@ -1,5 +1,5 @@
 //! Embeds the app icon in the Windows executable (Explorer, taskbar, Alt-Tab, Start).
-//! The resource file is written here straight from assets/wolflite.ico, so no
+//! The resource file is written here straight from assets/litewolf.ico, so no
 //! resource compiler (rc.exe, windres) is needed: the MSVC linker takes a .res file
 //! as an input. The icon group is resource 1, which the window also loads at runtime.
 use std::{env, fs, path::PathBuf};
@@ -13,7 +13,7 @@ const LANG_EN_US: u16 = 0x0409;
 
 fn main() {
     pack::pack(&["assets/defense.js", "assets/clicks.js", "assets/dim.js", "assets/youtube.js", "assets/stores.js", "assets/addon-window.js", "assets/addon-api.js", "assets/icon.js", "assets/login.js"]);
-    println!("cargo:rerun-if-changed=assets/wolflite.ico");
+    println!("cargo:rerun-if-changed=assets/litewolf.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -21,10 +21,10 @@ fn main() {
         println!("cargo:warning=the app icon is only embedded when building with the MSVC toolchain");
         return;
     }
-    let ico = fs::read("assets/wolflite.ico").expect("read assets/wolflite.ico");
-    let res = ico_to_res(&ico).expect("assets/wolflite.ico is not a valid .ico file");
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("wolflite.res");
-    fs::write(&out, res).expect("write wolflite.res");
+    let ico = fs::read("assets/litewolf.ico").expect("read assets/litewolf.ico");
+    let res = ico_to_res(&ico).expect("assets/litewolf.ico is not a valid .ico file");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("litewolf.res");
+    fs::write(&out, res).expect("write litewolf.res");
     println!("cargo:rustc-link-arg-bins={}", out.display());
 }
 

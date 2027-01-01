@@ -1,4 +1,4 @@
-//! One way out for the requests WolfLite makes itself: updates, add-ons, SponsorBlock,
+//! One way out for the requests LiteWolf makes itself: updates, add-ons, SponsorBlock,
 //! search predictions, and those between its own parts.
 
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -16,7 +16,7 @@ pub fn stay_here() {
     STAY_HERE.store(true, Relaxed);
 }
 
-/// Kept for as long as WolfLite runs, so that the next request to a server goes over the
+/// Kept for as long as LiteWolf runs, so that the next request to a server goes over the
 /// connection that is open already.
 pub fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -34,14 +34,14 @@ pub fn agent() -> &'static ureq::Agent {
             })
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(30))
-            .user_agent("WolfLite");
+            .user_agent("LiteWolf");
         // With Windows' own encryption, certificates that you, your company or your virus
         // scanner added to Windows count here too.
         #[cfg(windows)]
         let agent = match native_tls::TlsConnector::new() {
             Ok(c) => agent.tls_connector(std::sync::Arc::new(c)),
             Err(e) => {
-                eprintln!("WolfLite: no encryption for its own requests: {e}");
+                eprintln!("LiteWolf: no encryption for its own requests: {e}");
                 agent
             }
         };

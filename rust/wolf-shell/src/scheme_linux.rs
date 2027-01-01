@@ -1,9 +1,9 @@
-//! Linux: WolfLite's own pages, and what they ask for, are answered here, in this process,
+//! Linux: LiteWolf's own pages, and what they ask for, are answered here, in this process,
 //! under `wolf://localhost` (see wl_demo::own). There is no port that could be reached.
 //!
 //! The web engine is told that the scheme is `display-isolated`: only a page from there may
 //! link to it, show it in a frame or load something of it. What is checked here doesn't rely
-//! on that: a tab goes to one of these pages only from another one, or because WolfLite sends
+//! on that: a tab goes to one of these pages only from another one, or because LiteWolf sends
 //! it there ([`may_go`]), and only a tab or toolbar that shows one gets anything done.
 
 use std::cell::{Cell, RefCell};
@@ -24,9 +24,9 @@ use crate::shown_linux::{self, News, Shown};
 struct View {
     /// The address of the page that is there.
     shows: Shown,
-    /// It is on the way to this one of WolfLite's own pages, and may be.
+    /// It is on the way to this one of LiteWolf's own pages, and may be.
     sent_to: Option<url::Url>,
-    /// WolfLite sent it here last, and the page's process, which may be busy, hasn't got to that
+    /// LiteWolf sent it here last, and the page's process, which may be busy, hasn't got to that
     /// yet. What it says until then is about the way it was on before.
     waits: Option<(u64, String)>,
     /// That way has ended. WebKit then takes the new one for ended too, until it sets out.
@@ -170,7 +170,7 @@ fn parsed(url: &str) -> Option<url::Url> {
     url::Url::parse(url).ok()
 }
 
-/// Does it show one of WolfLite's own pages?
+/// Does it show one of LiteWolf's own pages?
 pub fn shows_own(page: &WebView) -> bool {
     VIEWS.with(|v| v.borrow().get(&name_of(page)).is_some_and(|v| own::path(&v.shows.borrow()).is_some()))
 }
@@ -180,7 +180,7 @@ pub fn shown(page: &WebView) -> String {
     VIEWS.with(|v| v.borrow().get(&name_of(page)).map(|v| v.shows.borrow().clone())).unwrap_or_default()
 }
 
-/// Sends a tab to an address, which may be one of WolfLite's own pages.
+/// Sends a tab to an address, which may be one of LiteWolf's own pages.
 pub fn send_to(webview: &wry::WebView, url: &str) -> wry::Result<()> {
     let page = webview.webview();
     let (name, step) = (name_of(&page), next_step());
@@ -226,7 +226,7 @@ fn answer(request: &URISchemeRequest, server: &ServerHandle) {
     // (Unlike over a connection, the address comes with what is after its '#'.)
     let path = url.strip_prefix(own::BASE).and_then(|p| p.split('#').next()).filter(|p| p.starts_with('/'));
     let (Some(path), true) = (path, known) else {
-        request.finish_error(&mut glib::Error::new(gio::IOErrorEnum::PermissionDenied, "only for WolfLite"));
+        request.finish_error(&mut glib::Error::new(gio::IOErrorEnum::PermissionDenied, "only for LiteWolf"));
         return;
     };
     let key = request.http_headers().and_then(|h| h.one(own::KEY_HEADER));

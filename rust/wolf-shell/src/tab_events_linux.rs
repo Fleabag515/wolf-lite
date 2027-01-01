@@ -126,7 +126,7 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
     });
     let g = guard.clone();
     encrypted_only(&page, move || g.encrypted_instead());
-    // One of WolfLite's own pages can't be downloaded, so the menu of a link to it doesn't offer it.
+    // One of LiteWolf's own pages can't be downloaded, so the menu of a link to it doesn't offer it.
     page.connect_context_menu(|_, menu, _, on| {
         if on.link_uri().is_some_and(|u| scheme_linux::is_scheme(&u)) {
             for item in menu.items().iter().filter(|i| i.stock_action() == ContextMenuAction::DownloadLinkToDisk) {
@@ -139,7 +139,7 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
     page.connect_create(move |page, action| {
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let (from, clicked, link) = (shown.borrow().clone(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
-        // No website opens one of WolfLite's own pages. (WebKit doesn't let it get this far.)
+        // No website opens one of LiteWolf's own pages. (WebKit doesn't let it get this far.)
         // From one of them to another it is a tab, also by "Open Link in New Window" in the menu:
         // the small window below isn't one that they are shown in.
         if scheme_linux::is_scheme(&url) {

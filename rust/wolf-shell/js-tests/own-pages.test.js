@@ -1,4 +1,4 @@
-// Runs the REAL api.js: which addresses WolfLite's own pages link to.
+// Runs the REAL api.js: which addresses LiteWolf's own pages link to.
 // Run with:  node --test rust/wolf-shell/js-tests
 const test = require("node:test");
 const assert = require("node:assert");

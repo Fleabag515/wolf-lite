@@ -6,10 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// Where the service listens.
-pub const SOCKET: &str = "/run/wolflite-vault.sock";
+pub const SOCKET: &str = "/run/litewolf-vault.sock";
 /// There while the .deb is installed, also if the service doesn't run.
 #[cfg(target_os = "linux")]
-const INSTALLED: &str = "/usr/lib/wolflite/wolflite-vault";
+const INSTALLED: &str = "/usr/lib/litewolf/litewolf-vault";
 
 /// The password vault of this user. It starts locked, and is locked again when this is dropped.
 /// Every call may take a moment (unlocking up to a few seconds): don't make them where the

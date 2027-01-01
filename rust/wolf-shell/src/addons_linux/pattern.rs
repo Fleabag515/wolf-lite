@@ -1,6 +1,6 @@
 //! Match patterns ("https://*.example.com/*"): which addresses an add-on may have to do with.
 
-/// Websites only: whatever an add-on asks for, it gets nothing else (not WolfLite's own pages,
+/// Websites only: whatever an add-on asks for, it gets nothing else (not LiteWolf's own pages,
 /// not files).
 pub fn known(p: &str) -> Option<Vec<String>> {
     if p == "<all_urls>" {

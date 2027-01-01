@@ -1,11 +1,11 @@
-// Runs WolfLite's page scripts on real YouTube and reports what the player did: how
+// Runs LiteWolf's page scripts on real YouTube and reports what the player did: how
 // long each video took to start, whether an ad showed, and (with probe=1) what YouTube
 // sent and what its page read back. For when ads or slow starts come back: YouTube
 // changes how it delivers ads, and how it spots ad blockers, every so often.
 //
 // It uses a hidden, muted Edge or Chrome on a throwaway profile, signed out, with the
 // scripts injected at document start the way the shell injects them. The shell's local
-// API is stood in for by a stub on its own port, so a running WolfLite is never
+// API is stood in for by a stub on its own port, so a running LiteWolf is never
 // contacted. Not part of CI: it needs the network and whatever YouTube does that day.
 const HELP = `node youtube-live.js [name=value ...]
 
@@ -16,7 +16,7 @@ const HELP = `node youtube-live.js [name=value ...]
   probe=1            also show what YouTube sent and what its page read back
   youtube=<file>     another youtube.js to compare (say, one saved with
                      "git show main:rust/wolf-shell/assets/youtube.js"), or
-                     youtube=none for YouTube as it is without WolfLite's script
+                     youtube=none for YouTube as it is without LiteWolf's script
   dim=<file>  defense=<file>   the same for the other two scripts
   flags=<a,b>        the no-ads flags to use, in order. flags=yAEB,eAFgAQ shows
                      the fallback (yAEB is refused); flags= uses none

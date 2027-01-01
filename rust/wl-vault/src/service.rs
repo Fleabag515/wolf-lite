@@ -14,11 +14,11 @@ use wl_vault::{hide_memory, DeviceKey, Error, Protection, Vault, SOCKET};
 use zeroize::Zeroizing;
 
 /// The vaults, in a folder for each uid.
-const STATE: &str = "/var/lib/wolflite-vault";
+const STATE: &str = "/var/lib/litewolf-vault";
 /// The secrets of this computer. Only root can open this folder.
-const DEVICE: &str = "/var/lib/wolflite-vault-key";
+const DEVICE: &str = "/var/lib/litewolf-vault-key";
 /// Where `--prepare` (root) leaves them for the service, in memory.
-const HANDED_OVER: &str = "/run/wolflite-vault/device";
+const HANDED_OVER: &str = "/run/litewolf-vault/device";
 
 /// Connections at once: of one user, and of all.
 const PER_USER: usize = 8;
@@ -27,9 +27,9 @@ const IN_ALL: usize = 256;
 const SILENT: Duration = Duration::from_secs(120);
 
 const USAGE: &str = "\
-wolflite-vault --status     is the service there, and what about your vault?
-wolflite-vault --prepare    (root, by systemd) gets the secret of this computer
-wolflite-vault              (by systemd) the service
+litewolf-vault --status     is the service there, and what about your vault?
+litewolf-vault --prepare    (root, by systemd) gets the secret of this computer
+litewolf-vault              (by systemd) the service
    by hand, for tests: --socket FILE --state FOLDER --device FILE [--idle SECONDS]";
 
 pub fn main() -> ExitCode {
@@ -46,7 +46,7 @@ pub fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("wolflite-vault: {e}");
+            eprintln!("litewolf-vault: {e}");
             ExitCode::FAILURE
         }
     }
@@ -84,7 +84,7 @@ fn prepare(folder: &Path, hand_over: &Path) -> io::Result<()> {
         };
         match secret.filter(|s| s.len() == 32) {
             Some(secret) => secrets.push((number, name, secret)),
-            None => eprintln!("wolflite-vault: the device secret {name} can't be read; its vaults need their recovery keys"),
+            None => eprintln!("litewolf-vault: the device secret {name} can't be read; its vaults need their recovery keys"),
         }
     }
     if secrets.last().map(|s| s.0) != Some(highest) || highest == 0 {
@@ -132,7 +132,7 @@ fn new_secret(folder: &Path, number: u32) -> io::Result<(u32, String, Zeroizing<
     file.sync_all()?;
     fs::rename(&new, folder.join(&name))?;
     fs::File::open(folder)?.sync_all()?;
-    eprintln!("wolflite-vault: made the device secret {name}");
+    eprintln!("litewolf-vault: made the device secret {name}");
     Ok((number, name, secret))
 }
 
@@ -144,7 +144,7 @@ fn credential(how: &[&str], input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let mut child = Command::new("timeout")
         .args(["20", "systemd-creds"])
         .args(how)
-        .args(["--name=wolflite-vault-device", "-", "-"])
+        .args(["--name=litewolf-vault-device", "-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -252,7 +252,7 @@ fn serve(options: Options) -> io::Result<()> {
         let stream = match options.listener.accept() {
             Ok((stream, _)) => stream,
             Err(e) => {
-                eprintln!("wolflite-vault: {e}");
+                eprintln!("litewolf-vault: {e}");
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -378,7 +378,7 @@ fn lock_memory() {
 
 #[test]
 fn remote_logins() {
-    let at = std::env::temp_dir().join(format!("wolflite-vault-remote-{}", std::process::id()));
+    let at = std::env::temp_dir().join(format!("litewolf-vault-remote-{}", std::process::id()));
     let (proc, sessions) = (at.join("proc"), at.join("sessions"));
     fs::create_dir_all(&sessions).unwrap();
     for (pid, cgroup) in [
@@ -399,7 +399,7 @@ fn remote_logins() {
 
 #[test]
 fn device_secret_is_kept() {
-    let at = std::env::temp_dir().join(format!("wolflite-vault-device-{}", std::process::id()));
+    let at = std::env::temp_dir().join(format!("litewolf-vault-device-{}", std::process::id()));
     let (folder, out) = (at.join("key"), at.join("device"));
     fs::create_dir_all(&at).unwrap();
     let get = || {

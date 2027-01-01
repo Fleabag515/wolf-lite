@@ -1,4 +1,4 @@
-//! Where WolfLite's own pages come from, if not from a port: `wolf://localhost/start` and so on
+//! Where LiteWolf's own pages come from, if not from a port: `wolf://localhost/start` and so on
 //! are answered by the shell in its own process (scheme_linux.rs there), so that no other
 //! program, and no website, has anything to connect to.
 //!
@@ -39,14 +39,14 @@ pub(crate) fn with_key(html: &str) -> String {
     html.replacen(r#"<script src="/api.js""#, &format!(r#"<script src="/api.js" data-key="{}""#, key()), 1)
 }
 
-/// The ports that they came from before: those WolfLite tried, and the one it wrote down.
+/// The ports that they came from before: those LiteWolf tried, and the one it wrote down.
 fn old_ports() -> Vec<u16> {
     let written_down: u16 = load_json(&crate::data_dir().join("port.json"));
     [8090, 18090, 28090, 18091, 28091].into_iter().chain(Some(written_down).filter(|p| *p != 0)).collect()
 }
 
 /// `http://127.0.0.1:8090/settings#x` was one of them: "/settings#x". Another program may have
-/// had one of the ports, so only what WolfLite had a page for counts.
+/// had one of the ports, so only what LiteWolf had a page for counts.
 ///
 /// Only for what an earlier version saved: today any program can be at such an address.
 pub(crate) fn old_page<'a>(url: &'a str, ports: &[u16]) -> Option<&'a str> {
@@ -62,7 +62,7 @@ pub(crate) fn moved() -> std::path::PathBuf {
 }
 
 /// At the first start with a scheme: the bookmarks of these pages get their new addresses, and
-/// they are taken out of the history, where they once were. Never again after that: WolfLite has
+/// they are taken out of the history, where they once were. Never again after that: LiteWolf has
 /// left the ports, so a page there that you bookmark or visit now is another program's.
 pub(crate) fn move_saved(bookmarks: &mut crate::bookmarks::Bookmarks) {
     if crate::is_private() || moved().exists() {
@@ -71,7 +71,7 @@ pub(crate) fn move_saved(bookmarks: &mut crate::bookmarks::Bookmarks) {
     let ports = old_ports();
     let done = bookmarks.renew(&ports).and_then(|()| crate::HistoryFiles::leave_out(&ports));
     if let Err(e) = done.and_then(|()| crate::write_atomic(&moved(), b"1").map_err(|e| e.to_string())) {
-        eprintln!("WolfLite: old addresses of its own pages stay until the next start: {e}");
+        eprintln!("LiteWolf: old addresses of its own pages stay until the next start: {e}");
     }
 }
 

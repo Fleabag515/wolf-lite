@@ -1,4 +1,4 @@
-# WolfLite design system
+# LiteWolf design system
 
 Source of truth: `ui.css` (tokens + components) and `icons.svg` (icon sprite).
 Every page links `<link rel="stylesheet" href="/ui.css">`. The feel is quiet and

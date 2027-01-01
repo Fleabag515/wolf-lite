@@ -1,10 +1,10 @@
-// Linux: what add-ons get as browser.* and chrome.*. WolfLite runs them itself there
+// Linux: what add-ons get as browser.* and chrome.*. LiteWolf runs them itself there
 // (addons_linux.rs), and this is the half of that in the page's process. It runs in three places,
 // each time before any other script:
 //   "content": in a script world of the add-on's own in a website. The website can't get at it.
 //   "page":    in the add-on's own pages, in the world of their scripts.
-//   "relay":   in the same pages, in a world that has the line to WolfLite, for "page".
-// Nothing here decides what an add-on may do. WolfLite does, by where a message comes from.
+//   "relay":   in the same pages, in a world that has the line to LiteWolf, for "page".
+// Nothing here decides what an add-on may do. LiteWolf does, by where a message comes from.
 ((I) => {
   "use strict";
   const W = globalThis, { parse, stringify } = JSON, say = (name, detail) => W.dispatchEvent(new CustomEvent(name, { detail }));
@@ -30,7 +30,7 @@
     W.cancelIdleCallback = (n) => clearTimeout(n);
   }
 
-  // ---- the line to WolfLite: text there, and text back
+  // ---- the line to LiteWolf: text there, and text back
   let post;
   if (I.role === "content") {
     const line = W.webkit.messageHandlers[I.line];
@@ -145,7 +145,7 @@
     return end.port;
   };
 
-  // ---- what WolfLite says
+  // ---- what LiteWolf says
   const answer = (id, k, v) => tell({ t: "answer", id, k, v }).catch(() => {});
   const message = ({ id, msg, sender, ext }) => {
     let done = false, later = false;
@@ -201,7 +201,7 @@
       }
     }
   };
-  // One question is always open, and WolfLite answers it when there is something.
+  // One question is always open, and LiteWolf answers it when there is something.
   const poll = async (round) => {
     while (round === polling) {
       const r = await send({ t: "poll", c: me.c });
@@ -302,8 +302,8 @@
       getBackgroundPage: both(async () => background),
       getContexts: undefined,
       ...all("runtime", null, "onInstalled", "onStartup", "onUpdateAvailable", "onSuspend", "onMessageExternal", "onConnectExternal"),
-      connectNative() { throw new Error("WolfLite doesn't let add-ons talk to other programs"); },
-      sendNativeMessage: both(async () => { throw new Error("WolfLite doesn't let add-ons talk to other programs"); }),
+      connectNative() { throw new Error("LiteWolf doesn't let add-ons talk to other programs"); },
+      sendNativeMessage: both(async () => { throw new Error("LiteWolf doesn't let add-ons talk to other programs"); }),
     });
     delete api.runtime.getContexts;
     Object.assign(api.extension, { getBackgroundPage: () => background, getViews: () => [W], isAllowedIncognitoAccess: both(async () => false), isAllowedFileSchemeAccess: both(async () => false) });

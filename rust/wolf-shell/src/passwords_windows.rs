@@ -74,7 +74,7 @@ fn hear(webview: &wry::WebView, win: u64, toolbar: bool) {
         Ok(())
     }));
     if let Err(e) = unsafe { core.add_WebMessageReceived(&heard, &mut EventRegistrationToken::default()) } {
-        eprintln!("WolfLite: passwords: {e}");
+        eprintln!("LiteWolf: passwords: {e}");
     }
 }
 
@@ -120,7 +120,7 @@ fn ask_engine(core: &ICoreWebView2, method: &str, mut what: Value, done: Done) {
     }
 }
 
-/// The number of WolfLite's own script world in the page (its main frame) that is there now.
+/// The number of LiteWolf's own script world in the page (its main frame) that is there now.
 fn world(core: &ICoreWebView2, done: impl FnOnce(Option<i64>) + 'static) {
     let c = core.clone();
     ask_engine(core, "Page.getFrameTree", json!({}), Box::new(move |tree| {
@@ -194,7 +194,7 @@ pub fn hear_logins(webview: &wry::WebView, win: u64, tab: u64) {
     let mut token = EventRegistrationToken::default();
     let heard = unsafe { core.cast::<ICoreWebView2_2>().and_then(|c| c.add_DOMContentLoaded(&come, &mut token)).and_then(|()| core.add_NavigationCompleted(&done, &mut token)) };
     if let Err(e) = heard {
-        eprintln!("WolfLite: no offers to save passwords: {e}");
+        eprintln!("LiteWolf: no offers to save passwords: {e}");
     }
 }
 

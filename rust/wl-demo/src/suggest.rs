@@ -70,7 +70,7 @@ pub mod web {
         let body = wl_net::get("https://duckduckgo.com/ac/")
             .query("q", q)
             .query("type", "list")
-            .set("User-Agent", "WolfLite")
+            .set("User-Agent", "LiteWolf")
             .timeout(Duration::from_millis(1500))
             .call()
             .ok()
@@ -151,7 +151,7 @@ mod tests {
         ];
         let history = vec![h("https://www.youtube.com/watch?v=x", "Space video - YouTube", 1), h("https://www.youtube.com/feed", "Feed - YouTube", 1)];
         let r = local("youtube", &history, &[], &tabs, NOW);
-        assert_eq!(r.tabs.len(), 1, "not the tab you are on, nor WolfLite's own pages");
+        assert_eq!(r.tabs.len(), 1, "not the tab you are on, nor LiteWolf's own pages");
         assert_eq!(r.tabs[0].tab_id, Some(1));
         assert_eq!(urls(&r.pages), ["https://www.youtube.com/feed"], "the open page is offered once, as its tab");
     }
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn the_site_you_start_typing_is_completed_inline() {
         let history = vec![
-            h("https://github.com/Fleabag515/wolf-lite", "wolf-lite", 1),
+            h("https://github.com/Fleabag515/litewolf", "litewolf", 1),
             h("https://github.com/", "GitHub", 1),
             h("https://www.gitlab.example/", "GitLab", 300),
             h("https://en.wikipedia.org/wiki/Wolf", "Wolf", 3),
@@ -178,11 +178,11 @@ mod tests {
 
     #[test]
     fn after_a_slash_the_address_is_completed_to_its_next_slash() {
-        let history = vec![h("https://github.com/Fleabag515/wolf-lite/pulls", "Pulls", 1)];
+        let history = vec![h("https://github.com/Fleabag515/litewolf/pulls", "Pulls", 1)];
         let a = local("github.com/Fl", &history, &[], &[], NOW).autofill.unwrap();
         assert_eq!(a, Autofill { text: "github.com/Fleabag515/".into(), url: "https://github.com/Fleabag515/".into() });
-        let a = local("github.com/Fleabag515/wolf-lite/p", &history, &[], &[], NOW).autofill.unwrap();
-        assert_eq!(a.url, "https://github.com/Fleabag515/wolf-lite/pulls");
+        let a = local("github.com/Fleabag515/litewolf/p", &history, &[], &[], NOW).autofill.unwrap();
+        assert_eq!(a.url, "https://github.com/Fleabag515/litewolf/pulls");
     }
 
     #[test]

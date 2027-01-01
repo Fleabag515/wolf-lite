@@ -1,4 +1,4 @@
-// How WolfLite's own pages ask WolfLite for something: wlAsk('/api/tabs').then(r => r.json()).
+// How LiteWolf's own pages ask LiteWolf for something: wlAsk('/api/tabs').then(r => r.json()).
 // Where they don't come from a port, their requests carry a key that only they know (own.rs):
 // it is written into the tag that loads this.
 (() => {
@@ -21,7 +21,7 @@
   });
   const send = (what) => {
     if (linux) return linux.postMessage(JSON.stringify({ ...what, pageKey: key }));
-    if (!windows) return Promise.reject(new Error('Passwords are only there in WolfLite itself.'));
+    if (!windows) return Promise.reject(new Error('Passwords are only there in LiteWolf itself.'));
     return new Promise((done) => { waiting.set(++last, done); windows.postMessage('wlvault' + JSON.stringify({ ...what, i: last })); });
   };
   window.wlVault = async (c, more) => {
@@ -35,7 +35,7 @@
     const img = new Image(), url = URL.createObjectURL(file);
     try {
       img.src = url;
-      try { await img.decode(); } catch { throw new Error("WolfLite can't open this kind of picture. A PNG or JPEG works, for example a screenshot of it."); }
+      try { await img.decode(); } catch { throw new Error("LiteWolf can't open this kind of picture. A PNG or JPEG works, for example a screenshot of it."); }
       const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
       const w = c.width = Math.max(1, Math.round(img.naturalWidth * scale)), h = c.height = Math.max(1, Math.round(img.naturalHeight * scale)), g = c.getContext('2d');
       g.fillStyle = '#fff';   // (where the picture is transparent)
@@ -109,7 +109,7 @@
 (() => {
   // (the same list as in own.rs)
   const PAGES = ['/start', '/history', '/settings', '/about', '/import', '/bookmarks', '/addons', '/passwords'];
-  // The address of one of WolfLite's own pages, as the engine writes it, or else ''. Only a
+  // The address of one of LiteWolf's own pages, as the engine writes it, or else ''. Only a
   // known page counts: nothing under /api/, and no other host or port that looks like it.
   window.wlOwn = (u) => {
     let x;
@@ -122,8 +122,8 @@
   window.wlSafeUrl = (u) => /^(https?:\/\/|about:blank$)/i.test(String(u)) ? String(u) : wlOwn(u) || '#';
 })();
 
-// What is dragged onto one of WolfLite's own pages may come from a website. Left alone, the engine
-// would run a script that was dropped as a link, right here where it may ask WolfLite for anything,
+// What is dragged onto one of LiteWolf's own pages may come from a website. Left alone, the engine
+// would run a script that was dropped as a link, right here where it may ask LiteWolf for anything,
 // or show another page in place of this one. So whatever the page has not taken itself is refused;
 // only text may still go into a field that you type in.
 (() => {

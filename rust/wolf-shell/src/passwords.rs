@@ -1,9 +1,9 @@
-//! Passwords: what the toolbar and WolfLite's own pages ask for, filling them into a page, and
+//! Passwords: what the toolbar and LiteWolf's own pages ask for, filling them into a page, and
 //! the offer to save one. They are kept by wl-vault (docs/PASSWORDS.md).
 //!
 //! What comes in here comes straight from the web engine, which says who asks: only the toolbar,
 //! /passwords and /import are answered ([`heard`]). None of it goes through the server of
-//! WolfLite's other pages, which on Windows is a port that any program can reach.
+//! LiteWolf's other pages, which on Windows is a port that any program can reach.
 //!
 //! The vault may take seconds to answer, so it is asked on threads; whatever needs a window or a
 //! page is then handed to the event loop ([`on_ui`]). The engines' parts are in
@@ -99,7 +99,7 @@ struct Offer {
     password: Secret,
     sent: Instant,
     ready: bool,
-    /// Made up by WolfLite.
+    /// Made up by LiteWolf.
     made: bool,
 }
 
@@ -150,7 +150,7 @@ struct Prefs {
     upper: bool,
     digits: bool,
     symbols: bool,
-    /// Lock after so many minutes without use. 0: only when WolfLite closes.
+    /// Lock after so many minutes without use. 0: only when LiteWolf closes.
     lock_minutes: u64,
 }
 
@@ -270,7 +270,7 @@ pub enum Asker {
     Import,
 }
 
-/// `path`: of the page that asks, if it is one of WolfLite's own (never what the page says).
+/// `path`: of the page that asks, if it is one of LiteWolf's own (never what the page says).
 pub fn asker(toolbar: bool, path: Option<&str>) -> Option<Asker> {
     match (toolbar, path?) {
         (true, "/chrome") => Some(Asker::Toolbar),
@@ -381,18 +381,18 @@ impl From<Error> for Failure {
             Error::WrongRecoveryKey => ("wrong_key", "This is not the recovery key of this vault.".into()),
             Error::OtherDevice => ("other_device", "This computer's own key doesn't fit your vault: it was made on another computer, or this one lost its key. Your recovery key opens it.".into()),
             Error::Damaged => ("damaged", "The file with your passwords is damaged. Nothing in it was changed.".into()),
-            Error::Unsupported => ("unsupported", "A newer WolfLite made this vault. Update WolfLite to open it.".into()),
+            Error::Unsupported => ("unsupported", "A newer LiteWolf made this vault. Update LiteWolf to open it.".into()),
             Error::WeakMaster => ("weak", format!("The master password needs at least {} characters.", wl_vault::SHORTEST_MASTER)),
             Error::NotFound => ("not_found", "This login isn't there any more.".into()),
             Error::WrongSite => ("wrong_site", "This login is not for this site.".into()),
             Error::AskFirst => ("ask_first", "This login was saved for another address of the same site.".into()),
-            Error::NotSecure => ("not_secure", "This page is not encrypted (https). WolfLite fills no passwords in here.".into()),
+            Error::NotSecure => ("not_secure", "This page is not encrypted (https). LiteWolf fills no passwords in here.".into()),
             Error::TooMany { seconds } => ("too_many", format!("That were many passwords in one minute. Wait {}.", n(*seconds))),
             Error::Remote => ("remote", "Passwords can't be used from a login over the network (ssh), only at the computer itself.".into()),
             Error::TooLarge => ("too_large", "That is too large for the vault.".into()),
-            Error::NoService => ("no_service", "The password service is installed, but doesn't answer. Restart the computer, or start it with: sudo systemctl restart wolflite-vault.socket".into()),
-            Error::OtherVersion => ("other_version", "The password service is of another version than this WolfLite. Close WolfLite and start it again.".into()),
-            Error::Protocol => ("protocol", "The password service gave an answer that makes no sense. Close WolfLite and start it again.".into()),
+            Error::NoService => ("no_service", "The password service is installed, but doesn't answer. Restart the computer, or start it with: sudo systemctl restart litewolf-vault.socket".into()),
+            Error::OtherVersion => ("other_version", "The password service is of another version than this LiteWolf. Close LiteWolf and start it again.".into()),
+            Error::Protocol => ("protocol", "The password service gave an answer that makes no sense. Close LiteWolf and start it again.".into()),
             Error::Io(what) => ("io", format!("The vault can't be read or written: {what}")),
         };
         Failure::new(kind, text)
@@ -564,7 +564,7 @@ fn page(what: &str, a: Asked) -> Answer {
         "delete" => v.delete(id).map_err(Failure::from).and_then(|()| ok()),
         "export" => export(&v, &a),
         "move" => move_here(&v, &a),
-        _ => Err(Failure::new("refused", "WolfLite doesn't know this.")),
+        _ => Err(Failure::new("refused", "LiteWolf doesn't know this.")),
     }
 }
 
@@ -612,7 +612,7 @@ fn copy(text: Secret) -> Answer {
 fn export(v: &Vault, a: &Asked) -> Answer {
     let all = v.export(&a.secret("master"))?;
     let text = csv(&all);
-    let file = write_new("wolflite-passwords", "csv", || Ok(text.as_bytes()))?;
+    let file = write_new("litewolf-passwords", "csv", || Ok(text.as_bytes()))?;
     Ok(json!({ "file": file, "count": all.len() }))
 }
 
@@ -660,7 +660,7 @@ fn day(a: &Asked) -> &str {
 
 fn save_key(a: &Asked) -> Answer {
     let key = wl_vault::recovery_key_in(a.text("key")).ok_or(Error::RecoveryKeyTypo)?;
-    let name = format!("wolflite-recovery-key-{}", day(a));
+    let name = format!("litewolf-recovery-key-{}", day(a));
     let file = match a.text("as") {
         // (The card, as the page drew it: what is saved is what was seen.)
         "png" => {
@@ -674,7 +674,7 @@ fn save_key(a: &Asked) -> Answer {
 
 fn key_file(key: &Secret, day: &str) -> String {
     format!("\
-WolfLite recovery key
+LiteWolf recovery key
 
 {}
 
@@ -682,7 +682,7 @@ Saved on {day}. Together with an encrypted copy of your passwords
 (a file that ends in .wolfvault), this key brings them back on any computer.
 
 How to use it:
-1. Install WolfLite, open its Passwords page and choose \"Restore from an
+1. Install LiteWolf, open its Passwords page and choose \"Restore from an
    encrypted copy\".
 2. Choose your encrypted copy, and then this file (or type the key).
 3. Choose a new master password.
@@ -697,7 +697,7 @@ whoever has both has all your passwords.
 /// The vault as it is, encrypted.
 fn save_copy(v: &Vault, a: &Asked) -> Answer {
     let mut made = false;
-    let file = write_new(&format!("wolflite-passwords-{}", day(a)), "wolfvault", || {
+    let file = write_new(&format!("litewolf-passwords-{}", day(a)), "wolfvault", || {
         let copy = v.copy()?;
         made = true;
         Ok(copy)
@@ -715,8 +715,8 @@ fn no_copy() -> Failure {
 /// What goes wrong with a copy is not about the vault that is here.
 fn of_copy(e: Error) -> Failure {
     match e {
-        Error::Damaged | Error::TooLarge => Failure::new("bad_copy", "This is not an encrypted copy from WolfLite, or it is damaged. It is a file that ends in .wolfvault."),
-        Error::Unsupported => Failure::new("bad_copy", "A newer WolfLite made this copy. Update WolfLite to open it."),
+        Error::Damaged | Error::TooLarge => Failure::new("bad_copy", "This is not an encrypted copy from LiteWolf, or it is damaged. It is a file that ends in .wolfvault."),
+        Error::Unsupported => Failure::new("bad_copy", "A newer LiteWolf made this copy. Update LiteWolf to open it."),
         Error::WrongRecoveryKey => Failure::new("wrong_key", "This recovery key doesn't open this copy. If you made a new key at some time, a copy from before still needs the key from before."),
         e => e.into(),
     }
@@ -890,7 +890,7 @@ fn import(what: &str, a: &Asked) -> Answer {
             match a.text("how") {
                 "both" => drop(v.import(logins, OnConflict::Both)?),
                 "replace" => drop(v.import(logins, OnConflict::Replace)?),
-                _ => return Err(Failure::new("refused", "WolfLite doesn't know this.")),
+                _ => return Err(Failure::new("refused", "LiteWolf doesn't know this.")),
             }
             if let Some(i) = &mut kept().import {
                 (i.logins, i.conflicts) = (vec![], vec![]);
@@ -908,7 +908,7 @@ fn import(what: &str, a: &Asked) -> Answer {
             (k.import, k.copy) = (None, None);
             Ok(json!({ "ok": true }))
         }
-        _ => Err(Failure::new("refused", "WolfLite doesn't know this.")),
+        _ => Err(Failure::new("refused", "LiteWolf doesn't know this.")),
     }
 }
 
@@ -1051,7 +1051,7 @@ fn filled(a: &Asked, win: u64, tab: u64, origin: String, mark: String, look: Val
     let here = |o: &str| url::Url::parse(o).is_ok_and(|u| u.host_str().is_some_and(|h| h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1" || h == "[::1]"));
     for t in &targets {
         if !t.starts_with("https://") && !(t.starts_with("http://") && here(t) && here(&origin)) {
-            return Err(Failure::new("target_http", format!("This form would send your password without encryption ({t}), so WolfLite doesn't fill it in.")));
+            return Err(Failure::new("target_http", format!("This form would send your password without encryption ({t}), so LiteWolf doesn't fill it in.")));
         }
         if !wl_vault::same_site(t, &origin) && a.text("other_target") != named(t) {
             return Err(Failure::new("ask_target", format!("This form sends what is in it to another site: {}.", named(t))).with(json!({ "target": named(t) })));
@@ -1268,7 +1268,7 @@ fn save(tab: u64, a: &Asked) -> Answer {
     Ok(json!({ "ok": true, "updated": there.is_some() }))
 }
 
-/// A system WolfLite has no such parts for yet.
+/// A system LiteWolf has no such parts for yet.
 #[cfg(not(any(windows, target_os = "linux")))]
 mod none {
     use super::*;

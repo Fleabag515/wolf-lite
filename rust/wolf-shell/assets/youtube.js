@@ -1,9 +1,9 @@
-// WolfLite for YouTube: ad removal, a fixed home layout, clutter hiding,
+// LiteWolf for YouTube: ad removal, a fixed home layout, clutter hiding,
 // click-to-pop-out and a natural volume curve on YouTube Music.
 // Ported from the YTM-Volume extension (hide.js, player.js, content.js). Injected
 // into every page at document start, in the page's own JS world (YouTube's player
 // API is reachable), and does nothing outside YouTube.
-// Settings come from WolfLite (Settings > YouTube); window.__wlYT(settings) applies
+// Settings come from LiteWolf (Settings > YouTube); window.__wlYT(settings) applies
 // a change live, so the app can push new settings into open tabs.
 (function () {
   var host = location.hostname;
@@ -29,7 +29,7 @@
   };
   var S = Object.assign({}, DEFAULTS);
 
-  // ---- Ads. WolfLite's own code; what YouTube does was learned with a test rig and
+  // ---- Ads. LiteWolf's own code; what YouTube does was learned with a test rig and
   // from uBlock Origin's public rules.
   // Video ads arrive as fields of a video's data: written into the first page
   // (ytInitialPlayerResponse), and fetched when you move between videos
@@ -98,7 +98,7 @@
     }
     return o;
   }
-  // What YouTube's own ad_status.js sets. WolfLite blocks doubleclick.net, where that
+  // What YouTube's own ad_status.js sets. LiteWolf blocks doubleclick.net, where that
   // file comes from, and a page that can't load it is taken for an ad blocker.
   if (WWW) window.google_ad_status = 1;
 

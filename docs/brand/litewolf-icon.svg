@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="256" height="256" role="img" aria-label="WolfLite">
-  <!-- WolfLite app icon for 40 px and up. Author: WolfLite project (own artwork). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="256" height="256" role="img" aria-label="LiteWolf">
+  <!-- LiteWolf app icon for 40 px and up. Author: LiteWolf project (own artwork). -->
   <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#24345F"/><stop offset="1" stop-color="#0D1428"/></linearGradient></defs>
   <rect x="48" y="48" width="928" height="928" rx="216" fill="url(#g)"/>
   <!-- faint rim: keeps the tile edge on dark backgrounds -->

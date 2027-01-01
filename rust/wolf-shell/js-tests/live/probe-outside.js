@@ -1,4 +1,4 @@
-// Live check only (probe=1). Injected AFTER WolfLite's page scripts, so its hook sits
+// Live check only (probe=1). Injected AFTER LiteWolf's page scripts, so its hook sits
 // on top of theirs: it sees each reply the way YouTube's own page reads it. A real
 // reply must have no ad fields left; YouTube's made-up test reply must still have all
 // of its own, or YouTube knows something edited it.

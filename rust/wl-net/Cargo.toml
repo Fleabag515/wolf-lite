@@ -1,6 +1,6 @@
 [package]
 name = "wl-net"
-description = "One way out for WolfLite's own requests"
+description = "One way out for LiteWolf's own requests"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

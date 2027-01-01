@@ -1,4 +1,4 @@
-// Added by WolfLite to the pages in an add-on's own window, the one that opens under its
+// Added by LiteWolf to the pages in an add-on's own window, the one that opens under its
 // button, before the page's own scripts.
 (() => {
   if (location.protocol !== "chrome-extension:" || window !== top) return;

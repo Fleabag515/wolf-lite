@@ -375,7 +375,7 @@ test("ads: an XHR for video data is cleaned too, and so is a blank frame YouTube
   assert.strictEqual(other.responseText, text, "other addresses untouched");
   function rename(t) { return t.replace(/"(adPlacements|adSlots|playerAds)"/g, "!"); }
 
-  // a blank frame inside the page: WolfLite's scripts run there too, and hand its window to the page's hook
+  // a blank frame inside the page: LiteWolf's scripts run there too, and hand its window to the page's hook
   const replies = { "/youtubei/v1/player": JSON.stringify(AD_DATA) };
   const top = fetching("https://www.youtube.com/watch?v=abc", replies);
   const before = network("https://www.youtube.com/watch?v=abc", replies);

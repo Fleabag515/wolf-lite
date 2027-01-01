@@ -12,7 +12,7 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn new(name: &str) -> Self {
-        let at = std::env::temp_dir().join(format!("wolflite-vault-{name}-{}", std::process::id()));
+        let at = std::env::temp_dir().join(format!("litewolf-vault-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&at);
         Self(at)
     }
@@ -592,7 +592,7 @@ fn a_copy_brings_everything_back_elsewhere() {
 #[test]
 fn the_key_is_found_in_a_text() {
     let key = recovery_to_text(&Key::random().unwrap());
-    let text = format!("WolfLite recovery key\r\n\r\n  {}\r\n\r\nKeep it.\r\n", key.expose().to_lowercase());
+    let text = format!("LiteWolf recovery key\r\n\r\n  {}\r\n\r\nKeep it.\r\n", key.expose().to_lowercase());
     assert_eq!(recovery_key_in(&text), Some(key.clone()));
     assert_eq!(recovery_key_in(&key.expose().replacen('-', "\n", 3)), Some(key));
     assert_eq!(recovery_key_in("nothing\nin here"), None);

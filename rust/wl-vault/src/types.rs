@@ -38,7 +38,7 @@ pub enum State {
     Unlocked,
     /// There is one, but the file is broken. See [`crate::Vault::use_backup`].
     Damaged,
-    /// A newer WolfLite made it.
+    /// A newer LiteWolf made it.
     Unsupported,
 }
 
@@ -262,7 +262,7 @@ pub enum Error {
     TooLarge,
     /// The service is installed, but doesn't answer.
     NoService,
-    /// The service is of another version than this WolfLite.
+    /// The service is of another version than this LiteWolf.
     OtherVersion,
     /// An answer that makes no sense.
     Protocol,
@@ -284,7 +284,7 @@ impl fmt::Display for Error {
             Error::WrongRecoveryKey => "this is not the recovery key of this vault",
             Error::OtherDevice => "this vault needs its recovery key: it was made on another computer, or this computer lost its own key",
             Error::Damaged => "the vault file is damaged; nothing was changed in it",
-            Error::Unsupported => "a newer WolfLite made this vault",
+            Error::Unsupported => "a newer LiteWolf made this vault",
             Error::WeakMaster => "the master password is too short",
             Error::NotFound => "there is no such login",
             Error::WrongSite => "this login is not for this page",
@@ -294,7 +294,7 @@ impl fmt::Display for Error {
             Error::Remote => "the vault can't be used from a remote login",
             Error::TooLarge => "too large",
             Error::NoService => "the password service doesn't answer",
-            Error::OtherVersion => "the password service is of another version; restart WolfLite",
+            Error::OtherVersion => "the password service is of another version; restart LiteWolf",
             Error::Protocol => "the password service gave an answer that makes no sense",
             Error::Io(what) => return write!(f, "{what}"),
         };

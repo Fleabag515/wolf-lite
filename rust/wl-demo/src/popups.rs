@@ -53,7 +53,7 @@ pub struct Ask<'a> {
     pub to: &'a str,
     /// The switch in the settings.
     pub on: bool,
-    /// You allow this site everything, or it is one of WolfLite's own pages.
+    /// You allow this site everything, or it is one of LiteWolf's own pages.
     pub trusted: bool,
     pub click: &'a Click,
     /// Windows this page asked for so far with clicks on anything but a link to them.

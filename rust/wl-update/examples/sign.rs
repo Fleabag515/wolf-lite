@@ -2,7 +2,7 @@
 //! app reads to find an update. packaging/publish-update.ps1 runs this for you.
 //!   cargo run -p wl-update --example sign -- --key <private-key-file> --out latest.json \
 //!     --version 0.2.0 --notes "What changed" \
-//!     --os windows --arch x86_64 --url https://github.com/<owner>/<repo>/releases/download/v0.2.0/WolfLite.exe --file WolfLite.exe \
+//!     --os windows --arch x86_64 --url https://github.com/<owner>/<repo>/releases/download/v0.2.0/LiteWolf.exe --file LiteWolf.exe \
 //!     --os linux --arch x86_64 --url ... --file ...
 //! Each --file takes the --os, --arch and --url given before it. --notes-file reads the
 //! text from a file instead. Without --out the manifest is printed.

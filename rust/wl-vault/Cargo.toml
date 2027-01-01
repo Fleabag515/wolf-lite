@@ -1,6 +1,6 @@
 [package]
 name = "wl-vault"
-description = "WolfLite's passwords: the encrypted file, which site gets which one, and the Linux service that keeps them from other programs"
+description = "LiteWolf's passwords: the encrypted file, which site gets which one, and the Linux service that keeps them from other programs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 # The service is for Linux; elsewhere this only says so.
 [[bin]]
-name = "wolflite-vault"
+name = "litewolf-vault"
 path = "src/main.rs"
 
 [dependencies]

@@ -34,9 +34,9 @@ struct Listener {
     page: glib::WeakRef<webkit2gtk::WebView>,
 }
 
-/// Lets WolfLite's own pages in this webview ask (wlVault in api.js). Any page in it can send a
+/// Lets LiteWolf's own pages in this webview ask (wlVault in api.js). Any page in it can send a
 /// message, so what counts is the address of the page that is there, and the key that is only in
-/// WolfLite's own pages: a small window that a website opened shares this with its tab.
+/// LiteWolf's own pages: a small window that a website opened shares this with its tab.
 pub fn listen(webview: &wry::WebView, win: u64, toolbar: bool) {
     let page = webview.webview();
     let Some(manager) = page.user_content_manager() else { return };

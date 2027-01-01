@@ -97,6 +97,6 @@ pub fn when_gone(webview: &wry::WebView, gone: impl Fn() + 'static) {
     }));
     let mut token = Default::default();
     if let Err(e) = unsafe { webview.controller().CoreWebView2().and_then(|c| c.add_ProcessFailed(&failed, &mut token)) } {
-        eprintln!("WolfLite: a page that crashes is noticed late: {e}");
+        eprintln!("LiteWolf: a page that crashes is noticed late: {e}");
     }
 }

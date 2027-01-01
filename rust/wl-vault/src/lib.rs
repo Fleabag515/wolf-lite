@@ -1,7 +1,7 @@
-//! WolfLite's passwords. docs/PASSWORDS.md says what they are protected against.
+//! LiteWolf's passwords. docs/PASSWORDS.md says what they are protected against.
 //!
 //! [`Vault`] is the way in. On Linux, where the .deb is installed, it talks to the service
-//! `wolflite-vault`, which runs as a system account of its own; elsewhere it does the same
+//! `litewolf-vault`, which runs as a system account of its own; elsewhere it does the same
 //! work in this process. [`Status::protection`] says which.
 
 mod client;

@@ -1,6 +1,6 @@
 //! Just enough of SQLite to read another browser's files, from the copy the system has:
 //! Windows comes with one, and on Linux the web engine brings it. It is loaded when an
-//! import needs it, not when WolfLite starts.
+//! import needs it, not when LiteWolf starts.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;

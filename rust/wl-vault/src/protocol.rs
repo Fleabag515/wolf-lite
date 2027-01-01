@@ -1,4 +1,4 @@
-//! What is said between WolfLite and the service: each way one byte for the version, four for
+//! What is said between LiteWolf and the service: each way one byte for the version, four for
 //! the length (little endian), and JSON.
 
 use crate::format::json;

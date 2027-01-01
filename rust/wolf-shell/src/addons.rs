@@ -1,7 +1,7 @@
 //! Windows: add-ons in the engine (WebView2), and their little windows.
 //!
 //! WebView2 can load browser extensions but shows nothing of them: no toolbar buttons, no
-//! windows of their own. WolfLite's toolbar lists them (chrome.html), and a click opens an
+//! windows of their own. LiteWolf's toolbar lists them (chrome.html), and a click opens an
 //! add-on's page here, in a webview laid over the top right of the page, as big as what is
 //! in it, until you click anywhere else.
 
@@ -45,7 +45,7 @@ fn id_of(e: &ICoreWebView2BrowserExtension) -> windows::core::Result<String> {
     Ok(take_pwstr(id))
 }
 
-/// Everything loaded, WolfLite's own add-ons and the two Microsoft builds in.
+/// Everything loaded, LiteWolf's own add-ons and the two Microsoft builds in.
 fn all(profile: &ICoreWebView2Profile7, then: impl FnOnce(Vec<ICoreWebView2BrowserExtension>) + 'static) {
     let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
         let mut out = Vec::new();
@@ -67,7 +67,7 @@ fn load(profile: &ICoreWebView2Profile7, dir: &Path, reply: Reply) {
     let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, ext| {
         let answer = match (result, ext) {
             (Ok(()), Some(e)) => id_of(&e).map_err(|e| e.message()),
-            _ => Err("the engine WolfLite runs on refused it. It may need something only its own browser has".to_string()),
+            _ => Err("the engine LiteWolf runs on refused it. It may need something only its own browser has".to_string()),
         };
         if let Some(r) = reply.take() {
             r(answer);
@@ -132,7 +132,7 @@ pub fn sync(webview: &wry::WebView, want: Vec<(String, PathBuf, bool, bool)>, re
                 let renamed = renamed.clone();
                 load(&q, &dir, Box::new(move |r| match r {
                     Ok(new) => renamed(&id, &new),
-                    Err(e) => eprintln!("WolfLite: an add-on could not be loaded: {e}"),
+                    Err(e) => eprintln!("LiteWolf: an add-on could not be loaded: {e}"),
                 }));
                 continue;
             };

@@ -1,4 +1,4 @@
-//! What WolfLite blocks: requests to the big ad and tracking networks. The web engine is
+//! What LiteWolf blocks: requests to the big ad and tracking networks. The web engine is
 //! told, and stops them before they are made: on Windows in wolf-shell/src/blocking.rs, on
 //! Linux with a content filter WebKit runs itself.
 //!

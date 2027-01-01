@@ -265,7 +265,7 @@
 </head>
 <body>
   <div id="strip">
-    <img class="mark" src="/wolf-mark.svg" alt="WolfLite">
+    <img class="mark" src="/wolf-mark.svg" alt="LiteWolf">
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
     <button class="btn-icon" id="newtab" title="New tab (Ctrl+T)&#10;Reopen a closed tab (Ctrl+Shift+T)&#10;Right-click for a new window" aria-label="New tab"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
     <div id="dragzone"></div>
@@ -284,7 +284,7 @@
     <button class="btn-icon" id="reload" title="Reload (F5)" aria-label="Reload"><svg class="icon"><use href="/icons.svg#reload"/></svg></button>
     <button class="btn-icon" id="home" title="Start page" aria-label="Start page"><svg class="icon"><use href="/icons.svg#home"/></svg></button>
     <div class="omni" id="omni">
-      <span class="omni-sec" id="sec" title="WolfLite page"><svg class="icon"><use id="secicon" href="/icons.svg#search"/></svg><span class="note">Not secure</span></span>
+      <span class="omni-sec" id="sec" title="LiteWolf page"><svg class="icon"><use id="secicon" href="/icons.svg#search"/></svg><span class="note">Not secure</span></span>
       <div class="omni-field">
         <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address and search">
         <div class="omni-view" id="urlview"></div>
@@ -292,7 +292,7 @@
       <button class="btn-icon" id="star" title="Bookmark this page" aria-label="Bookmark this page"><svg class="icon"><use id="staricon" href="/icons.svg#star"/></svg></button>
     </div>
     <button id="popbtn" aria-label="What was blocked on this page" aria-expanded="false"><svg class="icon icon-sm"><use href="/icons.svg#shield"/></svg><span id="poptxt"></span></button>
-    <button id="updbtn" aria-label="Update WolfLite"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
+    <button id="updbtn" aria-label="Update LiteWolf"><svg class="icon icon-sm"><use href="/icons.svg#download"/></svg><span id="updtxt">Update</span></button>
     <button class="btn-icon" id="passbtn" title="Passwords (Ctrl+Shift+L)" aria-label="Passwords" aria-expanded="false"><svg class="icon"><use href="/icons.svg#key"/></svg></button>
     <button class="btn-icon" id="dimbtn" title="Dim bright pages" aria-label="Dim bright pages" aria-pressed="false"><svg class="icon"><use href="/icons.svg#contrast"/></svg></button>
     <button class="btn-icon" id="dimmore" title="Dimming options" aria-label="Dimming options" aria-expanded="false" aria-controls="dimshelf"><svg class="icon"><use href="/icons.svg#chevron-down"/></svg></button>
@@ -447,7 +447,7 @@ async function loadFav(el, id, site, want) {
     if (pic) { slot.replaceChildren(pic); return; }
     if (resting(site)) return later(resting(site) + 100);
   }
-  // It has none. (One colour, and not WolfLite's: a tab with its own pages has the mark above.)
+  // It has none. (One colour, and not LiteWolf's: a tab with its own pages has the mark above.)
   slot.innerHTML = icon('wolf');
 }
 /* A website's picture, drawn once at the size of a tab's icon; null if there is none. The
@@ -591,7 +591,7 @@ $('tabs').addEventListener('keydown', (e) => {
 
 /* Dragging a tab: to another place, into another window, or out of all of them, which gives it
    a window of its own. While it is on its way only the names of what it carries can be read,
-   so one of them says which WolfLite it is from: a private window is another one. */
+   so one of them says which LiteWolf it is from: a private window is another one. */
 const TAB_TYPE = 'application/x-wolflite-tab', runType = () => TAB_TYPE + '-' + (state && state.run);
 const NO_MARK = TAB_TYPE + '-no-mark';   // what is in it can't be bookmarked
 const GTK = !!window.webkit && !window.chrome;   // WebKitGTK
@@ -689,7 +689,7 @@ function show(d) {
   if (a && a.id !== inFront) { closeDrops(); inFront = a.id; passNews(); }
   // The address and the lock are those of the page that is there. What was asked for may be
   // shown while it loads, but without a lock: the page that is there can keep it from coming.
-  // (Not WolfLite's own pages: they come at once, and a website would look like one of them.)
+  // (Not LiteWolf's own pages: they come at once, and a website would look like one of them.)
   if (a) {
     const to = a.going_to && !isInternal(a.going_to) ? a.going_to : '';
     setAddress(to || a.url);
@@ -762,12 +762,12 @@ function showUpd(d) {
   b.classList.toggle('show', !!v);
   b.disabled = busy;
   $('updtxt').textContent = busy ? 'Updating' : 'Update';
-  if (v) b.title = `Update to WolfLite ${v}`;
+  if (v) b.title = `Update to LiteWolf ${v}`;
   let say = null;
-  if (v && busy) say = { title: `Updating to WolfLite ${v}`, text: d.progress < 100 ? 'Downloading' : d.password ? 'Your system asks for your password to install it' : 'WolfLite closes now and opens again', progress: d.progress };
+  if (v && busy) say = { title: `Updating to LiteWolf ${v}`, text: d.progress < 100 ? 'Downloading' : d.password ? 'Your system asks for your password to install it' : 'LiteWolf closes now and opens again', progress: d.progress };
   else if (v && updFailed) say = { title: "The update didn't work", text: updFailed, yes: 'Try again', no: 'Later' };
-  else if (v && !snoozed(v)) say = { title: `WolfLite ${v} is ready`, text: d.available.notes || 'A newer version is out.', hint: 'Takes a few seconds. Your tabs come back by themselves.', yes: 'Update now', no: 'Later' };
-  else if (!v && d.updated && !updNoted) say = { title: 'WolfLite is updated', text: `You now have version ${d.current}.`, no: 'OK' };
+  else if (v && !snoozed(v)) say = { title: `LiteWolf ${v} is ready`, text: d.available.notes || 'A newer version is out.', hint: 'Takes a few seconds. Your tabs come back by themselves.', yes: 'Update now', no: 'Later' };
+  else if (!v && d.updated && !updNoted) say = { title: 'LiteWolf is updated', text: `You now have version ${d.current}.`, no: 'OK' };
   const drawn = JSON.stringify([say, v]);
   if (drawn === updDrawn) return;
   updDrawn = drawn;
@@ -790,7 +790,7 @@ async function update() {
   try {
     const r = await api('/api/update/apply');
     if (r.error) updFailed = /^download failed/.test(r.error) ? "The download didn't finish. Check your internet connection and try again." : r.error;
-  } catch {}   // WolfLite is already closing
+  } catch {}   // LiteWolf is already closing
   updating = false;
   again();
 }
@@ -849,7 +849,7 @@ function setAddress(url) {
     view.replaceChildren();
     if (name) {
       const b = document.createElement('b');
-      b.textContent = 'WolfLite';
+      b.textContent = 'LiteWolf';
       view.append(b, document.createTextNode('  ' + name));   // text, never markup
     }
     omni.classList.toggle('has-view', !!name);
@@ -877,7 +877,7 @@ function setAddress(url) {
 }
 function setSecurity(url, loading) {
   const el = $('sec');
-  let cls = 'internal', ic = 'search', tip = 'WolfLite page';
+  let cls = 'internal', ic = 'search', tip = 'LiteWolf page';
   if (loading) { cls = 'loading'; ic = 'more'; tip = 'Loading'; }
   else if (!isInternal(url)) {
     if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
@@ -1146,7 +1146,7 @@ function choices(id, at) {
     ? [row(`Open all ${inside(b).length} in tabs`, 'external', then(() => openAll(inside(b)))), row('New folder in it', 'plus', () => newFolder(anchor, id, at)), row('Rename', 'edit', () => editMark(anchor, id, { at })), line(),
        row(inside(b).length ? 'Remove with all that is in it' : 'Remove', 'trash', then(() => mark('remove', { id })), 'danger')]
     : [row('Open in new tab', 'external', then(() => openMark(b, true))),
-       // (WolfLite's own pages aren't opened in one)
+       // (LiteWolf's own pages aren't opened in one)
        ...(isInternal(b.url) ? [] : [row('Open in private window', 'private', then(() => goPrivate(b.url)))]), row('Edit', 'edit', () => editMark(anchor, id, { at })), line(), row('Remove', 'trash', then(() => mark('remove', { id })), 'danger')], { at });
 }
 const field = (label, input) => el('label', {}, label, input);
@@ -1354,7 +1354,7 @@ function showWhere(id) {
 }
 
 /* the star */
-// WolfLite's own pages can't be bookmarked, and only web pages can.
+// LiteWolf's own pages can't be bookmarked, and only web pages can.
 const canMark = (url) => !isInternal(url) && /^https?:/i.test(url);
 // What is kept of the page in a tab.
 function pageOf(t) {
@@ -1438,7 +1438,7 @@ async function openPasswords() {
   let d;
   try { d = await wlVault('panel'); } catch (e) { return pwSay('Passwords', e.message, pwButton('Open passwords', pwPage, 'btn secondary')); }
   const warn = d.warning && el('div', { className: 'pw-warn', textContent: d.warning }), all = pwButton('All passwords', pwPage, 'btn btn-ghost left');
-  if (d.state === 'none') return pwSay('Passwords', 'WolfLite can keep your passwords, encrypted on this computer, and fill them in for you.', pwButton('Set it up', pwPage));
+  if (d.state === 'none') return pwSay('Passwords', 'LiteWolf can keep your passwords, encrypted on this computer, and fill them in for you.', pwButton('Set it up', pwPage));
   if (d.state === 'locked') {
     const m = pwMaster();
     return pwShow(pwHead('Unlock your passwords'), warn, pwForm([m], 'Unlock', async () => {
@@ -1482,11 +1482,11 @@ function pwMade(keeps, place, suggested) {
   const use = async () => {
     const p = password;
     if (!p || !await pwFill({ password: p }, 'fill_new') || keeps) return;
-    pwSay('Filled in', 'WolfLite won\u2019t save this one: copy it, and keep it somewhere.', pwCopy(() => p));
+    pwSay('Filled in', 'LiteWolf won\u2019t save this one: copy it, and keep it somewhere.', pwCopy(() => p));
   };
   maker.make();
   return [el('div', { className: 'pw-made' }, text, el('button', { className: 'btn-icon', type: 'button', title: 'Another one', onclick: maker.make }, svg('reload'))), more, why,
-    el('div', { className: 'pw-text', textContent: keeps ? 'Once you send the form, WolfLite offers to save it.' : 'WolfLite won\u2019t save this one: copy it.' }),
+    el('div', { className: 'pw-text', textContent: keeps ? 'Once you send the form, LiteWolf offers to save it.' : 'LiteWolf won\u2019t save this one: copy it.' }),
     el('div', { className: 'pw-ends' }, (!suggested || !keeps) && pwCopy(() => password), pwButton('Use this password', use))];
 }
 const pwNew = (keeps) => pwShow(pwHead('A new password'), ...pwMade(keeps, placeMenu));
@@ -1516,7 +1516,7 @@ async function passNews() {
   const user = el('input', { type: 'text', value: d.user, spellcheck: false, autocomplete: 'off', readOnly: d.kind === 'update' }), m = d.state === 'locked' && pwMaster();
   const never = pwButton('Never for this site', shut('offer_never'), 'btn btn-ghost left');
   if (d.state !== 'unlocked' && d.state !== 'locked') {
-    box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead('Keep this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: d.state === 'none' ? `WolfLite can keep your password for ${d.site}, encrypted on this computer. Set up your vault within ${d.minutes} minutes, and you are asked again.` : 'Your passwords can\u2019t be reached just now.' }), el('div', { className: 'pw-ends' }, never, pwButton(d.state === 'none' ? 'Set it up' : 'Look', () => openPage('/passwords')))));
+    box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead('Keep this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: d.state === 'none' ? `LiteWolf can keep your password for ${d.site}, encrypted on this computer. Set up your vault within ${d.minutes} minutes, and you are asked again.` : 'Your passwords can\u2019t be reached just now.' }), el('div', { className: 'pw-ends' }, never, pwButton(d.state === 'none' ? 'Set it up' : 'Look', () => openPage('/passwords')))));
   } else {
     box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead(d.kind === 'update' ? 'Save the new password?' : 'Save this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: `For ${d.site}` }),
       pwForm([el('label', {}, 'Username', user), m && el('label', {}, 'Your vault is locked', m)].filter(Boolean), d.kind === 'update' ? 'Save it' : 'Save', async () => {
@@ -1555,7 +1555,7 @@ async function loadAddons() {
   if (!chips.length) {
     const none = document.createElement('span');
     none.className = 'none';
-    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : d.try === false ? 'Switched off. They are still being tried out on Linux' : 'Only in WolfLite for Windows so far';
+    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : d.try === false ? 'Switched off. They are still being tried out on Linux' : 'Only in LiteWolf for Windows so far';
     chips.push(none);
   }
   $('addons').replaceChildren(...chips);

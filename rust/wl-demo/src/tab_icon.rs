@@ -114,7 +114,7 @@ pub fn icon_address<'a>(page: &str, icon: &'a str, tor: bool) -> Option<&'a str>
     }
     let host = host_of(authority)?;
     let ok = match place(host)? {
-        // (WolfLite itself may have a port there, and other programs do)
+        // (LiteWolf itself may have a port there, and other programs do)
         Place::Here => origin_of(icon)? == from,
         // A website has no business with your router. One that is near itself may have.
         Place::Near => {
@@ -344,7 +344,7 @@ mod tests {
         }
         // A page there can have its own ...
         assert!(may("http://127.0.0.1:3000/a", "http://127.0.0.1:3000/i.png") && may("http://localhost/", "http://localhost/i.png") && may("http://127.0.0.1:3000/", "https://cdn.example/i.png"));
-        // ... and not that of another program, WolfLite for one.
+        // ... and not that of another program, LiteWolf for one.
         for other in ["http://127.0.0.1:8090/i.png", "http://127.0.0.1/i.png", "http://localhost:3000/i.png", "https://127.0.0.1:3000/i.png"] {
             assert!(!may("http://127.0.0.1:3000/", other), "{other}");
         }

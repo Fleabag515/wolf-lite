@@ -18,7 +18,7 @@ pub mod adapt;
 pub mod store;
 pub mod zip;
 
-/// What the address of an add-on's page starts with. Where WolfLite runs add-ons itself it is
+/// What the address of an add-on's page starts with. Where LiteWolf runs add-ons itself it is
 /// Firefox's: those are the add-ons it runs, and some look at it.
 pub const SCHEME: &str = if cfg!(target_os = "linux") { "moz-extension" } else { "chrome-extension" };
 
@@ -45,7 +45,7 @@ pub struct Addon {
     pub added: u64,
     /// A newer version that asks for more than you agreed to. It isn't used by itself.
     pub wants_more: String,
-    /// What the engine was last given: the version, with WolfLite's changes to it.
+    /// What the engine was last given: the version, with LiteWolf's changes to it.
     pub given: String,
     #[serde(flatten)]
     pub about: adapt::About,
@@ -76,7 +76,7 @@ pub struct Addons {
     pub list: Mutex<Vec<Addon>>,
     /// Got and unpacked, waiting for your yes.
     waiting: Mutex<HashMap<String, Waiting>>,
-    /// WolfLite runs them itself, from packages as they are (Linux).
+    /// LiteWolf runs them itself, from packages as they are (Linux).
     as_is: bool,
 }
 
@@ -115,7 +115,7 @@ pub fn bring_private_data(profile: &Path) {
         let from = private_store().join(&part);
         if from.is_dir() {
             if let Err(e) = copy_dir(&from, &profile.join(&part)) {
-                eprintln!("WolfLite: an add-on's data for private windows: {e}");
+                eprintln!("LiteWolf: an add-on's data for private windows: {e}");
             }
         }
     }
@@ -201,7 +201,7 @@ impl Addons {
             }
         }
         for a in &list {
-            // (`given` is the version, a space, and WolfLite's changes; older lists don't have it)
+            // (`given` is the version, a space, and LiteWolf's changes; older lists don't have it)
             let had = a.given.split(' ').next().filter(|v| !v.is_empty()).unwrap_or(&a.about.version);
             adapt::refresh(&root.join(&a.key), a.from.starts_with("firefox:"), (&a.engine_id, had));
         }
@@ -310,7 +310,7 @@ impl Addons {
             a.given = a.now();
         });
         if let Err(e) = self.save() {
-            eprintln!("WolfLite: {e}");
+            eprintln!("LiteWolf: {e}");
         }
     }
 

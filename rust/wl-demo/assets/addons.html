@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WolfLite — add-ons</title>
+<title>LiteWolf — add-ons</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
   body { max-width: 760px; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-16); }
@@ -63,8 +63,8 @@
       <a class="btn btn-ghost btn-sm" href="/settings">Settings</a>
     </nav>
   </header>
-  <p class="meta" id="lead">Add-ons made for Firefox work in WolfLite. Find one here and press Add.</p>
-  <p class="problem" id="unsupported" hidden>Add-ons only work in WolfLite for Windows so far.</p>
+  <p class="meta" id="lead">Add-ons made for Firefox work in LiteWolf. Find one here and press Add.</p>
+  <p class="problem" id="unsupported" hidden>Add-ons only work in LiteWolf for Windows so far.</p>
   <section id="try" hidden>
     <div class="list">
       <div class="list-row">
@@ -90,7 +90,7 @@
   <section id="shop">
     <h2 id="shop-title">Popular</h2>
     <div id="shop-list"></div>
-    <p class="stores">From <a href="https://addons.mozilla.org/firefox/extensions/" target="_blank" rel="noreferrer">Mozilla's add-on site</a>. Only made for Chrome? Open it in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noreferrer">Chrome Web Store</a> and press "Add to WolfLite" there.</p>
+    <p class="stores">From <a href="https://addons.mozilla.org/firefox/extensions/" target="_blank" rel="noreferrer">Mozilla's add-on site</a>. Only made for Chrome? Open it in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noreferrer">Chrome Web Store</a> and press "Add to LiteWolf" there.</p>
   </section>
 
   <dialog id="ask" aria-labelledby="ask-name">
@@ -103,7 +103,7 @@
 
 <script src="/api.js"></script>
 <script>
-const api = (p) => wlAsk(p).then(r => r.json()).catch(() => ({ error: 'WolfLite did not respond' }));
+const api = (p) => wlAsk(p).then(r => r.json()).catch(() => ({ error: 'LiteWolf did not respond' }));
 const $ = (id) => document.getElementById(id);
 const enc = encodeURIComponent;
 const icon = (n, c = '') => `<svg class="icon ${c}" aria-hidden="true"><use href="/icons.svg#${n}"/></svg>`;
@@ -121,7 +121,7 @@ let mine = [];
 $('try-on').onchange = async (e) => {
   const r = await api('/api/addons/try?on=' + (e.target.checked ? 1 : 0));
   if (r.error) say(r.error);
-  else $('try-meta').textContent = r.restart ? 'This counts once WolfLite is closed and started again.' : 'As it was.';
+  else $('try-meta').textContent = r.restart ? 'This counts once LiteWolf is closed and started again.' : 'As it was.';
 };
 /* ------------------------------------------------------------ the ones you have */
 async function loadMine() {
@@ -203,7 +203,7 @@ function mark() {
     if (on) { const h = el('span', 'have'); h.innerHTML = icon('check', 'icon-sm'); h.append('Added'); t.append(h); }
   });
 }
-// A link to an add-on in either store, as the id WolfLite uses.
+// A link to an add-on in either store, as the id LiteWolf uses.
 function idFromLink(s) {
   let u;
   try { u = new URL(s); } catch { return ''; }
@@ -271,7 +271,7 @@ $('ask').onclose = () => { if (token) api('/api/addons/cancel?token=' + enc(toke
   await loadMine();
   if ($('shop').hidden) return;
   search('');
-  // "Add to WolfLite" on a store page leads here.
+  // "Add to LiteWolf" on a store page leads here.
   const id = new URLSearchParams(location.search).get('add');
   if (id) { history.replaceState(null, '', '/addons'); ask(id); }
 })();

@@ -72,7 +72,7 @@ mod dpapi {
     pub fn encrypt(secret: &Key) -> Result<Zeroizing<Vec<u8>>, Error> {
         let mut out = CRYPT_INTEGER_BLOB::default();
         unsafe {
-            let name = w!("WolfLite");
+            let name = w!("LiteWolf");
             CryptProtectData(&blob(secret.bytes()), name, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
                 .map_err(|e| Error::Io(e.message()))?;
             Ok(taken(out))

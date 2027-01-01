@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WolfLite — settings</title>
+<title>LiteWolf — settings</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
   .list-row-meta { white-space: normal; }
@@ -115,7 +115,7 @@
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title" id="upd-title">WolfLite</div>
+        <div class="list-row-title" id="upd-title">LiteWolf</div>
         <div class="list-row-meta" id="upd-meta">Checking status</div>
       </div>
       <button class="btn secondary btn-sm" id="upd-check">Check now</button>
@@ -131,14 +131,14 @@
     <div class="list-row" id="sm-row" hidden>
       <div class="list-row-main">
         <div class="list-row-title">Show in the Start menu</div>
-        <div class="list-row-meta" id="sm-meta">Find WolfLite by pressing the Windows key and typing its name</div>
+        <div class="list-row-meta" id="sm-meta">Find LiteWolf by pressing the Windows key and typing its name</div>
       </div>
       <label class="switch"><input type="checkbox" id="sm-on"><span class="slider"></span></label>
     </div>
   </div>
 
   <h2 class="overline">Tabs and history</h2>
-  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed WolfLite, those you had closed before, and the videos you were watching are offered on the start page the next time.</p>
+  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed LiteWolf, those you had closed before, and the videos you were watching are offered on the start page the next time.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -149,7 +149,7 @@
     </div>
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title">Remember tabs and history after closing WolfLite</div>
+        <div class="list-row-title">Remember tabs and history after closing LiteWolf</div>
         <div class="list-row-meta" id="tabs-meta">The pages you visited, your tabs and how far each video got, kept only on this computer. Clearing your history clears them too</div>
       </div>
       <label class="switch"><input type="checkbox" id="tabs-remember"><span class="slider"></span></label>
@@ -168,7 +168,7 @@
   </div>
 
   <h2 class="overline">Search</h2>
-  <p class="page-note">As you type in the address bar or on the start page, WolfLite suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
+  <p class="page-note">As you type in the address bar or on the start page, LiteWolf suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -180,7 +180,7 @@
   </div>
 
   <h2 class="overline">Display</h2>
-  <p class="page-note">The theme is for WolfLite itself, and for websites that have a dark mode of their own. Dimming softens very bright pages of any site by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. Its controls are in the toolbar too, under the arrow next to the dim button.</p>
+  <p class="page-note">The theme is for LiteWolf itself, and for websites that have a dark mode of their own. Dimming softens very bright pages of any site by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. Its controls are in the toolbar too, under the arrow next to the dim button.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -491,7 +491,7 @@ $('save').onclick = async () => {
   const $ = id => document.getElementById(id);
   const when = ts => ts ? new Date(ts * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : 'never';
   const show = d => {
-    $('upd-title').textContent = 'WolfLite ' + d.current;
+    $('upd-title').textContent = 'LiteWolf ' + d.current;
     $('upd-auto').checked = d.enabled;
     const inst = $('upd-install');
     if (d.busy) { $('upd-meta').textContent = 'Installing the update, the app will restart'; inst.hidden = true; return; }

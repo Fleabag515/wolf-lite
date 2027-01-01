@@ -1,4 +1,4 @@
-// WolfLite's script for every page: how its page scripts reach WolfLite, SponsorBlock on
+// LiteWolf's script for every page: how its page scripts reach LiteWolf, SponsorBlock on
 // YouTube, and the holes that blocked ads leave elsewhere. (The blocking itself is the web
 // engine's: rust/wl-demo/src/blocking.rs.)
 (function () {
@@ -7,7 +7,7 @@
   // there the shell sets WL_IPC and requests go over wry's message channel instead.
   // The Rust side only forwards the few page-facing endpoints.
   var IPC = !!(window.WL_IPC && window.ipc), pending = {}, seq = 0;
-  // Each message begins with the tab's token: WolfLite doesn't look at any other.
+  // Each message begins with the tab's token: LiteWolf doesn't look at any other.
   var TOKEN = window.WL_TOKEN || "";
   window.__wlReply = function (i, text) {
     var cb = pending[i];
@@ -25,7 +25,7 @@
     }
     return fetch("http://127.0.0.1:" + P + p).then(function (r) { return r.json(); }).catch(function () { return null; });
   }
-  // Shared with WolfLite's other page scripts (youtube.js), which run after this one;
+  // Shared with LiteWolf's other page scripts (youtube.js), which run after this one;
   // on Linux they must use the same reply channel. It only reaches the page-facing API.
   try { Object.defineProperty(window, "__wlApi", { value: api }); } catch (e) {}
 

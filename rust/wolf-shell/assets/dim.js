@@ -1,4 +1,4 @@
-// WolfLite dim: softens overly bright pages.
+// LiteWolf dim: softens overly bright pages.
 // It lowers the brightness of light BACKGROUND colors (smoothly, more for whiter
 // colors). Text colors are left alone, so text on a dimmed background gets slightly
 // less contrast at high strengths (the Strength setting caps this). Images, video and
@@ -21,7 +21,7 @@
   var MARKS = Object.keys(PROPS).map(function (p) { return "[" + PROPS[p] + "]"; }).concat("[" + ATTR_P + "]").join(",");
   var SVG_NS = "http://www.w3.org/2000/svg", BATCH = 300;
   var level = window.WL_DIM | 0, media = !!window.WL_DIM_MEDIA;
-  // WolfLite's own pages are already themed.
+  // LiteWolf's own pages are already themed.
   if (location.protocol === "wolf:" || location.origin === "http://127.0.0.1:" + P) { window.__wlDim = function () {}; return; }
   var SKIP = { IMG: 1, VIDEO: 1, CANVAS: 1, PICTURE: 1, IFRAME: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, SOURCE: 1, OBJECT: 1, EMBED: 1, HEAD: 1, META: 1, LINK: 1, TITLE: 1 };
   var obs = null, added = new Set(), changed = new Set(), stale = new Set(), frame = 0, surface = "";
@@ -361,7 +361,7 @@
       });
     }, Math.max(0, lastCheck + Math.max(250, lastCheckMs * 4) - Date.now()));
   }
-  // WolfLite's own <style> elements (ids starting wl-) don't count.
+  // LiteWolf's own <style> elements (ids starting wl-) don't count.
   function isPageStyle(n) { return n.nodeType === 1 && n.tagName === "STYLE" && String(n.id || "").indexOf("wl-") !== 0; }
   document.addEventListener("load", function (e) {
     var t = e.target;

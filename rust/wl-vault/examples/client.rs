@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use wl_vault::*;
 
 fn main() -> Result<(), Error> {
-    let vault = Vault::open(&std::env::temp_dir().join("wolflite-vault-example"))?;
+    let vault = Vault::open(&std::env::temp_dir().join("litewolf-vault-example"))?;
     println!("{:?}", vault.status()?);
     println!("create MASTER | unlock MASTER | recover NEW-MASTER KEY | lock | add URL USER | list | site URL | show ID | fill ID URL | quit");
     let mut line = String::new();

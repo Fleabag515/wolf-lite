@@ -1,4 +1,4 @@
-// Added by WolfLite to a Firefox add-on whose background loads parts of itself while it
+// Added by LiteWolf to a Firefox add-on whose background loads parts of itself while it
 // runs. In Firefox the background is a page and puts a <script> in it for each part. Here it
 // is a worker: it has no page, and may only load what it already loaded when it was installed.
 ((parts) => {

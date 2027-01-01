@@ -126,7 +126,7 @@ impl Listener {
         }
         Err(why)
     }
-    /// Who starts WolfLite with another XDG_RUNTIME_DIR than ours, or with none, would look for
+    /// Who starts LiteWolf with another XDG_RUNTIME_DIR than ours, or with none, would look for
     /// the socket elsewhere: `place`, in the data folder, says where it is. (Without it they
     /// look where they would have a socket themselves.)
     pub fn write_down(&self, place: &Path) {
@@ -134,7 +134,7 @@ impl Listener {
         let _ = std::fs::remove_file(&new);
         let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new);
         if let Err(e) = made.and_then(|mut f| f.write_all(self.path.as_os_str().as_bytes())).and_then(|_| std::fs::rename(&new, place)) {
-            eprintln!("WolfLite: {}: {e}", place.display());
+            eprintln!("LiteWolf: {}: {e}", place.display());
         }
     }
     pub fn accept(&mut self) -> io::Result<Stream> {

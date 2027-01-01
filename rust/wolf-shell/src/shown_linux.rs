@@ -1,8 +1,8 @@
 //! Linux: the address of the page that is in a webview.
 //!
-//! WebKit's own `uri()` isn't that. As soon as WolfLite asks for another page, it gives the
+//! WebKit's own `uri()` isn't that. As soon as LiteWolf asks for another page, it gives the
 //! address of that one, and goes on doing so if the page that is there cancels it. So a website
-//! could stay under the address you typed, or pass for one of WolfLite's own pages. The entry of
+//! could stay under the address you typed, or pass for one of LiteWolf's own pages. The entry of
 //! the back/forward list is written by the page's process when a page takes the place of the
 //! one before it, whatever was asked for since.
 
@@ -39,7 +39,7 @@ pub fn follow(page: &WebView, shown: Shown, news: impl Fn(News) + 'static) {
     page.connect_load_changed(move |page, event| match event {
         LoadEvent::Started => n(News::SetsOut),
         LoadEvent::Committed => {
-            // (without an entry, a page is never taken for one of WolfLite's own)
+            // (without an entry, a page is never taken for one of LiteWolf's own)
             let now = entry(page).unwrap_or_else(|| page.uri().map(String::from).filter(|u| !crate::scheme_linux::is_scheme(u)).unwrap_or_default());
             s.replace(now.clone());
             fresh.set(true);

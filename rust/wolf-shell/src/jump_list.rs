@@ -1,4 +1,4 @@
-//! Windows: "New window" and "New private window" in the menu of WolfLite's icon in the taskbar
+//! Windows: "New window" and "New private window" in the menu of LiteWolf's icon in the taskbar
 //! and the Start menu (right click).
 
 use windows::core::{Interface, HSTRING, PROPVARIANT};

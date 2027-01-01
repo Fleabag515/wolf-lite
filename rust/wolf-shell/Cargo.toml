@@ -1,6 +1,6 @@
 [package]
 name = "wolf-shell"
-description = "WolfLite windowed shell: native browser-style demo driving the real components"
+description = "LiteWolf windowed shell: native browser-style demo driving the real components"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -44,7 +44,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_WinRT", "Win32_System_SystemInformation",
     "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
     "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Threading",
-    "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_RemoteDesktop",
+    "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_RemoteDesktop", "Win32_System_Registry",
 ] }
 webview2-com = "0.33"
 

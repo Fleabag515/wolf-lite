@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WolfLite — import</title>
+<title>LiteWolf — import</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
   body { max-width: 720px; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-16); }
@@ -137,7 +137,7 @@ async function choosePasswords() {
   $('pw').replaceChildren(el('div', { className: 'list' },
     sources.flatMap((s) => s.profiles.map((f) => row(s.profiles.length > 1 ? `${s.name} · ${f.name}` : s.name, 'The passwords saved in this browser', button('Look for passwords', () => read(s, f), 'btn secondary btn-sm')))),
     row('File', 'An export of Proton Pass, Bitwarden, 1Password, KeePassXC, LastPass, Chrome, Edge, Firefox or Safari', button('Choose a file', () => file(), 'btn secondary btn-sm')),
-    row('WolfLite encrypted copy', 'A file that ends in .wolfvault, from this computer or another one. It takes the recovery key it was made with', button('Choose the copy', () => copy(), 'btn secondary btn-sm'))));
+    row('LiteWolf encrypted copy', 'A file that ends in .wolfvault, from this computer or another one. It takes the recovery key it was made with', button('Choose the copy', () => copy(), 'btn secondary btn-sm'))));
 }
 async function copy() {
   let r;

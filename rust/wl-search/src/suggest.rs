@@ -87,7 +87,7 @@ fn host_of(core: &str) -> &str {
     core.split(['/', '?', '#']).next().unwrap_or(core)
 }
 
-/// WolfLite's own pages and other local addresses are never suggested.
+/// LiteWolf's own pages and other local addresses are never suggested.
 fn is_local(core: &str) -> bool {
     let host = host_of(core).rsplit('@').next().unwrap_or("");
     let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host);

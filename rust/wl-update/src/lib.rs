@@ -1,4 +1,4 @@
-//! WolfLite updater core.
+//! LiteWolf updater core.
 //!
 //! Trust model: the release manifest is fetched from a fixed URL, but nothing in
 //! it is trusted until its Ed25519 signature verifies against the public key
@@ -25,7 +25,10 @@ pub const PUBLIC_KEY_HEX: &str = match option_env!("WOLFLITE_UPDATE_KEY") {
 
 /// Where the app looks for updates (GitHub serves the newest release's asset here).
 pub const DEFAULT_MANIFEST_URL: &str =
-    "https://github.com/Fleabag515/wolf-lite/releases/latest/download/latest.json";
+    "https://github.com/Fleabag515/litewolf/releases/latest/download/latest.json";
+/// The same when LiteWolf was called WolfLite. GitHub leads from there to the new address once the
+/// repository has its new name; until then only this one is there.
+const OLD_MANIFEST_URL: &str = "https://github.com/Fleabag515/wolf-lite/releases/latest/download/latest.json";
 
 /// Refuse absurd downloads regardless of what a manifest claims.
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
@@ -161,7 +164,7 @@ pub fn pick(m: &Manifest, product: &str, current: &str, os: &str, arch: &str, pu
         })
 }
 
-/// What a release calls a WolfLite that a .deb put where only the system may write. It is
+/// What a release calls a LiteWolf that a .deb put where only the system may write. It is
 /// updated with the next .deb, by the system (see [`install_deb`]).
 pub const DEB: &str = "linux-deb";
 
@@ -177,21 +180,30 @@ pub fn kind(binary: &Path) -> &'static str {
 
 /// Fetch the manifest and return a verified newer update of that `kind`, if there is one.
 pub fn check(manifest_url: &str, product: &str, current: &str, kind: &str, pubkey: &str) -> Result<Option<Update>, String> {
-    if !url_allowed(manifest_url) {
-        return Err("update URL must be https".into());
-    }
-    let answer = wl_net::get(manifest_url)
-        .timeout(std::time::Duration::from_secs(10))
-        .set("User-Agent", "WolfLite-updater")
-        .call();
-    let body = match answer {
-        Ok(r) => r.into_string().map_err(|e| format!("update check failed: {e}"))?,
-        // Nothing has been published there yet, so there is nothing newer.
-        Err(wl_net::ureq::Error::Status(404, _)) => return Ok(None),
-        Err(e) => return Err(format!("update check failed: {e}")),
-    };
+    let old = (manifest_url == DEFAULT_MANIFEST_URL).then_some(OLD_MANIFEST_URL);
+    let Some(body) = first_found(&[Some(manifest_url), old])? else { return Ok(None) };
     let m = parse_manifest(&body)?;
     Ok(pick(&m, product, current, kind, current_arch(), pubkey))
+}
+
+/// What is at the first of these addresses that has something.
+fn first_found(urls: &[Option<&str>]) -> Result<Option<String>, String> {
+    for url in urls.iter().flatten() {
+        if !url_allowed(url) {
+            return Err("update URL must be https".into());
+        }
+        let answer = wl_net::get(url)
+            .timeout(std::time::Duration::from_secs(10))
+            .set("User-Agent", "LiteWolf-updater")
+            .call();
+        match answer {
+            Ok(r) => return r.into_string().map(Some).map_err(|e| format!("update check failed: {e}")),
+            Err(wl_net::ureq::Error::Status(404, _)) => {}
+            Err(e) => return Err(format!("update check failed: {e}")),
+        }
+    }
+    // Nothing has been published there yet, so there is nothing newer.
+    Ok(None)
 }
 
 /// Download `u` to `dest`, enforcing the signed size and SHA-256. Deletes the
@@ -200,7 +212,7 @@ pub fn download_verified(u: &Update, dest: &Path, mut progress: impl FnMut(u64))
     let a = &u.asset;
     let resp = wl_net::get(&a.url)
         .timeout(std::time::Duration::from_secs(600))
-        .set("User-Agent", "WolfLite-updater")
+        .set("User-Agent", "LiteWolf-updater")
         .call()
         .map_err(|e| format!("download failed: {e}"))?;
     let mut reader = resp.into_reader().take(a.size + 1);
@@ -283,14 +295,14 @@ pub fn can_self_update(binary: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(_) => Err(format!(
-            "WolfLite can't change its own folder ({}). Download the new version from github.com/Fleabag515/wolf-lite/releases and install it over this one.",
+            "LiteWolf can't change its own folder ({}). Download the new version from github.com/Fleabag515/litewolf/releases and install it over this one.",
             dir.display()
         )),
     }
 }
 
-/// Installs a downloaded .deb over the one WolfLite came from. The system asks for your
-/// password in a window of its own; WolfLite never sees it.
+/// Installs a downloaded .deb over the one LiteWolf came from. The system asks for your
+/// password in a window of its own; LiteWolf never sees it.
 pub fn install_deb(deb: &Path) -> Result<(), String> {
     let done = std::process::Command::new("pkexec")
         .args(["/usr/bin/apt-get", "install", "-y"])
@@ -376,13 +388,13 @@ pub enum Startup {
     RolledBack,
 }
 
-/// Call this first of all in a process that starts WolfLite. A start is counted when it is known
+/// Call this first of all in a process that starts LiteWolf. A start is counted when it is known
 /// how it went ([`startup_check`]), and one that crashes before that never gets there. So while
 /// an update is on probation, each start leaves a note (an empty file whose name says which
 /// process it is), and [`start_is_over`] takes it away. If the process of a note is gone, that
 /// start has failed, and is counted here.
 ///
-/// `RolledBack` as in [`startup_check`], but never while another WolfLite with a note runs or
+/// `RolledBack` as in [`startup_check`], but never while another LiteWolf with a note runs or
 /// starts: that one may be this very version, and well.
 pub fn begin_start(data_dir: &Path, binary: &Path) -> Startup {
     let marker = data_dir.join(MARKER);
@@ -409,7 +421,7 @@ pub fn begin_start(data_dir: &Path, binary: &Path) -> Startup {
     Startup::Probation
 }
 
-/// This start did not crash: another WolfLite took over, or a message says why it can't start, or
+/// This start did not crash: another LiteWolf took over, or a message says why it can't start, or
 /// it ends as usual.
 pub fn start_is_over(data_dir: &Path) {
     if let Some(me) = this_process() {
@@ -418,7 +430,7 @@ pub fn start_is_over(data_dir: &Path) {
     }
 }
 
-/// Does another WolfLite of a version on probation run, and was counted? Then it is the one to be
+/// Does another LiteWolf of a version on probation run, and was counted? Then it is the one to be
 /// judged, and not a start that can't reach it.
 pub fn another_is_judged(data_dir: &Path) -> bool {
     let me = this_process();
@@ -427,7 +439,7 @@ pub fn another_is_judged(data_dir: &Path) -> bool {
 
 const NOTE: &str = "update-start-";
 /// The end of a note's name once [`startup_check`] has counted that start. It then only says
-/// that this WolfLite runs.
+/// that this LiteWolf runs.
 const COUNTED: &str = ".counted";
 
 /// Each note: the file, the process, and whether that start is counted already.
@@ -537,7 +549,7 @@ fn go_back(data_dir: &Path, binary: &Path) -> Startup {
     Startup::Normal
 }
 
-/// A start that [`startup_check`] has counted did not fail after all: WolfLite was closed as
+/// A start that [`startup_check`] has counted did not fail after all: LiteWolf was closed as
 /// usual, only too early for [`confirm_healthy`]. The build stays on probation, and the starts
 /// that failed before still count.
 pub fn take_back_start(data_dir: &Path) {
@@ -712,6 +724,28 @@ mod tests {
         let dest2 = std::env::temp_dir().join(format!("wl-update-test-{}-b", std::process::id()));
         assert!(download_verified(&u2, &dest2, |_| {}).is_err());
         assert!(!dest2.exists(), "failed download must not leave a file");
+    }
+
+    #[test]
+    fn the_old_address_is_asked_only_if_nothing_is_at_the_new_one() {
+        let missing = || {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/latest.json", l.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for mut s in l.incoming().flatten() {
+                    let _ = s.read(&mut [0; 2048]);
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            });
+            url
+        };
+        let (new, old, no) = (serve(b"new".to_vec()), serve(b"old".to_vec()), missing());
+        let found = |a: &str, b: Option<&str>| first_found(&[Some(a), b]);
+        assert_eq!(found(&new, Some(&old)), Ok(Some("new".into())));
+        assert_eq!(found(&no, Some(&old)), Ok(Some("old".into())));
+        assert_eq!(found(&no, Some(&no)), Ok(None));
+        assert_eq!(found(&no, None), Ok(None));
+        assert!(found("http://example.test/", Some(&old)).is_err(), "another trouble is not answered from the old one");
     }
 
     fn rollback_sandbox(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {

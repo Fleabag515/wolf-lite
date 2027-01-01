@@ -13,13 +13,13 @@ use webkit2gtk_sys as webkit;
 use wry::WebViewExtUnix;
 
 thread_local! {
-    /// The rules, once they are compiled. (Kept until WolfLite ends.)
+    /// The rules, once they are compiled. (Kept until LiteWolf ends.)
     static FILTER: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
     /// Of the tabs that are open.
     static TABS: RefCell<Vec<glib::WeakRef<UserContentManager>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Everything goes to Tor, which also looks up the names of sites. (WolfLite's own pages don't
+/// Everything goes to Tor, which also looks up the names of sites. (LiteWolf's own pages don't
 /// come over the network: see scheme_linux.rs.)
 /// To be called before the first tab is made.
 pub fn go_through(toolbar: &wry::WebView, tor: u16) {
@@ -92,7 +92,7 @@ unsafe extern "C" fn ready(store: *mut glib::gobject_ffi::GObject, result: *mut 
     glib::gobject_ffi::g_object_unref(store);
     if filter.is_null() {
         let e: glib::Error = from_glib_full(error);
-        eprintln!("WolfLite: ads, or the cookies of icons, are not blocked: {e}");
+        eprintln!("LiteWolf: ads, or the cookies of icons, are not blocked: {e}");
         return;
     }
     done(filter);

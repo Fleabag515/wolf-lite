@@ -42,7 +42,7 @@ fn p95_under_50ms_at_10k_docs() {
     assert!(hits > 990, "expected hits, got {hits}/1000");
 }
 
-/// At every key, with as long a history as WolfLite keeps.
+/// At every key, with as long a history as LiteWolf keeps.
 #[test]
 fn suggestions_from_a_full_history_are_quick() {
     let pages: Vec<_> = (0..20_000)

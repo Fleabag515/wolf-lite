@@ -1,5 +1,5 @@
 //! Linux: browser add-ons. WebKitGTK has no support of its own for them that a program could use,
-//! so WolfLite runs them itself. (Windows: addons.rs.)
+//! so LiteWolf runs them itself. (Windows: addons.rs.)
 //!
 //! An add-on has an origin of its own, `moz-extension://<a random name>`, which is answered from
 //! its folder ([`serve`]). Its background is a page in a webview nobody sees. Its scripts for
@@ -11,7 +11,7 @@
 //! (calls.rs).
 //!
 //! What it says about itself is checked where it matters: the address of a tab is the one that
-//! WolfLite sees there. Which frame of the page a script is in, only the script can say. It can't
+//! LiteWolf sees there. Which frame of the page a script is in, only the script can say. It can't
 //! be a website that says so, and an add-on would only fool itself.
 
 use std::cell::{Cell, RefCell};
@@ -67,7 +67,7 @@ struct Host {
 }
 
 struct Addon {
-    /// Its name in WolfLite's list.
+    /// Its name in LiteWolf's list.
     key: String,
     dir: PathBuf,
     manifest: Value,
@@ -91,7 +91,7 @@ struct Tab {
     manager: UserContentManager,
     shown: Shown,
     guard: Rc<Guard>,
-    /// WolfLite, or an add-on, sent it to this page of an add-on.
+    /// LiteWolf, or an add-on, sent it to this page of an add-on.
     sent_to: Option<String>,
     /// A website in it has a frame of this add-on, which may load its own files.
     framed: HashSet<String>,
@@ -175,7 +175,7 @@ pub fn begin(server: &ServerHandle) {
         if on {
             match Addon::read(&id, &dir) {
                 Ok(a) => drop(h.addons.insert(id, a)),
-                Err(e) => eprintln!("WolfLite: an add-on could not be loaded: {e}"),
+                Err(e) => eprintln!("LiteWolf: an add-on could not be loaded: {e}"),
             }
         }
     }
@@ -199,7 +199,7 @@ pub fn start(chrome: &wry::WebView) {
     ids.iter().for_each(|id| start_background(id));
 }
 
-/// WolfLite is closing.
+/// LiteWolf is closing.
 pub fn end() {
     host(|h| h.addons.values_mut().for_each(|a| a.store.save()));
 }
@@ -464,7 +464,7 @@ impl Host {
         }
     }
 
-    /// The address of the page in a tab, as WolfLite sees it.
+    /// The address of the page in a tab, as LiteWolf sees it.
     fn shown(&self, tab: u64) -> String {
         self.tabs.get(&tab).map(|t| t.shown.borrow().clone()).unwrap_or_default()
     }
@@ -771,7 +771,7 @@ fn restart(id: String) {
     glib::idle_add_local_once(move || {
         let Some(Some((id, dir))) = host(|h| h.addons.get(&id).map(|a| (id.clone(), a.dir.clone()))) else { return };
         if let Err(e) = load(&id, &dir) {
-            eprintln!("WolfLite: an add-on could not be loaded again: {e}");
+            eprintln!("LiteWolf: an add-on could not be loaded again: {e}");
         }
     });
 }
@@ -930,7 +930,7 @@ fn kind_of(url: &str, method: &str) -> &'static str {
     }
 }
 
-/// WolfLite sends a tab there itself (what an add-on asked for included).
+/// LiteWolf sends a tab there itself (what an add-on asked for included).
 pub fn sent(webview: &wry::WebView, url: &str) {
     let page = webview.webview();
     host(|h| {

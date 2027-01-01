@@ -1,3 +1,0 @@
-WolfLite: FOR TESTS: any program on this computer can control this WolfLite over http://127.0.0.1:8090
-
-(wolf-shell:18192): dbind-WARNING **: 03:23:12.413: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files

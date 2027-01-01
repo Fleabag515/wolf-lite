@@ -1,8 +1,8 @@
-//! Makes a Firefox (or Chrome) add-on loadable by the engine WolfLite runs on.
+//! Makes a Firefox (or Chrome) add-on loadable by the engine LiteWolf runs on.
 //!
 //! WebView2 reads the same kind of package Firefox does, and most add-ons run as they
 //! are. This changes the handful of things that make it refuse one, or that would open
-//! windows outside WolfLite, and puts addon-shim.js in front of the add-on's own scripts.
+//! windows outside LiteWolf, and puts addon-shim.js in front of the add-on's own scripts.
 //! It also works out what to show before installing: name, version and what the add-on
 //! is allowed to do.
 
@@ -219,13 +219,13 @@ fn shim_for((id, version): (&str, &str)) -> String {
     shim_js().replace("const before = null;", &format!("const before = {};", json!([id, version])))
 }
 
-/// Which of WolfLite's changes the engine must have been given an add-on with. Give this
+/// Which of LiteWolf's changes the engine must have been given an add-on with. Give this
 /// another value only for a change that add-ons already in place can't do without: each of
 /// them is then given to the engine again, once.
 pub const CHANGES: &str = "f93bbc32c0e86d89";
 
-/// Brings an add-on that an older WolfLite put in place up to date with this one's changes.
-/// Only WolfLite's own files are written, so the add-on keeps its id and its data.
+/// Brings an add-on that an older LiteWolf put in place up to date with this one's changes.
+/// Only LiteWolf's own files are written, so the add-on keeps its id and its data.
 /// `had` is the id and version the engine has it under.
 pub fn refresh(dir: &Path, firefox: bool, had: (&str, &str)) {
     let put = |name: &str, new: &str| {
@@ -280,7 +280,7 @@ fn asks(m: &Value) -> Vec<String> {
     }
     for (name, text) in [
         ("nativeMessaging", "Talk to other programs on this computer"),
-        ("proxy", "Decide how WolfLite connects to the internet"),
+        ("proxy", "Decide how LiteWolf connects to the internet"),
         ("tabs", "See the addresses of your open tabs"),
         ("downloads", "Download files"),
         ("clipboardRead", "Read what you copy"),
@@ -300,12 +300,12 @@ fn asks(m: &Value) -> Vec<String> {
 }
 
 /// Reads the package unpacked in `dir`, changes what has to be changed, and says what it is.
-/// `Err` says why it can't work in WolfLite.
+/// `Err` says why it can't work in LiteWolf.
 pub fn adapt(dir: &Path) -> Result<About, String> {
     read(dir, true)
 }
 
-/// The same for Linux, where WolfLite runs add-ons itself: the package stays as it is.
+/// The same for Linux, where LiteWolf runs add-ons itself: the package stays as it is.
 pub fn look(dir: &Path) -> Result<About, String> {
     read(dir, false)
 }
@@ -321,7 +321,7 @@ fn read(dir: &Path, change: bool) -> Result<About, String> {
     let permissions = strings(&m["permissions"]);
     let has = |n: &str| permissions.iter().any(|p| p == n);
     if has("contextualIdentities") {
-        return Err("it needs Firefox's containers, which WolfLite doesn't have".into());
+        return Err("it needs Firefox's containers, which LiteWolf doesn't have".into());
     }
 
     if m["user_scripts"]["api_script"].is_string() {
@@ -350,7 +350,7 @@ fn read(dir: &Path, change: bool) -> Result<About, String> {
         notes: Vec::new(),
     };
     if m.get("sidebar_action").is_some() && about.popup.is_empty() {
-        about.notes.push("Its main part is a Firefox sidebar, which WolfLite doesn't have".into());
+        about.notes.push("Its main part is a Firefox sidebar, which LiteWolf doesn't have".into());
     }
     if has("nativeMessaging") {
         about.notes.push("The parts that work with a program on your computer may not work".into());
@@ -482,7 +482,7 @@ mod tests {
         adapt(&d).unwrap();
         let bg = std::fs::read_to_string(d.join(BACKGROUND)).unwrap();
         assert!(bg.contains(r#"(["/chunk.a.js","/locales/de.js"]);"#) && bg.ends_with("importScripts(\"/wolflite-shim.js\", \"/bg.js\");\n"), "{bg}");
-        // As WolfLite 0.2.3 left it.
+        // As LiteWolf 0.2.3 left it.
         std::fs::write(d.join(BACKGROUND), "importScripts(\"/wolflite-shim.js\", \"/bg.js\");\n").unwrap();
         std::fs::write(d.join(SHIM), "old").unwrap();
         refresh(&d, false, ("x", "1"));
