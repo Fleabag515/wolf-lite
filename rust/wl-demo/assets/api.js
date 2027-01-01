@@ -48,6 +48,37 @@
       return (await wlVault('read_qr', { width: w, height: h, grey: btoa(text) })).key;
     } finally { URL.revokeObjectURL(url); }
   };
+  // Makes up passwords: `box` has the length and what is in them, `make` makes another one. Each
+  // change makes one too, and is remembered. `got` is told what was made.
+  window.wlMaker = (got, failed) => {
+    const box = document.createElement('div'), long = document.createElement('input'), says = document.createElement('b'), kinds = document.createElement('div'), on = {};
+    const label = (cls, ...kids) => { const l = document.createElement('label'); l.className = cls; l.append(...kids); return l; };
+    let turn = 0, known = false;
+    const make = async (keep) => {
+      const mine = ++turn, want = known ? { length: +long.value, ...Object.fromEntries(Object.entries(on).map(([k, i]) => [k, i.checked])), keep: keep === true } : {};
+      try {
+        const r = await wlVault('generate', want);
+        if (mine !== turn) return;
+        long.value = says.textContent = r.length;
+        for (const k in on) on[k].checked = r[k];
+        known = true;
+        got(r.password);
+      } catch (e) { failed(e); }
+    };
+    box.className = 'maker';
+    kinds.className = 'kinds';
+    Object.assign(long, { type: 'range', min: 8, max: 64, value: 20, oninput: () => { says.textContent = long.value; make(); }, onchange: () => make(true) });
+    for (const [k, name] of [['upper', 'Capitals'], ['digits', 'Numbers'], ['symbols', 'Symbols']]) {
+      const s = document.createElement('span'), knob = document.createElement('span');
+      on[k] = Object.assign(document.createElement('input'), { type: 'checkbox', onchange: () => make(true) });
+      s.className = 'switch';
+      knob.className = 'slider';
+      s.append(on[k], knob);
+      kinds.append(label('', s, name));
+    }
+    box.append(label('long', 'Length', long, says), kinds);
+    return { box, make };
+  };
   // A field for the recovery key, with a button for such a file. `input` is where it goes.
   window.wlKeyField = (input) => {
     const box = document.createElement('div'), pick = document.createElement('input'), b = document.createElement('button'), says = document.createElement('div');
