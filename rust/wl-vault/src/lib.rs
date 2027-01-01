@@ -18,7 +18,7 @@ mod types;
 
 pub use client::{hide_memory, Vault, SOCKET};
 pub use generate::{generate, Kinds};
-pub use session::SHORTEST_MASTER;
+pub use session::{looks_like_copy, open_copy, recovery_key_in, SHORTEST_MASTER};
 pub use site::{looks_like, same_site, show_host, ShownHost};
 pub use types::*;
 

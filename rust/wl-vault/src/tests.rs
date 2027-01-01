@@ -254,16 +254,16 @@ fn every_changed_byte_is_noticed() {
     let recovery = recovery_from_text(&s.create(&master()).unwrap()).unwrap();
     add(&mut s, login("https://a.test", "me", "x"));
     let file = fs::read(at.vault()).unwrap();
-    let open = |file: &[u8], by_master: bool| -> Result<Vec<Entry>, Error> {
+    let open = |file: &[u8], by_master: bool| -> Result<Inside, Error> {
         let sealed = Sealed::parse(file)?;
         let key = match by_master {
             true => sealed.header.open_master(&master(), &device.secrets[0])?,
             false => sealed.header.open_recovery(&recovery)?,
         };
-        sealed.logins(&key.ok_or(Error::Damaged)?)
+        sealed.inside(&key.ok_or(Error::Damaged)?)
     };
-    assert_eq!(open(&file, true).unwrap().len(), 1);
-    assert_eq!(open(&file, false).unwrap().len(), 1);
+    assert_eq!(open(&file, true).unwrap().logins.len(), 1);
+    assert_eq!(open(&file, false).unwrap().logins.len(), 1);
     for i in 0..file.len() {
         for bit in [0x01, 0x20, 0x80] {
             let mut changed = file.clone();
@@ -473,4 +473,137 @@ fn a_new_key_is_written_as_a_whole_or_not_at_all() {
     assert_eq!(fs::read(at.0.join("vault")).unwrap(), before);
     fs::remove_dir(at.0.join("vault.bak.new")).unwrap();
     s.answer(Request::UnlockWithRecovery { key, new_master: master() }).unwrap();
+}
+
+fn kit(s: &mut Session) -> Recovery {
+    match s.answer(Request::Recovery) {
+        Ok(Answer::Recovery(r)) => r,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn restore(s: &mut Session, copy: &[u8], key: &Secret) -> Result<(), Error> {
+    s.answer(Request::Restore { copy: Copy(copy.to_vec()), key: key.clone(), new_master: Secret::new("another master") }).map(drop)
+}
+
+#[test]
+fn the_recovery_key_can_be_shown_and_checked() {
+    let (at, device) = (Temp::new("kit"), device());
+    let mut s = session(&at.0, &device);
+    let key = s.create(&master()).unwrap();
+    assert_eq!(kit(&mut s), Recovery::default());
+    let show = |s: &mut Session, master: &str| match s.answer(Request::ShowRecoveryKey { master: Secret::new(master) })? {
+        Answer::RecoveryKey(key) => Ok(key),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(show(&mut s, MASTER).unwrap(), key);
+    assert_eq!(show(&mut s, "not the master"), Err(Error::WrongPassword { wait_seconds: 1 }));
+    assert_eq!(show(&mut s, MASTER), Err(Error::Wait { seconds: 1 }));
+
+    let other = recovery_to_text(&Key::random().unwrap());
+    assert_eq!(s.check_recovery_key(&other), Ok(false));
+    assert_eq!(s.check_recovery_key(&Secret::new("ABCD")), Err(Error::RecoveryKeyTypo));
+    assert_eq!(kit(&mut s).key_checked, None);
+    assert_eq!(s.check_recovery_key(&Secret::new(key.expose().to_lowercase())), Ok(true));
+    assert!(kit(&mut s).key_checked.is_some());
+
+    // A new one has to be checked again, and there is no copy that it opens.
+    add(&mut s, login("https://a.test", "me", "x"));
+    let old = s.copy().unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let Answer::RecoveryKey(new) = s.new_recovery_key(&master()).unwrap() else { panic!() };
+    assert_eq!(kit(&mut s), Recovery { logins: 1, ..Recovery::default() });
+    assert_eq!((show(&mut s, MASTER).unwrap(), s.check_recovery_key(&key)), (new.clone(), Ok(false)));
+    assert_eq!(open_copy(&old, &key).unwrap().len(), 1);
+    assert_eq!(open_copy(&old, &new), Err(Error::WrongRecoveryKey));
+    assert_eq!(open_copy(&s.copy().unwrap(), &key), Err(Error::WrongRecoveryKey));
+
+    // All of it is for who has unlocked.
+    let mut s = session(&at.0, &device);
+    assert_eq!(show(&mut s, MASTER), Err(Error::Locked));
+    assert_eq!(s.check_recovery_key(&new), Err(Error::Locked));
+    for request in [Request::Recovery, Request::Copy, Request::CopyLost] {
+        assert_eq!(s.answer(request).unwrap_err(), Error::Locked);
+    }
+}
+
+#[test]
+fn changes_since_the_last_copy_are_counted() {
+    let at = Temp::new("changes");
+    let mut s = session(&at.0, &device());
+    s.create(&master()).unwrap();
+    let id = add(&mut s, login("https://a.test", "me", "x"));
+    assert_eq!((kit(&mut s).copied, kit(&mut s).changes), (None, 1));
+    s.copy().unwrap();
+    assert!(kit(&mut s).copied.is_some() && kit(&mut s).changes == 0);
+    s.answer(Request::Update { id: id.clone(), change: Change { notes: Some(Secret::new("n")), ..Change::default() } }).unwrap();
+    let new = vec![login("https://a.test", "me", "x"), login("https://b.test", "me", "x"), login("https://c.test", "me", "x")];
+    s.answer(Request::Import { logins: new, on_conflict: OnConflict::Keep }).unwrap();
+    assert_eq!(kit(&mut s).changes, 3);
+    s.answer(Request::Delete { id }).unwrap();
+    assert_eq!((kit(&mut s).changes, kit(&mut s).logins), (4, 2));
+    s.copy().unwrap();
+    s.answer(Request::CopyLost).unwrap();
+    assert_eq!(kit(&mut s).copied, None);
+}
+
+#[test]
+fn a_copy_brings_everything_back_elsewhere() {
+    let (at, here, there) = (Temp::new("copy"), device(), device());
+    let mut s = session(&at.0, &here);
+    let key = s.create(&master()).unwrap();
+    add(&mut s, Login { notes: Secret::new("a note"), ..login("https://a.test", "me", "x") });
+    let (copy, all) = (s.copy().unwrap(), s.export(&master()).unwrap());
+    assert_eq!(copy, fs::read(at.vault()).unwrap());
+    assert!(!copy.windows(6).any(|w| w == b"a.test") && !copy.windows(9).any(|w| w == &key.expose().as_bytes()[..9]));
+    assert_eq!(open_copy(&copy, &key).unwrap(), all);
+    // Not over a vault that is there.
+    assert_eq!(restore(&mut s, &copy, &key), Err(Error::Exists));
+
+    let to = Temp::new("copy-to");
+    let mut s = session(&to.0, &there);
+    assert!(s.is_new());
+    let wrong = recovery_to_text(&Key::random().unwrap());
+    assert_eq!(restore(&mut s, &copy, &wrong), Err(Error::WrongRecoveryKey));
+    assert_eq!(restore(&mut s, &copy, &Secret::new(&key.expose()[1..])), Err(Error::RecoveryKeyTypo));
+    assert_eq!(restore(&mut s, b"something else", &key), Err(Error::Damaged));
+    assert_eq!(restore(&mut s, &vec![0; format::LARGEST + 1], &key), Err(Error::TooLarge));
+    for i in (0..copy.len()).step_by(7) {
+        let mut changed = copy.clone();
+        changed[i] ^= 1;
+        assert!(restore(&mut s, &changed, &key).is_err(), "byte {i}, by accident");
+        assert!(i >= copy.len() - 32 || restore(&mut s, &with_sum(changed), &key).is_err(), "byte {i}, on purpose");
+    }
+    assert!(s.is_new() && !s.unlocked());
+    restore(&mut s, &copy, &key).unwrap();
+    assert_eq!(s.export(&Secret::new("another master")).unwrap(), all);
+    let now = kit(&mut s);
+    assert!(now.key_checked.is_some() && now.copied.is_some() && now.changes == 0);
+    assert_eq!(s.check_recovery_key(&key), Ok(true));
+    // With a master password of its own, on that computer.
+    let mut s = session(&to.0, &there);
+    assert!(!s.is_new());
+    assert!(matches!(unlock(&mut s, MASTER), Err(Error::WrongPassword { .. })));
+    std::thread::sleep(Duration::from_millis(1100));
+    unlock(&mut s, "another master").unwrap();
+    assert_eq!(unlock(&mut session(&to.0, &here), "another master"), Err(Error::OtherDevice));
+}
+
+#[test]
+fn the_key_is_found_in_a_text() {
+    let key = recovery_to_text(&Key::random().unwrap());
+    let text = format!("WolfLite recovery key\r\n\r\n  {}\r\n\r\nKeep it.\r\n", key.expose().to_lowercase());
+    assert_eq!(recovery_key_in(&text), Some(key.clone()));
+    assert_eq!(recovery_key_in(&key.expose().replacen('-', "\n", 3)), Some(key));
+    assert_eq!(recovery_key_in("nothing\nin here"), None);
+}
+
+/// The largest vault still fits into one message, both ways.
+#[test]
+fn a_big_copy_fits_into_a_message() {
+    let request = Request::Restore { copy: Copy(vec![0xff; format::LARGEST]), key: master(), new_master: master() };
+    let mut sent = Vec::new();
+    crate::protocol::send(&mut sent, &request).unwrap();
+    let got = crate::protocol::receive::<Request>(&sent[..], crate::protocol::LONGEST).unwrap();
+    assert!(matches!(got, crate::protocol::Received::Message(Request::Restore { copy, .. }) if copy.0.len() == format::LARGEST));
 }

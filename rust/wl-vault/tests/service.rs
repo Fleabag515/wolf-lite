@@ -170,6 +170,39 @@ fn a_connection_is_unlocked_for_itself() {
     });
 }
 
+/// The recovery kit, with a vault that is larger than what somebody locked may send.
+#[test]
+fn a_copy_goes_to_another_computer() {
+    let (first, second) = (Service::new("copy-from"), Service::new("copy-to"));
+    fs::write(second.at.join("key"), format!("key\n{}\n", "a5".repeat(32))).unwrap();
+    let mut second = second;
+    second.stop();
+    second.start(60);
+    let vault = first.connect(ANNA);
+    let key = vault.create(&master()).unwrap();
+    let long = Login { notes: Secret::new("made up ".repeat(400_000)), ..login("https://a.example.com") };
+    vault.import(vec![long], OnConflict::Keep).unwrap();
+    assert_eq!(vault.show_recovery_key(&master()).unwrap(), key);
+    assert_eq!(vault.check_recovery_key(&key), Ok(true));
+    let copy = vault.copy().unwrap();
+    let now = vault.recovery().unwrap();
+    assert!(now.key_checked.is_some() && now.copied.is_some() && now.changes == 0 && now.logins == 1);
+    vault.lock().unwrap();
+    assert_eq!(vault.copy(), Err(Error::Locked));
+
+    let there = second.connect(ANNA);
+    let wrong = there.restore(copy.clone(), &Secret::new("ABCD"), &master());
+    assert_eq!(wrong, Err(Error::RecoveryKeyTypo));
+    there.restore(copy.clone(), &key, &Secret::new("another master")).unwrap();
+    assert_eq!(state(&there), State::Unlocked);
+    assert_eq!(there.list("").unwrap().len(), 1);
+    assert_eq!(there.restore(copy, &key, &master()), Err(Error::Exists));
+    // Another connection is locked, with the new master password.
+    let other = second.connect(ANNA);
+    assert_eq!(state(&other), State::Locked);
+    other.unlock(&Secret::new("another master")).unwrap();
+}
+
 #[test]
 fn wrong_master_passwords_wait_after_a_restart_too() {
     let mut service = Service::new("wrong");
