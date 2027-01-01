@@ -308,7 +308,7 @@ WolfLite's window is written in Rust with [tao](https://github.com/tauri-apps/ta
 | `rust/wl-demo/src/tor.rs` | "Hide my address": gets the Tor Project's program and runs it for a private window |
 | `rust/wl-search/src/suggest.rs` | Address bar suggestions from your history, bookmarks and tabs |
 | `rust/wl-sponsorblock` | Private SponsorBlock lookups (hash prefixes only) with a local cache |
-| `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history |
+| `rust/wl-import` | Finds other browsers on your computer and imports their bookmarks and history; can also read their saved passwords and exported password files |
 | `rust/wl-net` | The one way out for WolfLite's own requests |
 | `rust/wl-channel` | How WolfLite's processes on one computer ask each other for something, without a network port |
 | `rust/wl-update` | Signed update check and in-place install ([how updates work](docs/UPDATES.md)) |

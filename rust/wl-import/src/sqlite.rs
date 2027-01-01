@@ -35,6 +35,8 @@ functions! {
     sqlite3_step: fn(Handle) -> c_int;
     sqlite3_finalize: fn(Handle) -> c_int;
     sqlite3_column_int64: fn(Handle, c_int) -> i64;
+    sqlite3_column_blob: fn(Handle, c_int) -> *const u8;
+    sqlite3_column_bytes: fn(Handle, c_int) -> c_int;
     sqlite3_column_text: fn(Handle, c_int) -> *const c_char;
 }
 
@@ -158,6 +160,14 @@ pub struct Row {
 impl Row {
     pub fn int(&self, column: c_int) -> i64 {
         unsafe { (self.s.sqlite3_column_int64)(self.question, column) }
+    }
+    /// The bytes as they are; empty if there is nothing there.
+    pub fn bytes(&self, column: c_int) -> Vec<u8> {
+        unsafe {
+            let b = (self.s.sqlite3_column_blob)(self.question, column);
+            let n = (self.s.sqlite3_column_bytes)(self.question, column);
+            if b.is_null() || n <= 0 { vec![] } else { std::slice::from_raw_parts(b, n as usize).to_vec() }
+        }
     }
     /// None if there is nothing there.
     pub fn text(&self, column: c_int) -> Option<String> {

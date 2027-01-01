@@ -1,11 +1,21 @@
 //! Switching-browser import: find installed browsers and read their
-//! bookmarks and history. Strictly local and read-only: every database is
+//! bookmarks, history and saved passwords. Strictly local and read-only: every database is
 //! copied to a temp file first (the source browser may be running), nothing
 //! is ever written back, and nothing touches the network.
 //!
-//! Passwords, cookies and payment data are deliberately NOT read.
+//! Passwords are read only when the user asks for them (`passwords`, `passwords_from_file`),
+//! for their own account on this computer, and only handed to the caller: nothing here
+//! stores them. Chrome's newer protection on Windows is respected, not worked around; there
+//! the user exports a file instead. Passkeys, cookies and payment data are deliberately NOT read.
 
+mod chromium;
+mod files;
+mod firefox;
+mod keyring;
+mod passwords;
 mod sqlite;
+pub use files::passwords_from_file;
+pub use passwords::{passwords, passwords_in, NeedsHelp, Passwords, SavedLogin, Secret};
 use sqlite::Db;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -91,8 +101,11 @@ pub fn linux_candidates(home: &Path, config: &Path) -> Vec<Candidate> {
         cand("vivaldi", "Vivaldi", config.join("vivaldi"), false, false),
         cand("opera", "Opera", config.join("opera"), false, true),
         cand("firefox", "Firefox", home.join(".mozilla/firefox"), true, false),
+        // (where newer versions put a first profile)
+        cand("firefox-config", "Firefox", config.join("mozilla/firefox"), true, false),
         cand("firefox-snap", "Firefox (Snap)", snap("firefox", ".mozilla/firefox"), true, false),
         cand("firefox-flatpak", "Firefox (Flatpak)", flat("org.mozilla.firefox", ".mozilla/firefox"), true, false),
+        cand("firefox-flatpak-config", "Firefox (Flatpak)", flat("org.mozilla.firefox", "config/mozilla/firefox"), true, false),
         cand("librewolf", "LibreWolf", home.join(".librewolf"), true, false),
         cand("librewolf-flatpak", "LibreWolf (Flatpak)", flat("io.gitlab.librewolf-community", ".librewolf"), true, false),
     ]
@@ -287,29 +300,48 @@ pub fn webkit_to_unix(t: i64) -> u64 {
     if t <= 0 { 0 } else { (t / 1_000_000 - 11_644_473_600).max(0) as u64 }
 }
 
-/// Copy a (possibly locked) SQLite DB, plus its WAL, to a temp file and open it read-only.
-fn open_copy(src: &Path) -> Result<(Db, Vec<PathBuf>), String> {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("wl-import-{}-{}.sqlite", std::process::id(), n));
-    std::fs::copy(src, &tmp).map_err(|e| format!("could not read {}: {e}", src.display()))?;
-    let mut made = vec![tmp.clone()];
-    let wal = PathBuf::from(format!("{}-wal", src.display()));
-    if wal.is_file() {
-        let tw = PathBuf::from(format!("{}-wal", tmp.display()));
-        if std::fs::copy(&wal, &tw).is_ok() {
-            made.push(tw);
-        }
+/// A folder only this user can look into, gone when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Result<Self, String> {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("wl-import-{}-{n}-{now:x}", std::process::id()));
+        #[allow(unused_mut)]
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        // Fails if it is there already, so nobody can put one in place first.
+        make.create(&dir).map_err(|e| format!("could not make a temporary folder: {e}"))?;
+        Ok(TempDir(dir))
     }
-    let conn = Db::open(&tmp, true).or_else(|_| Db::open(&tmp, false))?;
-    made.push(PathBuf::from(format!("{}-shm", tmp.display())));
-    Ok((conn, made))
 }
 
-fn cleanup(files: Vec<PathBuf>) {
-    for f in files {
-        let _ = std::fs::remove_file(f);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A copy of another browser's SQLite file. (Closed first, then deleted: in this order.)
+struct Copy {
+    db: Db,
+    _dir: TempDir,
+}
+
+/// Copy a (possibly locked) SQLite DB, plus its WAL, to a temp file and open that.
+fn open_copy(src: &Path) -> Result<Copy, String> {
+    let dir = TempDir::new()?;
+    let tmp = dir.0.join("copy.sqlite");
+    std::fs::copy(src, &tmp).map_err(|e| format!("could not read {}: {e}", src.display()))?;
+    let wal = |p: &Path| PathBuf::from(format!("{}-wal", p.display()));
+    if wal(src).is_file() {
+        let _ = std::fs::copy(wal(src), wal(&tmp));
+    }
+    let db = Db::open(&tmp, true).or_else(|_| Db::open(&tmp, false))?;
+    Ok(Copy { db, _dir: dir })
 }
 
 fn firefox_bookmark_count(dir: &Path) -> Option<usize> {
@@ -317,42 +349,38 @@ fn firefox_bookmark_count(dir: &Path) -> Option<usize> {
 }
 
 fn firefox_bookmarks(dir: &Path) -> Result<Vec<Item>, String> {
-    let (conn, files) = open_copy(&dir.join("places.sqlite"))?;
-    let r = (|| {
-        // Each folder: its name, and the folder it is in. The outermost ones have fixed marks.
-        let folders: std::collections::HashMap<i64, (i64, String, String)> = conn
-            .rows("SELECT id, parent, COALESCE(title, ''), COALESCE(guid, '') FROM moz_bookmarks WHERE type = 2", None, |r| Some((r.int(0), (r.int(1), r.text(2)?, r.text(3)?))))?
-            .into_iter()
-            .collect();
-        // None: under "tags", which lists bookmarks that are somewhere else too.
-        let path = |mut id: i64| {
-            let mut out = Vec::new();
-            for _ in 0..100 {
-                let Some((parent, name, guid)) = folders.get(&id) else { break };
-                match guid.as_str() {
-                    "root________" | "toolbar_____" => break,
-                    "tags________" => return None,
-                    "menu________" => out.push("Bookmarks menu".to_string()),
-                    "unfiled_____" => out.push(OTHER.to_string()),
-                    "mobile______" => out.push(MOBILE.to_string()),
-                    _ => out.push(name.clone()),
-                }
-                id = *parent;
+    let copy = open_copy(&dir.join("places.sqlite"))?;
+    let conn = &copy.db;
+    // Each folder: its name, and the folder it is in. The outermost ones have fixed marks.
+    let folders: std::collections::HashMap<i64, (i64, String, String)> = conn
+        .rows("SELECT id, parent, COALESCE(title, ''), COALESCE(guid, '') FROM moz_bookmarks WHERE type = 2", None, |r| Some((r.int(0), (r.int(1), r.text(2)?, r.text(3)?))))?
+        .into_iter()
+        .collect();
+    // None: under "tags", which lists bookmarks that are somewhere else too.
+    let path = |mut id: i64| {
+        let mut out = Vec::new();
+        for _ in 0..100 {
+            let Some((parent, name, guid)) = folders.get(&id) else { break };
+            match guid.as_str() {
+                "root________" | "toolbar_____" => break,
+                "tags________" => return None,
+                "menu________" => out.push("Bookmarks menu".to_string()),
+                "unfiled_____" => out.push(OTHER.to_string()),
+                "mobile______" => out.push(MOBILE.to_string()),
+                _ => out.push(name.clone()),
             }
-            out.reverse();
-            Some(out)
-        };
-        conn.rows(
-            "SELECT COALESCE(b.title, p.title, p.url), p.url, COALESCE(b.dateAdded, 0), b.parent
-             FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk
-             WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%') ORDER BY b.parent, b.position",
-            None,
-            |r| Some(Item { folder: path(r.int(3))?, title: r.text(0)?, url: r.text(1)?, ts: (r.int(2).max(0) / 1_000_000) as u64 }),
-        )
-    })();
-    drop(conn);
-    cleanup(files);
-    r
+            id = *parent;
+        }
+        out.reverse();
+        Some(out)
+    };
+    conn.rows(
+        "SELECT COALESCE(b.title, p.title, p.url), p.url, COALESCE(b.dateAdded, 0), b.parent
+         FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk
+         WHERE b.type = 1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%') ORDER BY b.parent, b.position",
+        None,
+        |r| Some(Item { folder: path(r.int(3))?, title: r.text(0)?, url: r.text(1)?, ts: (r.int(2).max(0) / 1_000_000) as u64 }),
+    )
 }
 
 fn query_history(dir: &Path, firefox: bool, limit: usize) -> Result<Vec<Item>, String> {
@@ -367,15 +395,11 @@ fn query_history(dir: &Path, firefox: bool, limit: usize) -> Result<Vec<Item>, S
           WHERE (url LIKE 'http://%' OR url LIKE 'https://%') AND hidden = 0
           ORDER BY last_visit_time DESC LIMIT ?1", 0)
     };
-    let (conn, files) = open_copy(&dir.join(file))?;
-    let r = conn.rows(sql, Some(limit as i64), |r| {
+    open_copy(&dir.join(file))?.db.rows(sql, Some(limit as i64), |r| {
         let t = r.int(2);
         let ts = if div == 1 { (t / 1_000_000).max(0) as u64 } else { webkit_to_unix(t) };
         Some(Item { title: r.text(0)?, url: r.text(1)?, ts, folder: vec![] })
-    });
-    drop(conn);
-    cleanup(files);
-    r
+    })
 }
 
 /// Read one profile. `history_limit` caps how many recent visits are taken.
@@ -509,5 +533,22 @@ Path=abc.default
         assert_eq!(found[1].name, "Chromium (Flatpak)");
         assert!(found[2].firefox && found[2].profiles[0].has_history);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// For trying it on real profiles: HOME decides which, and it prints no passwords.
+    /// WL_FILE can name an exported file as well.
+    /// HOME=… cargo test -p wl-import real_profiles -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_profiles() {
+        let primary = std::env::var("WL_PRIMARY").ok();
+        if let Ok(f) = std::env::var("WL_FILE") {
+            println!("{:#?}", passwords_from_file(&std::fs::read(&f).unwrap(), &f));
+        }
+        for s in scan() {
+            for p in &s.profiles {
+                println!("{} / {}: {:#?}", s.id, p.id, passwords_in(&s, p, primary.as_deref()));
+            }
+        }
     }
 }
