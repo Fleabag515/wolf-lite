@@ -338,11 +338,22 @@ def recovery_kit(w, how, recovery):
     got = give_file(w, png[0], "image/png")
     check(f"{how}: the key is read from the saved picture", got == recovery, got)
     photo = w.dir + "/photo.jpg"
-    subprocess.run(["convert", png[0], "-resize", "500x500", "-background", "#8a7f70", "-gravity", "center", "-extent", "1100x900", "-virtual-pixel", "edge", "-distort", "SRT", "14", "-distort", "Perspective", "0,0 40,60 1100,0 1060,0 1100,900 1100,880 0,900 0,820", "-blur", "0x1.6", "-quality", "70", photo], check=True)
+    subprocess.run(["convert", png[0], "-resize", "x800", "-background", "#8a7f70", "-gravity", "center", "-extent", "1100x1000", "-virtual-pixel", "edge", "-distort", "SRT", "14", "-distort", "Perspective", "0,0 40,60 1100,0 1060,0 1100,1000 1100,980 0,1000 0,920", "-blur", "0x1.6", "-quality", "70", photo], check=True)
     got = give_file(w, photo, "image/jpeg")
     check(f"{how}: and from a slanted, blurred photo of it", got == recovery, got)
     got = give_file(w, txt[0], "text/plain")
     check(f"{how}: and from the text file", got == recovery, got)
+    bad = []
+    for i in range(int(w.page("return COLOURS.length"))):
+        card = w.page(f"const c = document.createElement('canvas'); await drawCard(c, {json.dumps(recovery)}, {i}); return (await wlVault('save_key', {{ key: {json.dumps(recovery)}, as: 'png', day: '2000-01-0{i + 1}', card: c.toDataURL().split(',')[1] }})).file")
+        size = subprocess.run(["identify", "-format", "%wx%h", card], capture_output=True, text=True).stdout
+        got = give_file(w, card, "image/png")
+        if got != recovery or size != "1200x1600" or os.stat(card).st_mode & 0o77:
+            bad.append((i, size, got))
+        elif SHOTS:
+            shutil.copy(card, f"{SHOTS}/card-{i + 1}.png")
+        os.remove(card)
+    check(f"{how}: the card is read in each of its colours", not bad, bad)
     w.page("document.getElementById('whole').value = ''")
     type_groups("g.toLowerCase()")
     check(f"{how}: the right groups confirm it", w.see("You showed that you have it on") and w.ask("recovery").get("key_checked") and w.page("return !document.getElementById('unconfirmed')") == "true")

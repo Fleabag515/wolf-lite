@@ -22,7 +22,6 @@ zeroize = "1"
 ring = "0.17"
 # The recovery key as a QR code: drawing, the picture, reading.
 qrcodegen = "1.8"
-flate2 = "1"
 rqrr = { version = "0.12", default-features = false, features = ["std"] }
 base64 = "0.22"
 

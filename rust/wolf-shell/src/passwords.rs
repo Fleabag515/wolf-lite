@@ -612,7 +612,11 @@ fn save_key(a: &Asked) -> Answer {
     let key = wl_vault::recovery_key_in(a.text("key")).ok_or(Error::RecoveryKeyTypo)?;
     let name = format!("wolflite-recovery-key-{}", day(a));
     let file = match a.text("as") {
-        "png" => write_new(&name, "png", || crate::qr::png(key.expose()).map(Zeroizing::new).ok_or_else(|| Error::RecoveryKeyTypo.into()))?,
+        // (The card, as the page drew it: what is saved is what was seen.)
+        "png" => {
+            let card = BASE64.decode(a.text("card")).ok().map(Zeroizing::new).filter(|c| c.starts_with(b"\x89PNG\r\n\x1a\n"));
+            write_new(&name, "png", || card.ok_or_else(|| Failure::new("picture", "The picture couldn't be made. Save the key as a text file.")))?
+        }
         _ => write_new(&name, "txt", || Ok(Zeroizing::new(key_file(&key, day(a)).into_bytes())))?,
     };
     Ok(json!({ "file": file }))
