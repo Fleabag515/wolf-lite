@@ -231,7 +231,13 @@
   .pw-who:hover, .pw-who:focus-visible { background: var(--hover); outline: 0; }
   .pw-who span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pw-who .sub { color: var(--text-3); font-size: var(--fs-sm); }
-  .pw-made { padding: 8px 10px; border-radius: var(--radius-md); background: var(--surface-3); font: var(--fs-base)/20px var(--font-mono); overflow-wrap: anywhere; }
+  .pw-made { border-radius: var(--radius-md); background: var(--surface-3); font: var(--fs-base)/20px var(--font-mono); overflow-wrap: anywhere; }
+  .pw-made { display: flex; align-items: center; gap: 4px; padding: 6px 4px 6px 10px; }
+  .pw-made span { flex: 1; min-width: 0; -webkit-user-select: text; user-select: text; }
+  .pw-made .btn-icon { flex: 0 0 auto; }
+  .pw details summary { width: max-content; color: var(--text-2); font-size: var(--fs-sm); line-height: 20px; cursor: pointer; }
+  .pw details .maker { padding: 10px 2px 4px; }
+  .pw .maker label { display: flex; gap: 8px; color: var(--text); }
   .pw-ends { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   .pw-ends .left { margin-right: auto; }
   .pw form { display: grid; gap: 10px; }
@@ -1447,14 +1453,15 @@ async function openPasswords() {
     el('button', { className: 'pw-who', type: 'button', title: 'Fill it in', onclick: () => pwFill({ id: l.id }) }, el('span', { textContent: l.username || l.title }), el('span', { className: 'sub', textContent: fits === 'same' ? l.title : `Saved for ${pwHost(l)}` })),
     el('button', { className: 'btn-icon', type: 'button', title: 'Copy the password', onclick: async () => { try { const r = await wlVault('copy', { id: l.id }); pwSay('Copied', `It is taken off the clipboard in ${r.seconds} seconds.`); } catch (e) { pwSay('Not copied', e.message); } } }, svg('copy'))));
   pwShow(pwHead(d.site), warn, d.cant ? el('div', { className: 'pw-text', textContent: d.cant }) : logins.length ? el('div', {}, ...logins) : el('div', { className: 'pw-text', textContent: 'No login for this site.' }),
-    el('div', { className: 'pw-ends' }, all, !d.cant && pwButton('Make up a password', pwNew, 'btn secondary')));
+    el('div', { className: 'pw-ends' }, all, !d.cant && pwButton('Make up a password', () => pwNew(d.keeps), 'btn secondary')));
 }
 const pwHost = (l) => { try { return new URL(l.urls[0]).host; } catch { return l.title; } };
 async function pwFill(what, c = 'fill') {
   try {
     const r = await wlVault(c, what);
     closeMenu();
-    if (r.name_only) pwSay('Username filled in', 'This page asks for the password in a second step. Press the key again there.');
+    if (!r.name_only) return true;
+    pwSay('Username filled in', 'This page asks for the password in a second step. Press the key again there.');
   } catch (e) {
     const again = (more) => pwButton('Fill it in all the same', () => pwFill({ ...what, ...more }, c), 'btn secondary'), no = pwButton("Don't", () => closeMenu());
     if (e.kind === 'ask_first') pwSay('Another address of this site', `This login was saved for ${e.more.saved}, and you are on ${e.more.here}.`, again({ other_host: e.more.here }), no);
@@ -1463,30 +1470,53 @@ async function pwFill(what, c = 'fill') {
     else pwSay('Nothing was filled in', e.message);
   }
 }
-async function pwNew() {
-  let r;
-  try { r = await wlVault('generate', { length: 20 }); } catch (e) { return pwSay('Passwords', e.message); }
-  pwShow(pwHead('A new password'), el('div', { className: 'pw-made', textContent: r.password }), el('div', { className: 'pw-text', textContent: 'For a new account, or a new password for one you have. When you send the form, WolfLite offers to save it.' }),
-    el('div', { className: 'pw-ends' }, pwButton('Another one', pwNew, 'btn btn-ghost left'), pwButton('Copy', async () => { await wlVault('copy_text', { text: r.password }); pwSay('Copied', 'It is taken off the clipboard in 30 seconds.'); }, 'btn secondary'), pwButton('Fill it in', () => pwFill({ password: r.password }, 'fill_new'))));
+const pwCopy = (password) => pwButton('Copy', async () => { const r = await wlVault('copy_text', { text: password() }); pwSay('Copied', `It is taken off the clipboard in ${r.seconds} seconds.`); }, 'btn secondary');
+// A password that is made up, and what it is made of. `keeps`: it is offered to be saved then.
+// `place`: for when it gets larger or smaller. `suggested`: nobody asked for it.
+function pwMade(keeps, place, suggested) {
+  let password = '';
+  const text = el('span'), why = el('div', { className: 'pw-warn', hidden: true });
+  const fail = (e) => { why.textContent = e.message; why.hidden = false; place(); };
+  const maker = wlMaker((p) => { text.textContent = password = p; place(); }, fail);
+  const more = el('details', { ontoggle: place }, el('summary', { textContent: 'Options' }), maker.box);
+  const use = async () => {
+    const p = password;
+    if (!p || !await pwFill({ password: p }, 'fill_new') || keeps) return;
+    pwSay('Filled in', 'WolfLite won\u2019t save this one: copy it, and keep it somewhere.', pwCopy(() => p));
+  };
+  maker.make();
+  return [el('div', { className: 'pw-made' }, text, el('button', { className: 'btn-icon', type: 'button', title: 'Another one', onclick: maker.make }, svg('reload'))), more, why,
+    el('div', { className: 'pw-text', textContent: keeps ? 'Once you send the form, WolfLite offers to save it.' : 'WolfLite won\u2019t save this one: copy it.' }),
+    el('div', { className: 'pw-ends' }, (!suggested || !keeps) && pwCopy(() => password), pwButton('Use this password', use))];
 }
+const pwNew = (keeps) => pwShow(pwHead('A new password'), ...pwMade(keeps, placeMenu));
 $('passbtn').onclick = openPasswords;
-// The offer to save what you just logged in with. It stays until you say what to do, for two minutes.
+// The offer to save what you just logged in with. It stays until you say what to do, for two minutes
+// (longer for a password that was made up). Else a new password, where the page wants one.
 let offerTimer = 0;
 async function passNews() {
   let d = { none: true };
   try { d = await wlVault('offer'); } catch {}
   clearTimeout(offerTimer);
   const box = $('passoffer');
+  if (!d.none) offerTimer = setTimeout(passNews, 10000);
+  else try { d = { ...await wlVault('suggest'), suggest: true, tab: inFront }; } catch {}
   if (d.none) { box.hidden = true; box.replaceChildren(); return placeUpd(); }
-  offerTimer = setTimeout(passNews, 10000);
   const drawn = JSON.stringify(d);
   if (!box.hidden && box.dataset.drawn === drawn) return;
   box.dataset.drawn = drawn;
   const shut = (c) => async () => { await wlVault(c).catch(() => {}); passNews(); };
+  box.setAttribute('aria-label', d.suggest ? 'Suggested password' : 'Save password');
+  if (d.suggest) {
+    const close = shut('suggest_close');
+    box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead(d.change ? 'Use a strong password' : 'New account?', close), !d.change && el('div', { className: 'pw-text', textContent: 'Use a strong password, made up just for here:' }), ...pwMade(d.keeps, placeUpd, true)));
+    box.hidden = false;
+    return placeUpd();
+  }
   const user = el('input', { type: 'text', value: d.user, spellcheck: false, autocomplete: 'off', readOnly: d.kind === 'update' }), m = d.state === 'locked' && pwMaster();
   const never = pwButton('Never for this site', shut('offer_never'), 'btn btn-ghost left');
   if (d.state !== 'unlocked' && d.state !== 'locked') {
-    box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead('Keep this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: d.state === 'none' ? `WolfLite can keep your password for ${d.site}, encrypted on this computer. Set up your vault within two minutes, and you are asked again.` : 'Your passwords can\u2019t be reached just now.' }), el('div', { className: 'pw-ends' }, never, pwButton(d.state === 'none' ? 'Set it up' : 'Look', () => openPage('/passwords')))));
+    box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead('Keep this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: d.state === 'none' ? `WolfLite can keep your password for ${d.site}, encrypted on this computer. Set up your vault within ${d.minutes} minutes, and you are asked again.` : 'Your passwords can\u2019t be reached just now.' }), el('div', { className: 'pw-ends' }, never, pwButton(d.state === 'none' ? 'Set it up' : 'Look', () => openPage('/passwords')))));
   } else {
     box.replaceChildren(el('div', { className: 'pw', style: 'padding: 0' }, pwHead(d.kind === 'update' ? 'Save the new password?' : 'Save this password?', shut('offer_drop')), el('div', { className: 'pw-text', textContent: `For ${d.site}` }),
       pwForm([el('label', {}, 'Username', user), m && el('label', {}, 'Your vault is locked', m)].filter(Boolean), d.kind === 'update' ? 'Save it' : 'Save', async () => {
@@ -1617,6 +1647,7 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', l: 'pass', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape' && closeDrops(false)) toPage = true;
+  else if (k === 'escape' && $('passoffer').contains(e.target)) { wlVault('suggest_close').then(passNews, () => {}); toPage = true; }
 });
 // After Escape the keys go back to the page. Not before it is let go: WebKitGTK would think that
 // it is still held, and ignore the next one.

@@ -97,6 +97,32 @@
     return { doc, user: names[0] || null, pass, fresh };
   }
 
+  // What a form for a new account calls itself: by its address, its button or its heading.
+  const SIGN_UP = /sign[\s_-]*up|regist|\bjoin\b|(creat|open|new)\w*[\s_-]+((an?|your|my|new|free)[\s_-]+)*account|konto (erstellen|anlegen|eröffnen)|neues konto|inscri|crear (una )?cuenta|cr[ée]er (un |mon )?compte/i;
+  const LOG_IN = /^\s*(log|sign)[\s_-]*(in|on)\b|^\s*(anmelden|einloggen|connexion|se connecter|iniciar sesi)/i;
+  function signsUp(pass) {
+    if (has(pass, "current-password")) return false;
+    const form = pass.form, doc = pass.ownerDocument;
+    let of = form || pass.parentElement;
+    const buttons = form ? elementsOf(form) : all(doc, "button, input[type=submit]");
+    const says = [...buttons].filter((b) => /^(submit|image|button)$/.test(b.type)).map((b) => b.localName === "button" ? b.textContent : b.value);
+    if (says.some((t) => LOG_IN.test(t))) return false;
+    // (The heading next to it: in the form, or in what is around it.)
+    let heads = [];
+    for (let i = 0; of && i < 5 && !heads.length; i++, of = of.parentElement) heads = [...of.getElementsByTagName("*")].filter((e) => /^(h[1-4]|legend)$/.test(e.localName));
+    let to = "";
+    try { if (form) to = new URL(actionOf(form), doc.baseURI).pathname; } catch {}
+    return [to, location.pathname, location.hash, ...says, ...heads.map((h) => h.textContent)].some((t) => SIGN_UP.test(String(t).slice(0, 200)));
+  }
+
+  // Is this a field for a new password? "account": for a new account, as far as the page says so.
+  function wantsNew(e) {
+    if (e.localName !== "input" || e.type !== "password" || e.value || has(e, "one-time-code")) return "";
+    const f = find(e.ownerDocument);
+    if (f.fresh.includes(e)) return f.fresh.includes(f.pass) && signsUp(e) ? "account" : "change";
+    return f.pass === e && !f.fresh.length && signsUp(e) ? "account" : "";
+  }
+
   function found() {
     const each = docs().map(find);
     return each.find((f) => f.pass && activeOf(document) && f.doc !== document && activeOf(document).contentDocument === f.doc) || each.find((f) => f.pass) || each.find((f) => f.user) || null;
@@ -126,14 +152,39 @@
     e.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  let mark = "";
+  let mark = "", say = null, timer = 0, madeIn = null;
+  // Tells the shell when this field is gone, and no other one for a password has come. One that
+  // was made up is watched as long as the page is there, and only another new one counts.
+  function follow(pass, made) {
+    if (!say) return;
+    clearInterval(timer);
+    const open = () => docs().some((d) => { const f = find(d); return made ? f.fresh.length : f.pass; });
+    let n = 0, gone = 0;
+    // (A button that shows the password turns the field into another one: it is still there.)
+    timer = setInterval(() => {
+      gone = !visible(pass) && !open() ? gone + 1 : 0;
+      if (gone > 1) say({ w: "gone" });
+      if (gone > 1 || ++n > 150 && !made) clearInterval(timer);
+    }, 400);
+  }
+  // Runs `hear` for the page, and for its frames once the keyboard goes into one.
+  function everywhere(hear) {
+    const heard = new WeakSet();
+    const listen = (win) => {
+      if (heard.has(win.document)) return;
+      heard.add(win.document);
+      hear(win, win.document);
+    };
+    listen(window);
+    window.addEventListener("blur", () => { for (const d of docs()) if (d !== document) listen(d.defaultView); });
+  }
   const api = {
     // What is there? `as` is asked for again when filling: another page in this place, even one
     // of the same site, doesn't know it.
     look(as) {
       const f = found();
       mark = as;
-      return { origin: origin(), user: !!(f && f.user), pass: !!(f && f.pass), fresh: f ? f.fresh.length : 0, targets: f ? targets(f) : [] };
+      return { origin: origin(), user: !!(f && f.user), pass: !!(f && f.pass), fresh: f ? f.fresh.length : 0, name: f && f.user ? f.user.value : "", targets: f ? targets(f) : [] };
     },
     // `kind`: "login", or "new" for a password that is made up just now.
     fill(as, site, allowed, kind, user, password) {
@@ -154,13 +205,35 @@
         if (e.type === "password" ? !visible(e) : text === password) continue;
         put(e, text);
       }
+      if (kind === "new") follow(madeIn = what[0][0], true);
       return f.pass || kind === "new" ? "done" : "name";
+    },
+    // Tells the shell that the cursor is in a field for a new password, and of Escape after that.
+    suggest(send) {
+      const say = (what) => send(JSON.stringify({ origin: origin(), ...what }));
+      let asked = null, there = 0;
+      const look = (e) => {
+        const kind = e && e.nodeType === 1 && e !== asked && wantsNew(e);
+        if (!kind) return;
+        say({ w: "fresh", change: kind === "change" });
+        asked = e;
+        clearInterval(there);
+        there = setInterval(() => { if (!visible(e)) { clearInterval(there); asked = null; say({ w: "left" }); } }, 700);
+      };
+      say({ w: "new" });
+      window.addEventListener("pageshow", (e) => { if (e.persisted) say({ w: "new" }); });
+      everywhere((win, doc) => {
+        win.addEventListener("focusin", (e) => look(e.composedPath()[0]), true);
+        win.addEventListener("keydown", (e) => { if (asked && e.isTrusted && e.key === "Escape") say({ w: "esc" }); }, true);
+        // (It may have the cursor from the start, when not all of the form is there yet.)
+        const now = () => { if (doc.hasFocus()) look(activeOf(doc)); };
+        if (doc.readyState === "complete") now(); else win.addEventListener("load", now, { once: true });
+      });
     },
     // Tells the shell of a login that was sent, and when the page has moved on from it.
     watch(send) {
-      let last = "", timer = 0;
-      const say = (what) => send(JSON.stringify({ origin: origin(), ...what }));
-      const open = () => docs().some((d) => find(d).pass);
+      let last = "";
+      say = (what) => send(JSON.stringify({ origin: origin(), ...what }));
       const note = (doc) => {
         const f = find(doc);
         if (!f.pass) {
@@ -170,29 +243,15 @@
         const pass = (f.fresh.find((e) => e.value) || f.pass), user = f.user && f.user.value || last;
         if (!pass.value) return;
         say({ w: "tried", user, password: pass.value });
-        clearInterval(timer);
-        let n = 0, gone = 0;
-        // (A button that shows the password turns the field into another one: it is still there.)
-        timer = setInterval(() => {
-          gone = !visible(pass) && !open() ? gone + 1 : 0;
-          if (gone > 1) say({ w: "gone" });
-          if (gone > 1 || ++n > 150) clearInterval(timer);
-        }, 400);
+        follow(pass, pass === madeIn);
       };
       const button = (e) => e.composedPath().find((x) => x.nodeType === 1 && (x.localName === "button" || x.localName === "a" || (x.localName === "input" && /^(submit|button|image)$/.test(x.type)) || x.getAttribute("role") === "button"));
-      const heard = new WeakSet();
-      const listen = (win) => {
-        const doc = win.document;
-        if (heard.has(doc)) return;
-        heard.add(doc);
+      everywhere((win, doc) => {
         win.addEventListener("submit", (e) => { if (e.isTrusted) note(doc); }, true);
         win.addEventListener("click", (e) => { if (e.isTrusted && button(e)) note(doc); }, true);
         win.addEventListener("keydown", (e) => { if (e.isTrusted && e.key === "Enter" && !e.isComposing && e.composedPath()[0].localName === "input") note(doc); }, true);
-      };
-      listen(window);
-      // (The keyboard went into a frame: it may have the login.)
-      window.addEventListener("blur", () => { for (const d of docs()) if (d !== document) listen(d.defaultView); });
-      const here = () => setTimeout(() => say({ w: "here", pass: open() }), 700);
+      });
+      const here = () => setTimeout(() => { const all = docs().map(find); say({ w: "here", pass: all.some((f) => f.pass), fresh: all.some((f) => f.fresh.length) }); }, 700);
       if (document.readyState === "complete") here(); else window.addEventListener("load", here, { once: true });
       window.addEventListener("pageshow", (e) => { if (e.persisted) here(); });
     },

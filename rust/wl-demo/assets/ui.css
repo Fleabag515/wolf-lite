@@ -255,6 +255,13 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent-solid); }
 .switch input:checked + .slider::before { transform: translateX(12px); }
 .switch input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+/* what a made-up password consists of (wlMaker in api.js) */
+.maker { display: grid; gap: var(--space-3); max-width: 380px; }
+.maker label { display: flex; align-items: center; gap: var(--space-2); color: var(--text); font-size: var(--fs-sm); cursor: pointer; }
+.maker .long input { flex: 1; min-width: 0; margin: 0; cursor: pointer; }
+.maker .long b { min-width: 2ch; text-align: right; font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.maker .kinds { display: flex; justify-content: space-between; gap: var(--space-2); }
+
 /* segmented:  <div class="segmented" role="group"><button aria-pressed="true">A</button><button>B</button></div> */
 .segmented {
   display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--radius-md); background: var(--surface-3);

@@ -1,6 +1,4 @@
-//! The recovery key as a QR code: drawn, written as a picture, and read from a picture or a photo.
-
-use std::io::Write;
+//! The recovery key as a QR code: drawn, and read from a picture or a photo.
 
 /// White around it, in squares. Readers need it.
 const BORDER: i32 = 4;
@@ -11,34 +9,6 @@ pub fn squares(text: &str) -> Option<(usize, String)> {
     let all = -BORDER..code.size() + BORDER;
     let bits = all.clone().flat_map(|y| all.clone().map(move |x| (x, y))).map(|(x, y)| if code.get_module(x, y) { '1' } else { '0' }).collect();
     Some((all.len(), bits))
-}
-
-/// As a PNG, black on white.
-pub fn png(text: &str) -> Option<Vec<u8>> {
-    const SCALE: usize = 16;
-    let (n, bits) = squares(text)?;
-    let side = n * SCALE;
-    let mut zip = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    for line in bits.as_bytes().chunks(n) {
-        let mut row = vec![0u8]; // (not filtered)
-        row.extend(line.iter().flat_map(|b| [if *b == b'1' { 0 } else { 255 }; SCALE]));
-        for _ in 0..SCALE {
-            zip.write_all(&row).ok()?;
-        }
-    }
-    let size = (side as u32).to_be_bytes();
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    // (8 bits of grey)
-    for (name, data) in [(b"IHDR", [&size[..], &size, &[8, 0, 0, 0, 0]].concat()), (b"IDAT", zip.finish().ok()?), (b"IEND", vec![])] {
-        let mut crc = flate2::Crc::new();
-        crc.update(name);
-        crc.update(&data);
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend_from_slice(name);
-        out.extend_from_slice(&data);
-        out.extend_from_slice(&crc.sum().to_be_bytes());
-    }
-    Some(out)
 }
 
 /// What the codes in a picture say. `grey`: a byte for each point, 0 is black. A photo is often
@@ -87,7 +57,6 @@ mod tests {
             let (side, grey) = drawn(scale);
             assert_eq!(read(side, side, &grey), [KEY], "{scale}");
         }
-        assert!(png(KEY).unwrap().starts_with(b"\x89PNG"));
     }
 
     /// Turned, slanted, blurred, badly lit and noisy, on a grey table.
