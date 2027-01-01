@@ -79,6 +79,16 @@ a stolen disk and not against programs that run as you.
   on, a red line says so. That is a help, not a promise: not every imitation is noticed.
 - **The offer to save** is made after a login that seems to have worked. Until you click, what you
   typed is only in WolfLite's memory, for two minutes at most. Private windows never offer.
+- **A password for a new account** is suggested under the key in the toolbar when the cursor is in a field
+  for a new one: the page says so itself, has a field to repeat it, or calls its form "sign up" or the like.
+  Some pages are missed; "Make up a password" under the key does the same. The page sees nothing of it
+  until you press "Use this password". Under "Options" you choose the length (8 to 64), capitals, numbers and
+  symbols, which is remembered. Escape closes it for that page, and it can be switched off on the
+  passwords page. It works with a locked vault, too.
+- **A password that was made up and filled in** is offered to be saved even if WolfLite didn't notice that
+  the form was sent. Until then it is only in WolfLite's memory, for an hour at most, and the offer stays for
+  ten minutes. Closing the tab or WolfLite before that loses it. In a private window, or where you
+  don't want to be asked, nothing is offered: copy it.
 - **Who may ask the vault:** the toolbar, the passwords page and the import page. That doesn't go
   through WolfLite's local port on Windows, which other programs can reach.
 - **The clipboard** is cleared 30 seconds after you copied a password there, if it is still in it, and
@@ -95,7 +105,7 @@ a stolen disk and not against programs that run as you.
 Two things together bring them back on any computer: the **recovery key** and an **encrypted copy**.
 The key alone is no use if the disk is gone, and the copy alone can't be opened.
 
-**The recovery key** is made with the vault. Save it as a text file or as a picture of its QR code,
+**The recovery key** is made with the vault. Save it as a text file or as a card with its QR code (a picture),
 copy it into another password manager, print it or write it down. Then WolfLite asks you to show that
 you have it; until you did, the passwords page says so each time. You can see it again there at any
 time, with your master password. You need it if
