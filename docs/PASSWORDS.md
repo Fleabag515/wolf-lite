@@ -90,15 +90,34 @@ a stolen disk and not against programs that run as you.
   for the import: delete it afterwards. The import page has a button for that.
 - There is no automatic exchange with Proton Pass or others: you import a file of theirs.
 
-## The recovery key
+## Getting your passwords back
 
-It is shown once, when the vault is made. Write it down and keep it somewhere else than on this
-computer. It opens the vault file without the master password and without the secret of this
-computer, so whoever has it and the file has everything. You need it if
+Two things together bring them back on any computer: the **recovery key** and an **encrypted copy**.
+The key alone is no use if the disk is gone, and the copy alone can't be opened.
+
+**The recovery key** is made with the vault. Save it as a text file or as a picture of its QR code,
+copy it into another password manager, print it or write it down. Then WolfLite asks you to show that
+you have it; until you did, the passwords page says so each time. You can see it again there at any
+time, with your master password. You need it if
 
 - you forgot the master password,
 - this computer lost its secret (a new mainboard, a cleared security chip), or
-- you take the vault file to another computer.
+- you restore an encrypted copy.
+
+**The encrypted copy** (`wolflite-passwords-DATE.wolfvault`) is the vault file as it is. It opens with the
+recovery key, or with the master password on the computer it is from. So it can lie in a cloud
+drive. It has what was in the vault on that day: the passwords page reminds you when it is older than 30
+days and something changed since. Restore it on the passwords page of a WolfLite that has no vault yet,
+or add it to the vault you have on the import page.
+
+- **Whoever has both has all your passwords.** Keep them in different places, best three: on paper or a USB
+  stick, in a cloud drive or another password manager, and on another device.
+- **Don't leave the key file on this computer.** Only you can read it, but so can every program that runs in
+  your account, and with the key it can open the vault, through the service too. Files you saved land
+  in your downloads. The clipboard is cleared 2 minutes after you copied the key.
+- **A new recovery key** ends the old one for the vault. Copies from before still open with the **old** key
+  only. Save a new copy, and delete the older ones if somebody may have seen that key.
+- **A picture of the QR code** can be read from a file, also a photo. There is no camera in this.
 
 Without the master password and without the recovery key, nobody can open the vault. We can't either.
 
@@ -113,11 +132,12 @@ An update stops the service, which locks the vault. Unlock it again; nothing is 
 
 ## For the curious
 
-- **The file** (`/var/lib/wolflite-vault/<uid>/vault`, or `vault` in WolfLite's folder). The logins
-  are one piece, encrypted with XChaCha20-Poly1305 under a random 256-bit key, with a new random
+- **The file** (`/var/lib/wolflite-vault/<uid>/vault`, or `vault` in WolfLite's folder). The logins,
+  the recovery key and the dates of its last check and of the last copy are one piece, encrypted with XChaCha20-Poly1305 under a random 256-bit key, with a new random
   nonce for every write. Everything else in the file is covered by the same seal.
 - **That key** is in the file twice: wrapped under HKDF-SHA256 of Argon2id(master password) and
-  the 256-bit secret of this computer, and wrapped under the 256-bit recovery key. Argon2id uses
+  the 256-bit secret of this computer, and wrapped under the 256-bit recovery key. A restored copy gets a
+  new wrapping for the new computer and master password, whatever numbers it says. Argon2id uses
   256 MiB, 3 rounds and 1 lane. A file that asks for less than 64 MiB or 2 rounds is refused.
 - **Quantum computers.** There is no public-key cryptography in this, so there is nothing for one
   to break beyond halving the strength of 256-bit keys.

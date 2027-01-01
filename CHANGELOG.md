@@ -10,6 +10,8 @@ versions are phase-based until the first release train starts.
 - The key in the toolbar (Ctrl+Shift+L) fills in the login for the site you are on.
 - WolfLite offers to save a login after you used it. Never in a private window.
 - Import passwords from other browsers, and from files of Proton Pass, Bitwarden, 1Password, KeePassXC and LastPass.
+- A recovery key to save as a text file, QR picture or on paper. WolfLite asks you to show that you have it.
+- Encrypted copies of your passwords: with the recovery key, one brings them back on any computer.
 - Linux, from the .deb: a service with a system account of its own keeps the vault from your other programs.
 
 ### Changed

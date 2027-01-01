@@ -7,7 +7,7 @@ Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smo
 Needs xdotool and ImageMagick. Uses throwaway data folders; WOLFLITE_TEST_SCRIPT (see test_linux.rs)
 does what you would do in the toolbar and in WolfLite's own pages. Websites are only ever looked at
 by their own scripts, which tell their server what they see."""
-import glob, http.server, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile, threading, time
+import base64, glob, http.server, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -120,7 +120,7 @@ BANK, OTHER = site("localhost"), site("localhost")  # (another port is another o
 
 # ---------------------------------------------------------------- WolfLite
 class WolfLite:
-    def __init__(self, socket=None):
+    def __init__(self, socket=None, file="export.csv"):
         self.dir = tempfile.mkdtemp(prefix="wl-pass-")
         for d in ("run", "data", "scripts/private", "home/Downloads"):
             os.makedirs(f"{self.dir}/{d}", 0o700)
@@ -130,7 +130,7 @@ class WolfLite:
         self.socket, self.n, self.log = socket, 0, open(self.dir + "/log", "w+")
         self.env = {k: v for k, v in os.environ.items() if k != "WOLFLITE_HIDDEN"}
         self.env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_DATA_DIR": self.dir + "/data", "XDG_RUNTIME_DIR": self.dir + "/run", "HOME": self.dir + "/home", "XDG_CONFIG_HOME": self.dir + "/home/.config",
-                     "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts", "WOLFLITE_TEST_FILL_WAIT": "700", "WOLFLITE_TEST_FILE": self.dir + "/export.csv", "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
+                     "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts", "WOLFLITE_TEST_FILL_WAIT": "700", "WOLFLITE_TEST_FILE": self.dir + "/" + file, "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
                      "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"}
         if socket:
             self.env["WOLFLITE_TEST_VAULT"] = socket
@@ -256,13 +256,12 @@ def first_use(w, how):
       a.value = 'short'; b.value = 'short'; document.querySelector('form').requestSubmit(); await new Promise((r) => setTimeout(r, 400)); return document.querySelector('.err').textContent""")
     check(f"{how}: a short master password is refused", "at least" in said, said)
     w.page(f"const [a, b] = document.querySelectorAll('input[type=password]'); a.value = b.value = {json.dumps(MASTER)}; a.oninput(); document.querySelector('form').requestSubmit()")
-    check(f"{how}: the recovery key is shown", w.see("Your recovery key", 60))
+    check(f"{how}: the recovery key is shown", w.see("Save your recovery key", 60), w.page("return document.body.innerText"))
     recovery = w.page("return document.getElementById('key').textContent")
+    check(f"{how}: going on takes saving it first", w.page("return [...document.querySelectorAll('button')].find((b) => b.textContent === 'Go on').disabled") == "true")
     w.shot(f"{how}-2-recovery")
-    w.page("document.querySelector('form input').value = 'wrong'; document.querySelector('form').requestSubmit()")
-    check(f"{how}: going on takes typing its last group", w.see("not the last group"))
-    w.page("const k = document.getElementById('key').textContent.trim().split(/[\\s-]+/).pop(); document.querySelector('form input').value = k; document.querySelector('form').requestSubmit()")
-    check(f"{how}: then the list is there, empty", w.see("No logins yet"))
+    w.press("Later", "tab", "#view")
+    check(f"{how}: without that the list is there, empty, and says that the key isn't confirmed", w.see("No logins yet") and w.see("confirmed your recovery key yet"))
     s = w.ask("state")
     check(f"{how}: the page knows who keeps the vault", s.get("protection") == ("service" if w.socket else "in_process") and w.see("Protected by the password service" if w.socket else "without the password service"), s)
     # By hand, in the form
@@ -300,6 +299,107 @@ def after_a_restart(w, how):
     there = until(lambda: "anna" in w.toolbar("return document.getElementById('menu').innerText"), 40)
     check(f"{how}: unlocked there, the login for this site is offered", there)
     w.shot(f"{how}-5-panel")
+
+
+def give_file(w, file, kind):
+    """Chooses this file in the field for the recovery key. What the field has then, or what it says."""
+    data = base64.b64encode(open(file, "rb").read()).decode()
+    return w.page(f"""const t = new DataTransfer(), pick = document.querySelector('.keyfield input[type=file]'), whole = pick.parentNode.querySelector('input'), says = pick.parentNode.querySelector('.hint');
+      t.items.add(new File([Uint8Array.from(atob('{data}'), (c) => c.charCodeAt(0))], {json.dumps(os.path.basename(file))}, {{ type: '{kind}' }}));
+      whole.value = ''; pick.files = t.files; pick.dispatchEvent(new Event('change'));
+      for (let i = 0; i < 100 && (!says.textContent || says.textContent.startsWith('One moment')); i++) await new Promise((r) => setTimeout(r, 100));
+      return whole.value || says.textContent""")
+
+
+def recovery_kit(w, how, recovery):
+    w.own("/passwords")
+    check(f"{how}: after a restart the key is still not confirmed", w.see("confirmed your recovery key yet"))
+    check(f"{how}: and there is no copy, which is said", w.see("There is no encrypted copy"))
+    w.shot("kit-5-reminder")
+    check(f"{how}: showing the key needs the master password", w.ask("show_recovery", master="not that one").get("error") == "wrong")
+    time.sleep(1.5)
+    w.press("Save it now", "tab", "#unconfirmed")
+    w.page(f"document.querySelector('#unconfirmed input').value = {json.dumps(MASTER)}; document.querySelector('#unconfirmed form').requestSubmit()")
+    check(f"{how}: with it, it is the same key", w.see("Save your recovery key", 40) and w.page("return document.getElementById('key').textContent") == recovery)
+    w.press("Save as text file", "tab", "#view")
+    w.see(".txt. Move it away")
+    w.press("Save QR picture", "tab", "#view")
+    w.see(".png. Move it away")
+    w.shot("kit-1-save")
+    txt, png = (glob.glob(f"{w.dir}/home/Downloads/wolflite-recovery-key-*.{e}") for e in ("txt", "png"))
+    check(f"{how}: both files are there, for you only", len(txt) == len(png) == 1 and all(os.stat(f).st_mode & 0o77 == 0 for f in txt + png) and recovery in open(txt[0]).read(), txt + png)
+
+    w.press("Go on", "tab", "#view")
+    check(f"{how}: the key is hidden when you show that you have it", w.see("type these two groups") and recovery[:9] not in w.page("return document.body.innerHTML"))
+    type_groups = lambda f: w.page(f"const k = {json.dumps(recovery)}.split('-'); document.querySelectorAll('.two label').forEach((l) => {{ const g = k[l.textContent.match(/[0-9]+/)[0] - 1]; l.querySelector('input').value = {f}; }}); document.querySelector('form').requestSubmit()")
+    type_groups("g[0] + 'ZZZ'")
+    check(f"{how}: wrong groups don't count", w.see("not what the key says") and w.ask("recovery").get("key_checked") is None)
+    w.shot("kit-2-prove")
+    got = give_file(w, png[0], "image/png")
+    check(f"{how}: the key is read from the saved picture", got == recovery, got)
+    photo = w.dir + "/photo.jpg"
+    subprocess.run(["convert", png[0], "-resize", "500x500", "-background", "#8a7f70", "-gravity", "center", "-extent", "1100x900", "-virtual-pixel", "edge", "-distort", "SRT", "14", "-distort", "Perspective", "0,0 40,60 1100,0 1060,0 1100,900 1100,880 0,900 0,820", "-blur", "0x1.6", "-quality", "70", photo], check=True)
+    got = give_file(w, photo, "image/jpeg")
+    check(f"{how}: and from a slanted, blurred photo of it", got == recovery, got)
+    got = give_file(w, txt[0], "text/plain")
+    check(f"{how}: and from the text file", got == recovery, got)
+    w.page("document.getElementById('whole').value = ''")
+    type_groups("g.toLowerCase()")
+    check(f"{how}: the right groups confirm it", w.see("You showed that you have it on") and w.ask("recovery").get("key_checked") and w.page("return !document.getElementById('unconfirmed')") == "true")
+
+    w.press("Save encrypted copy", "tab", "#remind")
+    check(f"{how}: a copy is saved", w.see("Now put it somewhere away") and w.page("return !document.getElementById('remind')") == "true")
+    w.page("document.getElementById('recovery').scrollIntoView({ block: 'center' })")
+    w.shot("kit-3-recovery-part")
+    w.press("Check", "tab", "#recovery")
+    w.page("document.getElementById('whole').value = '0000'; document.querySelector('#under form').requestSubmit()")
+    check(f"{how}: what is mistyped is said to be that", w.see("typing mistake"))
+    copy = glob.glob(f"{w.dir}/home/Downloads/wolflite-passwords-*.wolfvault")
+    data = open(copy[0], "rb").read() if copy else b""
+    check(f"{how}: with nothing readable in it", len(copy) == 1 and not any(t.encode() in data for t in SECRETS + [recovery, "My bank", "anna"]), copy)
+    if copy:
+        restoring(copy[0], txt[0], recovery)
+
+
+def restoring(copy, txt, recovery):
+    """The computer broke: a new one, with nothing but the copy and the key."""
+    name = os.path.basename(copy)
+    w, how = WolfLite(file=name), "restored"
+    try:
+        chosen = w.dir + "/" + name  # (what the test chooses in the window for files)
+        w.own("/passwords")
+        w.see("Create the vault")
+        w.press("Restore from an encrypted copy", "tab", "#view")
+        shutil.copy(txt, chosen)
+        w.press("Choose the file", "tab", "#view")
+        check(f"{how}: the key alone is not enough, and that is said", w.see("your passwords are in the encrypted copy"))
+        shutil.copy(copy, chosen)
+        w.press("Choose the file", "tab", "#view")
+        w.see(name)
+        fill = lambda key: w.page(f"document.getElementById('whole').value = {json.dumps(key)}; document.querySelectorAll('input[type=password]').forEach((i) => i.value = 'words for the new one'); document.querySelector('form').requestSubmit()")
+        fill("0000-" * 12 + "0008-AC6G")
+        check(f"{how}: another key doesn't open it", w.see("doesn't open this copy"), w.page("return document.body.innerText"))
+        give_file(w, txt, "text/plain")
+        w.page("document.querySelector('.err').textContent = ''")
+        w.shot("kit-4-restore")
+        fill(recovery)
+        check(f"{how}: the copy and the key bring everything back", w.see("My bank", 60), w.page("return document.body.innerText"))
+        check(f"{how}: the key counts as confirmed, and the copy as saved", w.page("return !document.getElementById('unconfirmed') && !document.getElementById('remind')") == "true")
+        w.go(BANK + "/login")
+        said = w.fill("anna")
+        check(f"{how}: and filling in works", until(lambda: ["anna", "Made-Up-One"] in values("/login")) and said == "", said)
+        # Into a vault that is there, by the import page.
+        w.own("/import")
+        w.see("WolfLite encrypted copy")
+        w.press("Choose the copy", "tab", "#pw")
+        w.see("Give it its recovery key")
+        w.page(f"document.querySelector('#pw .keyfield input').value = {json.dumps(recovery)}; document.querySelector('#pw form').requestSubmit()")
+        check(f"{how}: a copy can be imported too", w.see("1 login found in " + name), w.page("return document.getElementById('pw').innerText"))
+        w.press("Store", "tab", "#pw")
+        check(f"{how}: what is there already stays as it is", w.see("1 was there already"), w.page("return document.getElementById('pw').innerText"))
+        w.close()
+    finally:
+        w.end()
 
 
 def filling(w, how):
@@ -515,7 +615,7 @@ def the_rest(w, how, recovery):
     time.sleep(1.5)
     w.ask("lock")
     check(f"{how}: locked, the page shows that", w.see("Your passwords are locked"))
-    w.page(f"showRecovery(); const i = document.querySelectorAll('form input'); i[0].value = {json.dumps(recovery)}; i[1].value = i[2].value = 'another made up one'; document.querySelector('form').requestSubmit()")
+    w.page(f"showRecovery(); document.getElementById('whole').value = {json.dumps(recovery)}; document.querySelectorAll('form input[type=password]').forEach((i) => i.value = 'another made up one'); document.querySelector('form').requestSubmit()")
     check(f"{how}: the recovery key opens it", w.see("My bank", 60), w.page("return document.body.innerText"))
     # Another own page may not ask, and nothing of it is reachable over HTTP
     w.own("/settings")
@@ -562,7 +662,7 @@ def move_to_the_service(socket):
         check("move: a vault from before the service is noticed", w.see("There is an older vault of yours"))
         w.press("Move it", "tab", "#move")
         w.page(f"const i = document.querySelectorAll('#move input'); i[0].value = {json.dumps(MASTER)}; i[1].value = i[2].value = 'words for the service'; document.querySelector('#move form').requestSubmit()")
-        check("move: the new vault gives its recovery key", w.see("Your recovery key", 60), w.page("return document.body.innerText"))
+        check("move: the new vault gives its recovery key", w.see("Save your recovery key", 60), w.page("return document.body.innerText"))
         all = w.ask("list", filter="")["logins"]
         check("move: everything is there, and the old one is gone", [l["title"] for l in all] == ["My bank"] and w.ask("show", id=all[0]["id"]).get("password") == "Made-Up-One" and not os.path.exists(w.dir + "/data/vault"), all)
         w.close()
@@ -576,6 +676,7 @@ def in_process():
         recovery = first_use(w, "alone")
         folder_tip(w)
         after_a_restart(w, "alone")
+        recovery_kit(w, "alone", recovery)
         filling(w, "alone")
         saving(w, "alone")
         private(w, "alone")

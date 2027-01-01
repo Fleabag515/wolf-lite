@@ -93,7 +93,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           mkdir -p files
-          find assets -type f ! -path 'assets/windows-smoke/*' ! -name 'smoke*.png' ! -name 'shell.log' ! -name SHA256SUMS -exec cp {} files/ \;
+          find assets -type f ! -path 'assets/windows-smoke/*' ! -name '*.png' ! -name 'shell.log' ! -name SHA256SUMS -exec cp {} files/ \;
           (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
           PRE=""; case "$TAG" in *-*) PRE="--prerelease";; esac
           cat > notes.md <<'EOF'
