@@ -21,6 +21,7 @@ versions are phase-based until the first release train starts.
 - What drops down from the toolbar lies over the page, which keeps its size.
 - SponsorBlock skips only sponsors unless you choose more.
 - A site without an icon shows the wolf.
+- The light and dark looks are called BriteWolf and NiteWolf. On Linux, "System" now follows a dark desktop, also when it changes.
 
 ## [0.4.3] — 2026-12-31
 

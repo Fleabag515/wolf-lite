@@ -52,6 +52,8 @@ mod drag_linux;
 #[cfg(target_os = "linux")]
 mod scheme_linux;
 #[cfg(target_os = "linux")]
+mod look_linux;
+#[cfg(target_os = "linux")]
 mod shown_linux;
 #[cfg(target_os = "linux")]
 mod test_linux;
@@ -635,7 +637,16 @@ fn main() {
     let proxy = event_loop.create_proxy();
     passwords::begin(event_loop.create_proxy());
     #[cfg(target_os = "linux")]
-    test_linux::listen();
+    {
+        test_linux::listen();
+        let proxy = event_loop.create_proxy();
+        look_linux::begin(move || {
+            if wl_demo::Settings::load().theme == wl_demo::Theme::System {
+                let _ = proxy.send_event(wl_demo::ShellCommand::Theme { theme: wl_demo::Theme::System });
+            }
+        });
+        look_linux::set(wl_demo::Settings::load().theme);
+    }
 
     // Forward server commands into the event loop.
     std::thread::spawn(move || {
@@ -1372,11 +1383,15 @@ struct Backdrop {
 }
 
 impl Backdrop {
+    #[cfg_attr(target_os = "linux", allow(unused_variables))]
     fn of(theme: wl_demo::Theme, window: &tao::window::Window) -> Self {
         Backdrop {
             dark: match theme {
                 wl_demo::Theme::Light => false,
                 wl_demo::Theme::Dark => true,
+                #[cfg(target_os = "linux")]
+                wl_demo::Theme::System => look_linux::is_dark(),
+                #[cfg(not(target_os = "linux"))]
                 wl_demo::Theme::System => window.theme() == tao::window::Theme::Dark,
             },
         }
@@ -1485,42 +1500,16 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
 /// menus, and what websites with a light and a dark look are told (prefers-color-scheme).
 #[cfg_attr(target_os = "linux", allow(unused_variables))]
 fn set_theme(theme: wl_demo::Theme, window: &tao::window::Window, chrome: &wry::WebView) {
-    use wl_demo::Theme::*;
     #[cfg(windows)]
     {
+        use wl_demo::Theme::*;
         use wry::WebViewExtWindows;
         // All tabs share the engine's profile, and this is a setting of the profile.
         let _ = chrome.set_theme(match theme { System => wry::Theme::Auto, Light => wry::Theme::Light, Dark => wry::Theme::Dark });
         window.set_theme(match theme { System => None, Light => Some(tao::window::Theme::Light), Dark => Some(tao::window::Theme::Dark) });
     }
     #[cfg(target_os = "linux")]
-    if let Some(s) = gtk::Settings::default() {
-        use gtk::prelude::*;
-        // WebKitGTK takes it for dark if the app asks for that, or if the desktop's theme has
-        // a name that ends in -dark.
-        let now = || (s.gtk_theme_name().map(|n| n.to_string()).unwrap_or_default(), s.is_gtk_application_prefer_dark_theme());
-        let set = |name: &str, dark: bool| {
-            s.set_gtk_theme_name(Some(name));
-            s.set_gtk_application_prefer_dark_theme(dark);
-        };
-        // What the desktop had set before anything was changed here.
-        static DESKTOP: std::sync::OnceLock<(String, bool)> = std::sync::OnceLock::new();
-        let first = DESKTOP.get().is_none();
-        let (name, dark) = DESKTOP.get_or_init(now);
-        match theme {
-            System if first => {} // nothing to undo: GTK follows the desktop by itself
-            System => {
-                s.reset_property("gtk-theme-name");
-                s.reset_property("gtk-application-prefer-dark-theme");
-                // That asks the desktop again, but not the file some desktops write it to.
-                if now().0 == "Adwaita" && name != "Adwaita" {
-                    set(name, *dark);
-                }
-            }
-            Dark => set(name, true),
-            Light => set(name.strip_suffix("-dark").or(name.strip_suffix("-Dark")).unwrap_or(name), false),
-        }
-    }
+    look_linux::set(theme);
 }
 
 /// Before a private window's engine starts: what one that crashed left behind goes, and

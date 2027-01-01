@@ -188,9 +188,9 @@
         <div class="list-row-meta" id="theme-meta"></div>
       </div>
       <div class="segmented" role="group" aria-label="Theme" id="theme">
-        <button type="button" data-theme-to="system">System</button>
-        <button type="button" data-theme-to="light">Light</button>
-        <button type="button" data-theme-to="dark">Dark</button>
+        <button type="button" data-theme-to="system">System<small>follows your computer</small></button>
+        <button type="button" data-theme-to="light">BriteWolf<small>light</small></button>
+        <button type="button" data-theme-to="dark">NiteWolf<small>dark</small></button>
       </div>
     </div>
     <div class="list-row">
@@ -432,7 +432,7 @@ $('save').onclick = async () => {
 
 (async () => {
   const $ = id => document.getElementById(id), buttons = [...document.querySelectorAll('[data-theme-to]')];
-  const META = { system: "Light or dark, like your computer's setting", light: 'Always light', dark: 'Always dark' };
+  const META = { system: "Light or dark, like your computer's setting", light: 'BriteWolf: always light', dark: 'NiteWolf: always dark' };
   const show = d => {
     if (!d || !d.theme) return;
     buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeTo === d.theme)));
