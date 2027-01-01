@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WolfLite baseline metrics — v0: size inventory.
+# LiteWolf baseline metrics — v0: size inventory.
 # Timing (cold start, session restore) lands with the Phase 0 bench harness.
 set -euo pipefail
 
@@ -12,7 +12,7 @@ report() {
     fi
 }
 
-echo "WolfLite artifact size inventory ($(date -u +%Y-%m-%dT%H:%MZ))"
+echo "LiteWolf artifact size inventory ($(date -u +%Y-%m-%dT%H:%MZ))"
 echo "--------------------------------------------------------------"
 mkdir -p dist
 # Drop installer/portable artifacts here and re-run to build the size table.

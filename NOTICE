@@ -1,5 +1,5 @@
-WolfLite
-Copyright 2026 the WolfLite project
+LiteWolf
+Copyright 2026 the LiteWolf project
 
 This Source Code Form is subject to the terms of the Mozilla Public
 License, v. 2.0 (see LICENSE). Not affiliated with Mozilla or the
@@ -16,10 +16,10 @@ Third-party components and data
 
 - `adblock` crate (Brave adblock-rust) — engine lineage used by
   wl-adblock and by Firefox's in-tree etp_engine; not part of the
-  WolfLite window that can be downloaded
+  LiteWolf window that can be downloaded
   Mozilla Public License 2.0 — github.com/brave/adblock-rust
 
-- Tor — not part of WolfLite. Downloaded from the Tor Project
+- Tor — not part of LiteWolf. Downloaded from the Tor Project
   (torproject.org, 3-clause BSD license) when "Hide my address" is
   switched on in a private window. "Tor" is a trademark of The Tor
   Project, Inc.; this product is not affiliated with or endorsed by it.

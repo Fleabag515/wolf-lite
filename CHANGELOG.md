@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to WolfLite. Format loosely follows Keep a Changelog;
+All notable changes to LiteWolf. Format loosely follows Keep a Changelog;
 versions are phase-based until the first release train starts.
 
 ## [0.4.4] — 2027-01-01
@@ -9,14 +9,15 @@ versions are phase-based until the first release train starts.
 - Passwords: an encrypted vault on your computer, with a page of its own, a generator and one-time codes.
 - A strong password is suggested when you make a new account, as long and with what in it as you like.
 - The key in the toolbar (Ctrl+Shift+L) fills in the login for the site you are on.
-- WolfLite offers to save a login after you used it. Never in a private window.
+- LiteWolf offers to save a login after you used it. Never in a private window.
 - Import passwords from other browsers, and from files of Proton Pass, Bitwarden, 1Password, KeePassXC and LastPass.
-- A recovery key to save as a text file, as a QR code on a card, or on paper. WolfLite asks you to show that you have it.
+- A recovery key to save as a text file, as a QR code on a card, or on paper. LiteWolf asks you to show that you have it.
 - Encrypted copies of your passwords: with the recovery key, one brings them back on any computer.
 - Linux, from the .deb: a service with a system account of its own keeps the vault from your other programs.
 - Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part.
 
 ### Changed
+- WolfLite is now called LiteWolf. The update brings all you had along: bookmarks, tabs, settings, history, add-ons and the sites you are signed in to. Shortcuts and a pinned icon go on working.
 - What drops down from the toolbar lies over the page, which keeps its size.
 - SponsorBlock skips only sponsors unless you choose more.
 - A site without an icon shows the wolf.

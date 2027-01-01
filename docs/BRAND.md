@@ -1,4 +1,4 @@
-# WolfLite — brand & naming
+# LiteWolf — brand & naming
 
 Decided 2026-11-29 (owner delegation: "you decide the names").
 
@@ -6,17 +6,18 @@ Decided 2026-11-29 (owner delegation: "you decide the names").
 
 | Thing | Value |
 |---|---|
-| Product name | **WolfLite** |
+| Product name | **LiteWolf** |
 | Tagline | *LibreWolf, minus the weight.* |
-| Main repo | `Fleabag515/wolf-lite` (github.com) |
+| Main repo | `Fleabag515/litewolf` (github.com) |
 | Source pipeline repo | `Fleabag515/wolflite-source` (github.com) |
 | bsys6 images | `ghcr.io/fleabag515/bsys6:{linux,windows}` |
+| Before 0.4.4 | WolfLite, `Fleabag515/wolf-lite` |
 | Distribution id (future branding pass) | `net.wolflite` |
 | Binaries | `wolf-shell.exe` (demo shell), `wl-demo.exe` (component demo) |
 
 ## Naming rules (Mozilla trademark policy, see docs/research/librewolf-internals.md)
 
-- No `-fox` / `-zilla` / `Moz-` in product or binary names ✓ (WolfLite is clean)
+- No `-fox` / `-zilla` / `Moz-` in product or binary names ✓ (LiteWolf is clean)
 - Every artifact must state: **"Not affiliated with Mozilla or the LibreWolf
   project."** (in About pages, README footers, repo descriptions ✓)
 - LibreWolf's logo/artwork is **unlicensed** → we ship our own (artwork/
@@ -29,14 +30,14 @@ dark navy tile. Our own artwork. The masters are in `docs/brand/`:
 
 | File | Used for |
 |---|---|
-| `wolflite-icon.svg` | 40 px and up; the Linux menu icon and the README |
-| `wolflite-icon-small.svg` | 20 to 32 px: a larger head, heavier eyes and nose |
-| `wolflite-icon-16.svg` | exactly 16 px |
-| `wolf-mark.svg` | the head without its tile, in the toolbar and WolfLite's own pages |
+| `litewolf-icon.svg` | 40 px and up; the Linux menu icon and the README |
+| `litewolf-icon-small.svg` | 20 to 32 px: a larger head, heavier eyes and nose |
+| `litewolf-icon-16.svg` | exactly 16 px |
+| `wolf-mark.svg` | the head without its tile, in the toolbar and LiteWolf's own pages |
 
-Made from them, and to be made again when they change: `docs/brand/wolflite-icon-256.png`,
-`rust/wolf-shell/assets/wolflite.ico` (16, 20, 24, 32, 40, 48 and 64 px uncompressed, 128
-and 256 px as PNG) and `rust/wolf-shell/assets/wolflite-64.rgba` (64 x 64 pixels, 4 bytes
+Made from them, and to be made again when they change: `docs/brand/litewolf-icon-256.png`,
+`rust/wolf-shell/assets/litewolf.ico` (16, 20, 24, 32, 40, 48 and 64 px uncompressed, 128
+and 256 px as PNG) and `rust/wolf-shell/assets/litewolf-64.rgba` (64 x 64 pixels, 4 bytes
 each: red, green, blue, alpha, not premultiplied).
 
 ## SponsorBlock attribution (license-required)
