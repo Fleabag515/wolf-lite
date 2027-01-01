@@ -625,8 +625,8 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         $id = (Ask-Vault $mine 'add' "{ title: 'Bank', urls: ['http://localhost:$($bank.Port)/'], username: 'anna', password: 'Made-Up-One' }" | ConvertFrom-Json).id
         Check 'a login is saved' ((Ask-Vault $mine 'list' "{ filter: 'bank' }") -match '"username":"anna"') "$id"
 
-        $there = { $_.url -eq "http://localhost:$($bank.Port)/login" }
-        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($bank.Port)/login"))
+        $there = { $_.url -eq "http://localhost:$($bank.Port)/page" }
+        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($bank.Port)/page"))
         if (-not (Wait-Until 30 { (Get-Value $there 'document.title') -eq 'Login page' })) { throw 'the login page does not load' }
         Start-Sleep 1
         Check 'nothing is filled by itself' ((Get-Value $there 'JSON.stringify(before)') -eq '[]')
@@ -652,8 +652,8 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         $null = Get-Value $toolbar 'document.querySelector("#passoffer form").requestSubmit()'
         Check 'with a click it is' (Wait-Until 10 { (Ask-Vault $mine 'list' "{ filter: 'ben' }") -match '"username":"ben"' })
 
-        $far = { $_.url -eq "http://localhost:$($other.Port)/login" }
-        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($other.Port)/login"))
+        $far = { $_.url -eq "http://localhost:$($other.Port)/page" }
+        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($other.Port)/page"))
         if (-not (Wait-Until 30 { (Get-Value $far 'document.title') -eq 'Login page' })) { throw 'the other login page does not load' }
         $said = Ask-Vault $toolbar 'fill' "{ id: '$id', other_host: true, other_target: true }"
         Start-Sleep 1
