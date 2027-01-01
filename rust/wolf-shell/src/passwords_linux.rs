@@ -17,7 +17,7 @@ use wl_vault::Secret;
 use wry::WebViewExtUnix;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::passwords::{self, To};
+use crate::passwords::{self, Choose, To};
 use crate::tab_events_linux::ICON_WORLD as WORLD;
 use crate::{scheme_linux, TabEntry, Win};
 
@@ -150,21 +150,34 @@ pub fn copy(text: Secret, keep: Duration) {
     });
 }
 
-/// `copy`: an encrypted copy of a vault, and not what another program exported.
-pub fn choose_file(w: &Win, copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+pub fn choose_file(w: &Win, what: Choose, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     use tao::platform::unix::WindowExtUnix;
-    // FOR TESTS ONLY: the file that is chosen.
-    if let Some(file) = std::env::var_os("WOLFLITE_TEST_FILE").filter(|_| crate::port::is_tested()) {
-        return done(Some(file.into()));
+    // FOR TESTS ONLY: the file that is chosen, and the file with the name of the folder in it.
+    let for_a_test = |name: &str| std::env::var_os(name).filter(|_| crate::port::is_tested()).map(PathBuf::from);
+    if what == Choose::Folder {
+        if let Some(file) = for_a_test("WOLFLITE_TEST_FOLDER") {
+            return done(std::fs::read_to_string(file).ok().filter(|f| !f.is_empty()).map(PathBuf::from));
+        }
+    } else if let Some(file) = for_a_test("WOLFLITE_TEST_FILE") {
+        return done(Some(file));
     }
     if DIALOG.with(|d| d.borrow().is_some()) {
         return done(None); // (one is open already)
     }
-    let d = gtk::FileChooserNative::new(Some(if copy { "Your encrypted copy" } else { "The file with your passwords" }), Some(w.window.gtk_window()), gtk::FileChooserAction::Open, Some("Open"), Some("Cancel"));
-    let kind = if copy { ("Encrypted copies", &["*.wolfvault"][..]) } else { ("Exported passwords", &["*.csv", "*.json", "*.zip", "*.CSV"][..]) };
-    for (name, patterns) in [kind, ("All files", &["*"])] {
+    let (title, action, open) = match what {
+        Choose::Copy => ("Your encrypted copy", gtk::FileChooserAction::Open, "Open"),
+        Choose::Passwords => ("The file with your passwords", gtk::FileChooserAction::Open, "Open"),
+        Choose::Folder => ("A folder for your backups", gtk::FileChooserAction::SelectFolder, "Choose"),
+    };
+    let d = gtk::FileChooserNative::new(Some(title), Some(w.window.gtk_window()), action, Some(open), Some("Cancel"));
+    let kinds: &[(&str, &[&str])] = match what {
+        Choose::Copy => &[("Encrypted copies", &["*.wolfvault"]), ("All files", &["*"])],
+        Choose::Passwords => &[("Exported passwords", &["*.csv", "*.json", "*.zip", "*.txt", "*.CSV", "*.TXT"]), ("All files", &["*"])],
+        Choose::Folder => &[],
+    };
+    for (name, patterns) in kinds {
         let f = gtk::FileFilter::new();
-        f.set_name(Some(name));
+        f.set_name(Some(*name));
         patterns.iter().for_each(|p| f.add_pattern(p));
         d.add_filter(f);
     }

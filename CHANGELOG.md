@@ -13,6 +13,7 @@ versions are phase-based until the first release train starts.
 - Import passwords from other browsers, and from files of Proton Pass, Bitwarden, 1Password, KeePassXC and LastPass.
 - A recovery key to save as a text file, as a QR code on a card, or on paper. LiteWolf asks you to show that you have it.
 - Encrypted copies of your passwords: with the recovery key, one brings them back on any computer.
+- Backup sync: an encrypted copy saves itself to a folder you choose (a cloud drive, a USB stick, another disk), with a second folder for when the first isn't there.
 - Linux, from the .deb: a service with a system account of its own keeps the vault from your other programs.
 - Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part.
 

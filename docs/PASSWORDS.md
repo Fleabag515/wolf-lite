@@ -121,6 +121,26 @@ things changed since, or when it is older than 30 days and anything did. Restore
 or a damaged one (the damaged file is kept next to it),
 or add it to the vault you have on the import page.
 
+**Backup sync** saves such a copy by itself, into a folder you choose on the passwords page: one that a cloud
+program syncs, a USB stick, another disk.
+
+- **When:** after every change (gathered for about a minute), daily, weekly or monthly, and only if
+  something changed. Or switched off, with "Back up now". The vault has to be unlocked for it: if it was
+  locked or LiteWolf was closed before, it is made after the next unlock. Private windows don't do it.
+- **What:** `litewolf-backup.wolfvault`, and the one before as `litewolf-backup-previous.wolfvault`. Not more.
+  The new one is written next to them as a whole and read back before it takes its place. If the disk is
+  full or the stick is pulled out, the old one stays as it was.
+- **A second folder** is used while the first isn't there. Once the first is back, it gets the newest one.
+  A folder that isn't there is never made.
+- **Nothing of another vault is replaced**, nor a file that is no backup or is damaged: then yours is called
+  `litewolf-backup-2.wolfvault`, and so on. That also goes for two computers that went on from the same copy.
+  A restored vault goes on in the file that it is from if everything in that file is in it.
+- **If many logins are gone:** an empty vault is never saved. If fewer than half of the logins are left, the
+  backup from before stays until you press "Back up now".
+- **After a new recovery key** a new backup is made at once. The one that opens with the old key stays until
+  you have shown that you have the new one, and is then deleted.
+- If it failed for three days while there were changes, the passwords page says so at the top.
+
 - **Whoever has both has all your passwords.** Keep them in different places, best three: on paper or a USB
   stick, in a cloud drive or another password manager, and on another device.
 - **Don't leave the key file on this computer.** Only you can read it, but so can every program that runs in
@@ -144,7 +164,7 @@ An update stops the service, which locks the vault. Unlock it again; nothing is 
 ## For the curious
 
 - **The file** (`/var/lib/litewolf-vault/<uid>/vault`, or `vault` in LiteWolf's folder). The logins,
-  the recovery key and the dates of its last check and of the last copy are one piece, encrypted with XChaCha20-Poly1305 under a random 256-bit key, with a new random
+  the recovery key, the dates of its last check and of the last copy and a count of all changes are one piece, encrypted with XChaCha20-Poly1305 under a random 256-bit key, with a new random
   nonce for every write. Everything else in the file is covered by the same seal.
 - **That key** is in the file twice: wrapped under HKDF-SHA256 of Argon2id(master password) and
   the 256-bit secret of this computer, and wrapped under the 256-bit recovery key. A restored copy gets a

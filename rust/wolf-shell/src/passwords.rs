@@ -27,6 +27,9 @@ use crate::passwords_windows as engine;
 #[cfg(not(any(windows, target_os = "linux")))]
 use none as engine;
 
+#[path = "passwords_backup.rs"]
+mod backup;
+
 /// A login that was sent is offered for this long.
 const OFFER_FOR: Duration = Duration::from_secs(120);
 /// One that was made up is kept longer: filling in the rest of the form may take a while, and nobody
@@ -152,11 +155,12 @@ struct Prefs {
     symbols: bool,
     /// Lock after so many minutes without use. 0: only when LiteWolf closes.
     lock_minutes: u64,
+    backup: backup::Sync,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { offer: true, suggest: true, never: Vec::new(), length: 20, upper: true, digits: true, symbols: true, lock_minutes: 15 }
+        Prefs { offer: true, suggest: true, never: Vec::new(), length: 20, upper: true, digits: true, symbols: true, lock_minutes: 15, backup: Default::default() }
     }
 }
 
@@ -168,7 +172,12 @@ fn prefs() -> Prefs {
     kept().prefs.get_or_insert_with(|| std::fs::read(prefs_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()).clone()
 }
 
-fn set_prefs(p: Prefs) -> Result<(), Error> {
+/// One after the other: two may change different things at the same time.
+fn change_prefs(f: impl FnOnce(&mut Prefs)) -> Result<(), Error> {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    let _one = hold(&CHANGING);
+    let mut p = prefs();
+    f(&mut p);
     if !wl_demo::is_private() {
         wl_demo::write_atomic(&prefs_file(), &serde_json::to_vec_pretty(&p).unwrap_or_default())?;
     }
@@ -308,18 +317,46 @@ pub fn heard(win: u64, who: Option<Asker>, mut text: String, to: To) {
         "panel" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
             let (tab, origin) = (w.state.active, origin_of(&engine::shown(w, w.state.active)));
-            std::thread::spawn(move || answer(to, toolbar(&what, asked, tab, origin)));
+            std::thread::spawn(move || {
+                let done = toolbar(&what, asked, tab, origin);
+                if done.is_ok() {
+                    backup::done(&what);
+                }
+                answer(to, done)
+            });
+        }),
+        "backup_folder" => on_ui(move |wins| {
+            let Some(w) = wins.iter().find(|w| w.id == win).filter(|_| !wl_demo::is_private()) else { return answer(to, Err(Failure::new("private", "Do this in a normal window."))) };
+            let second = asked.yes("second");
+            engine::choose_file(w, Choose::Folder, move |folder| drop(std::thread::spawn(move || answer(to, folder.map_or(Ok(json!({ "none": true })), |f| backup::choose(second, f))))));
         }),
         "import_file" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
-            engine::choose_file(w, false, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_file)))));
+            engine::choose_file(w, Choose::Passwords, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_file)))));
         }),
         "restore_file" | "import_copy_file" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
-            engine::choose_file(w, true, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_copy)))));
+            engine::choose_file(w, Choose::Copy, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_copy)))));
         }),
-        _ => drop(std::thread::spawn(move || answer(to, page(&what, asked)))),
+        _ => drop(std::thread::spawn(move || {
+            let done = page(&what, asked);
+            if done.is_ok() {
+                backup::done(&what);
+            }
+            answer(to, done)
+        })),
     }
+}
+
+/// What kind of thing is chosen in the system's window for files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choose {
+    /// What another program exported.
+    Passwords,
+    /// An encrypted copy of a vault.
+    Copy,
+    /// For the backups.
+    Folder,
 }
 
 /// What was asked. Its texts may be passwords, and are wiped.
@@ -441,6 +478,8 @@ fn state() -> Answer {
     out["never"] = p.never.into();
     out["lock_minutes"] = p.lock_minutes.into();
     out["shortest"] = wl_vault::SHORTEST_MASTER.into();
+    out["backup_on"] = backup::is_on().into();
+    out["backup_news"] = backup::news().into();
     out["windows"] = cfg!(windows).into();
     Ok(out)
 }
@@ -472,21 +511,24 @@ fn page(what: &str, a: Asked) -> Answer {
     if let Some(what) = what.strip_prefix("import_") {
         return import(what, &a);
     }
+    if what.starts_with("backup") {
+        return backup::page(what, &a);
+    }
     if what == "settings" {
-        let mut p = prefs();
-        if let Some(on) = a.0["offer"].as_bool() {
-            p.offer = on;
-        }
-        if let Some(on) = a.0["suggest"].as_bool() {
-            p.suggest = on;
-        }
-        if let Some(m) = a.0["lock_minutes"].as_u64() {
-            p.lock_minutes = m.min(24 * 60);
-        }
-        if let Some(site) = a.0["forget_never"].as_str() {
-            p.never.retain(|s| s != site);
-        }
-        set_prefs(p)?;
+        change_prefs(|p| {
+            if let Some(on) = a.0["offer"].as_bool() {
+                p.offer = on;
+            }
+            if let Some(on) = a.0["suggest"].as_bool() {
+                p.suggest = on;
+            }
+            if let Some(m) = a.0["lock_minutes"].as_u64() {
+                p.lock_minutes = m.min(24 * 60);
+            }
+            if let Some(site) = a.0["forget_never"].as_str() {
+                p.never.retain(|s| s != site);
+            }
+        })?;
         return ok();
     }
     let v = vault()?;
@@ -598,7 +640,7 @@ fn generate(a: &Asked) -> Answer {
     let password = wl_vault::generate(p.length as usize, kinds)?;
     let out = json!({ "password": password.expose(), "length": p.length, "upper": p.upper, "digits": p.digits, "symbols": p.symbols });
     if a.yes("keep") {
-        let _ = set_prefs(p); // (a full disk is no reason to have no password)
+        let _ = change_prefs(|now| (now.length, now.upper, now.digits, now.symbols) = (p.length, p.upper, p.digits, p.symbols)); // (a full disk is no reason to have no password)
     }
     Ok(out)
 }
@@ -958,11 +1000,12 @@ fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
         "offer_never" => {
             let o = kept().offers.remove(&tab);
             if let Some(o) = o {
-                let (mut p, host) = (prefs(), host_of(&o.origin));
-                if !p.never.contains(&host) {
-                    p.never.push(host);
-                }
-                set_prefs(p)?;
+                let host = host_of(&o.origin);
+                change_prefs(|p| {
+                    if !p.never.contains(&host) {
+                        p.never.push(host);
+                    }
+                })?;
             }
             Ok(json!({ "ok": true }))
         }
@@ -1280,7 +1323,7 @@ mod none {
     }
     pub fn reply(_: To, _: Zeroizing<String>) {}
     pub fn copy(_: Secret, _: Duration) {}
-    pub fn choose_file(_: &Win, _copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+    pub fn choose_file(_: &Win, _: Choose, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
         done(None)
     }
     pub fn downloads() -> PathBuf {
@@ -1306,7 +1349,7 @@ mod tests {
         for (who, what, may) in [
             (Asker::Toolbar, "fill", true), (Asker::Page, "fill", false), (Asker::Toolbar, "show", false), (Asker::Toolbar, "export", false), (Asker::Page, "export", true),
             (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false), (Asker::Toolbar, "suggest", true), (Asker::Page, "suggest", false),
-            (Asker::Page, "show_recovery", true), (Asker::Page, "restore_file", true), (Asker::Import, "import_copy_file", true), (Asker::Import, "find_key", true), (Asker::Import, "show_recovery", false), (Asker::Import, "save_copy", false), (Asker::Toolbar, "show_recovery", false), (Asker::Toolbar, "read_qr", false), (Asker::Page, "import_copy", false),
+            (Asker::Page, "show_recovery", true), (Asker::Page, "restore_file", true), (Asker::Import, "import_copy_file", true), (Asker::Import, "find_key", true), (Asker::Import, "show_recovery", false), (Asker::Import, "save_copy", false), (Asker::Toolbar, "show_recovery", false), (Asker::Toolbar, "read_qr", false), (Asker::Page, "import_copy", false), (Asker::Page, "backup_now", true), (Asker::Import, "backup_folder", false), (Asker::Toolbar, "backup", false),
         ] {
             assert_eq!(may_ask(who, what), may, "{who:?} {what}");
         }

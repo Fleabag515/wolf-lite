@@ -124,6 +124,16 @@ impl Header {
         unwrap(&self.recovery_key(recovery)?, &self.about_recovery(), &self.recovery)
     }
 
+    /// Do both open with the same recovery key?
+    pub fn same_recovery(&self, other: &Header) -> bool {
+        self.id == other.id && self.recovery == other.recovery
+    }
+
+    /// Another one for each recovery key. Says nothing about it.
+    pub fn recovery_mark(&self) -> String {
+        hex(&self.recovery.nonce.0[..8])
+    }
+
     fn recovery_key(&self, recovery: &Key) -> Result<Key, Error> {
         crypto::derive(&self.id.0, recovery.bytes(), b"wolflite-vault recovery key")
     }
@@ -200,11 +210,23 @@ pub struct Inside {
     /// When the last copy to keep elsewhere was made, and the changes since then.
     pub copied: Option<u64>,
     pub changes: u64,
+    /// Every change there ever was, a new master password or recovery key too.
+    #[serde(default)]
+    pub edits: u64,
+    /// Random, and another one each time the vault goes on from an older state (restored from a
+    /// copy, say). Two files with the same one are an earlier and a later state of one vault.
+    #[serde(default)]
+    pub line: String,
 }
 
 impl Inside {
+    pub fn changed(&mut self, n: u64) {
+        self.changes += n;
+        self.edits += n;
+    }
+
     pub fn new(recovery: &Key) -> Self {
-        Self { logins: Vec::new(), recovery: crypto::recovery_to_text(recovery), key_checked: None, copied: None, changes: 0 }
+        Self { logins: Vec::new(), recovery: crypto::recovery_to_text(recovery), key_checked: None, copied: None, changes: 0, edits: 0, line: String::new() }
     }
 }
 

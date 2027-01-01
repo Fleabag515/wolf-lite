@@ -134,7 +134,7 @@ class LiteWolf:
         self.socket, self.n, self.log = socket, 0, open(self.dir + "/log", "w+")
         self.env = {k: v for k, v in os.environ.items() if k != "WOLFLITE_HIDDEN"}
         self.env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_DATA_DIR": self.dir + "/data", "XDG_RUNTIME_DIR": self.dir + "/run", "HOME": self.dir + "/home", "XDG_CONFIG_HOME": self.dir + "/home/.config",
-                     "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts", "WOLFLITE_TEST_FILL_WAIT": "700", "WOLFLITE_TEST_FILE": self.dir + "/" + file, "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
+                     "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts", "WOLFLITE_TEST_FILL_WAIT": "700", "WOLFLITE_TEST_FILE": self.dir + "/" + file, "WOLFLITE_TEST_FOLDER": self.dir + "/folder", "WOLFLITE_TEST_BACKUP_WAIT": "1500", "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
                      "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"}
         if socket:
             self.env["WOLFLITE_TEST_VAULT"] = socket
@@ -725,12 +725,96 @@ def many_more(w, how):
     w.press("Choose a file", "tab", "#pw")
     w.see("12 logins found")
     w.press("Store", "tab", "#pw")
-    check(f"{how}: after an import, a copy is suggested", w.see("12 logins added") and w.see("Now save an encrypted copy"))
+    check(f"{how}: after an import, a backup folder is suggested, or a copy", w.see("12 logins added") and w.see("Choose a backup folder") and w.see("Save a single copy"))
     w.shot("kit-6-after-import")
     w.page("document.querySelector('a[href=\"/passwords#recovery\"]').click()")
     check(f"{how}: and the older copy is said to be too old", w.see("Your last encrypted copy is from") and w.see("changes since."), w.page("return document.body.innerText"))
     w.page("scrollTo(0, 0)")
     w.shot("kit-7-reminder-old-copy")
+
+
+def backing_up(w, how, recovery):
+    """Backup sync: into a folder by itself, into the second one while the first is away, and back."""
+    first, second = (w.dir + "/" + d for d in ("stick", "cloud"))
+    name, before = "litewolf-backup.wolfvault", "litewolf-backup-previous.wolfvault"
+    os.mkdir(first), os.mkdir(second)
+    choose = lambda folder: open(w.dir + "/folder", "w").write(folder)
+    there = lambda folder: sorted(os.listdir(folder))
+    data = lambda folder: open(f"{folder}/{name}", "rb").read() if name in os.listdir(folder) else b""
+    says = lambda text: until(lambda: text in w.page("return (document.getElementById('sync-says') || {}).innerText || ''"), 15)
+    at = lambda: w.page("document.getElementById('backup').scrollIntoView({ block: 'center' })")
+    logins = lambda: w.ask("recovery")["logins"]
+
+    def press(text, label=""):
+        w.page(f"[...document.querySelectorAll('#backup button')].find((b) => {json.dumps(label)} ? b.getAttribute('aria-label') === {json.dumps(label)} : b.textContent === {json.dumps(text)}).click()")
+
+    at()
+    w.shot("sync-1-before")
+    open(first + "/" + name, "wb").write(b"something else")  # (not ours: it stays)
+    choose(first)
+    press("Choose a folder")
+    check(f"{how}: a backup folder gets one at once, next to what isn't ours", says("Saved today") and says("litewolf-backup-2.wolfvault") and there(first) == ["litewolf-backup-2.wolfvault", name] and data(first) == b"something else", there(first))
+    shutil.rmtree(first), os.mkdir(first)
+    w.ask("add", title="New one", urls=["https://new.test"], username="ann", password="Made-Up-App")
+    check(f"{how}: a change is backed up by itself", until(lambda: there(first) == [name], 15), there(first))
+    check(f"{how}: with nothing readable in it, and for you only", os.stat(f"{first}/{name}").st_mode & 0o77 == 0 and not any(t.encode() in data(first) for t in SECRETS + [recovery, "New one", "ann"]))
+    check(f"{how}: no reminder any more", w.page("return !document.getElementById('remind')") == "true")
+    choose(second)
+    press("", "Choose a second folder")
+    until(lambda: w.page("return String(document.querySelectorAll('#backup .list-row').length)") == "5", 5)
+    at()
+    w.shot("sync-2-on")
+    old = data(first)
+    os.rename(first, first + "-away")
+    w.ask("add", title="New two", urls=["https://two.test"], username="ann", password="Made-Up-App")
+    check(f"{how}: while the folder is away, the second one gets it, and that is said", until(lambda: there(second) == [name], 15) and says("The first folder isn\u2019t there. Saved to the second folder"), w.page("return document.getElementById('sync-says').innerText"))
+    check(f"{how}: and the first one isn't made", not os.path.exists(first))
+    at()
+    w.shot("sync-3-second")
+    os.rename(first + "-away", first)
+    check(f"{how}: once it is back, it gets the newest too, and keeps the one before", until(lambda: there(first) == [before, name], 15) and open(f"{first}/{before}", "rb").read() == old and says("Saved today"), there(first))
+    kept = [data(first), data(second)]
+    for d in (first, second):
+        os.rename(d, d + "-away")
+    w.ask("add", title="New three", urls=["https://three.test"], username="ann", password="Made-Up-App")
+    check(f"{how}: with both away, the page says since when", says("Not saved since"), w.page("return document.getElementById('sync-says').innerText"))
+    at()
+    w.shot("sync-4-failed")
+    press("Back up now")
+    for d in (first, second):
+        os.rename(d + "-away", d)
+    until(lambda: data(first) != kept[0], 15)
+    w.ask("backup_every", every="off")
+    newest = data(first)
+    w.ask("update", id=w.ask("list", filter="New three")["logins"][0]["id"], notes="later")
+    time.sleep(3)
+    check(f"{how}: switched off, it does nothing by itself", data(first) == newest and data(second) == kept[1])
+    press("Back up now")
+    check(f"{how}: but by hand", until(lambda: data(first) != newest, 15))
+
+    # Everything is lost but this folder and the key.
+    choose("")
+    n, chosen = logins(), "restore.wolfvault"
+    b = LiteWolf(file=chosen)
+    try:
+        b.own("/passwords")
+        b.see("Create the vault")
+        shutil.copy(f"{first}/{name}", b.dir + "/" + chosen)
+        b.press("Restore from an encrypted copy", "tab", "#view")
+        b.press("Choose the file", "tab", "#view")
+        b.see(chosen)
+        b.page(f"document.getElementById('whole').value = {json.dumps(recovery)}; document.querySelectorAll('input[type=password]').forEach((i) => i.value = 'words for the new one'); document.querySelector('form').requestSubmit()")
+        check(f"{how}: the backup and the key bring all back on a new computer", b.see("New three", 60) and b.ask("recovery").get("logins") == n, b.ask("recovery"))
+        open(b.dir + "/folder", "w").write(first)
+        b.page("document.querySelector('#backup button').click()")
+        check(f"{how}: which goes on in the same folder, with the same file", until(lambda: open(f"{first}/{before}", "rb").read() == open(b.dir + "/" + chosen, "rb").read(), 15) and there(first) == [before, name], there(first))
+        b.page("document.querySelector('#backup a').click()")
+        check(f"{how}: 'Restore from a backup' leads to the import with the copy", b.see("Choose your backup") and b.page("return location.pathname") == "/import")
+        b.shot("sync-5-restore")
+        b.close()
+    finally:
+        b.end()
+    w.ask("backup_every", every="change")
 
 
 def the_rest(w, how, recovery):
@@ -825,6 +909,7 @@ def in_process():
         private(w, "alone")
         importing(w, "alone")
         many_more(w, "alone")
+        backing_up(w, "alone", recovery)
         the_rest(w, "alone", recovery)
         damaged(w, "alone")
     finally:

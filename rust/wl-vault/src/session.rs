@@ -57,12 +57,17 @@ pub struct Session {
     key: Option<Key>,
     /// The inside of the file is broken, which only shows when it is unlocked.
     damaged: bool,
+    /// It went back to the backup, which shows in the file once it is unlocked.
+    went_back: bool,
+    /// What the last copy had put in the place of: when the one before was made, and the changes
+    /// since.
+    before_copy: (Option<u64>, u64),
 }
 
 impl Session {
     pub fn new(folder: PathBuf, device: Arc<Device>, protection: Protection, reveals: Arc<Reveals>) -> Self {
         let folder = Folder::new(folder);
-        Self { folder, device, protection, reveals, kdf: Kdf::STANDARD, key: None, damaged: false }
+        Self { folder, device, protection, reveals, kdf: Kdf::STANDARD, key: None, damaged: false, went_back: false, before_copy: (None, 0) }
     }
 
     pub fn unlocked(&self) -> bool {
@@ -101,18 +106,18 @@ impl Session {
                 let entry = entry(login)?;
                 let id = entry.id.clone();
                 inside.logins.push(entry);
-                inside.changes += 1;
+                inside.changed(1);
                 Ok(id)
             })?),
             R::Update { id, change } => self.edit(|inside| {
                 update(find(&mut inside.logins, &id)?, change);
-                inside.changes += 1;
+                inside.changed(1);
                 Ok(Answer::Done)
             })?,
             R::Delete { id } => self.edit(|inside| {
                 find(&mut inside.logins, &id)?;
                 inside.logins.retain(|e| e.id != id);
-                inside.changes += 1;
+                inside.changed(1);
                 Ok(Answer::Done)
             })?,
             R::Import { logins: new, on_conflict } => {
@@ -120,15 +125,17 @@ impl Session {
                     let before = inside.logins.clone();
                     let done = import(&mut inside.logins, new, on_conflict)?;
                     let same = before.iter().zip(&inside.logins).filter(|(a, b)| a == b).count();
-                    inside.changes += (inside.logins.len() - same) as u64;
+                    inside.changed((inside.logins.len() - same) as u64);
                     Ok(done)
                 })?)
             }
             R::Export { master } => Answer::Export(self.export(&master)?),
             R::Recovery => {
-                let (_, i) = self.inside()?;
-                let (key_checked, copied, changes) = (i.key_checked, i.copied, i.changes);
-                Answer::Recovery(Recovery { key_checked, copied, changes, logins: i.logins.len() })
+                let (sealed, i) = self.inside()?;
+                let (key_checked, copied, changes, logins) = (i.key_checked, i.copied, i.changes, i.logins.len());
+                let state = format!("{}-{}-{}", format::hex(&sealed.header.id.0), i.line, i.edits);
+                let key_state = format!("{}-{}", sealed.header.recovery_mark(), key_checked.is_some());
+                Answer::Recovery(Recovery { key_checked, copied, changes, logins, state, key_state })
             }
             R::ShowRecoveryKey { master } => {
                 self.key.as_ref().ok_or(Error::Locked)?;
@@ -137,10 +144,15 @@ impl Session {
             }
             R::CheckRecoveryKey { key } => Answer::Right(self.check_recovery_key(&key)?),
             R::Copy => Answer::Copy(Copy(self.copy()?)),
-            R::CopyLost => self.edit(|inside| {
-                inside.copied = None;
-                Ok(Answer::Done)
-            })?,
+            R::CopyLost => {
+                let (copied, changes) = std::mem::take(&mut self.before_copy);
+                self.edit(|inside| {
+                    inside.copied = copied;
+                    inside.changes += changes;
+                    Ok(Answer::Done)
+                })?
+            }
+            R::Compare { copy } => Answer::Compared(self.compare(&copy.0)?),
             R::Restore { copy, key, new_master } => self.restore(&copy.0, &key, &new_master)?,
         })
     }
@@ -166,7 +178,7 @@ impl Session {
         }
         let (vault, recovery) = (Key::random()?, Key::random()?);
         let header = Header::new(self.kdf, master, &self.device.secrets[0], &recovery, &vault)?;
-        self.folder.write(&locked, &format::file(&header, &vault, &Inside::new(&recovery))?)?;
+        self.folder.write(&locked, &format::file(&header, &vault, &Inside { line: line()?, ..Inside::new(&recovery) })?)?;
         self.key = Some(vault);
         Ok(crypto::recovery_to_text(&recovery))
     }
@@ -189,7 +201,16 @@ impl Session {
 
     /// Right after unlocking: can the logins be read?
     fn look_inside(&mut self) -> Result<Answer, Error> {
-        self.inside().map(|_| Answer::Done)
+        self.inside()?;
+        if self.went_back {
+            let line = line()?;
+            self.edit(|inside| {
+                inside.line = line;
+                Ok(())
+            })?;
+            self.went_back = false;
+        }
+        Ok(Answer::Done)
     }
 
     fn unlock_with_recovery(&mut self, key: &Secret, new_master: &Secret) -> Result<Answer, Error> {
@@ -225,7 +246,8 @@ impl Session {
         let locked = self.folder.lock()?;
         // (Nobody has shown yet that they have it, and no copy opens with it.)
         self.new_header(locked, |header, inside, _, _, vault| {
-            *inside = Inside { logins: std::mem::take(&mut inside.logins), ..Inside::new(&recovery) };
+            let (logins, line) = (std::mem::take(&mut inside.logins), std::mem::take(&mut inside.line));
+            *inside = Inside { logins, line, edits: inside.edits, ..Inside::new(&recovery) };
             header.set_recovery(&recovery, vault)
         })?;
         Ok(Answer::RecoveryKey(crypto::recovery_to_text(&recovery)))
@@ -249,10 +271,31 @@ impl Session {
         self.key.as_ref().ok_or(Error::Locked)?;
         let locked = self.folder.lock()?;
         let (sealed, mut inside) = self.inside()?;
+        let before = (inside.copied, inside.changes);
         (inside.copied, inside.changes) = (Some(now().as_secs()), 0);
         let file = format::file(&sealed.header, self.key.as_ref().ok_or(Error::Locked)?, &inside)?;
         self.folder.write(&locked, &file)?;
+        self.before_copy = before;
         Ok(file)
+    }
+
+    fn compare(&mut self, file: &[u8]) -> Result<Compared, Error> {
+        let (ours, now) = self.inside()?;
+        let Ok(theirs) = Sealed::parse(file) else { return Ok(Compared::default()) };
+        if theirs.header.id != ours.header.id {
+            return Ok(Compared::default());
+        }
+        let Ok(old) = theirs.inside(self.key.as_ref().ok_or(Error::Locked)?) else { return Ok(Compared::default()) };
+        let known: HashMap<&str, &Entry> = now.logins.iter().map(|e| (&e.id[..], e)).collect();
+        let same_line = !now.line.is_empty() && old.line == now.line;
+        Ok(Compared {
+            same_vault: true,
+            earlier: same_line && old.edits <= now.edits,
+            contained: old.logins.iter().all(|e| known.get(&e.id[..]).is_some_and(|n| *n == e || n.changed > e.changed)),
+            up_to_date: same_line && old.edits == now.edits,
+            same_key: theirs.header.same_recovery(&ours.header),
+            logins: old.logins.len(),
+        })
     }
 
     fn restore(&mut self, copy: &[u8], key: &Secret, new_master: &Secret) -> Result<Answer, Error> {
@@ -276,6 +319,7 @@ impl Session {
         // (With our own numbers, whatever the file says.)
         header.set_master(self.kdf, new_master, &self.device.secrets[0], &vault)?;
         inside.key_checked = Some(now().as_secs());
+        inside.line = line()?;
         let file = format::file(&header, &vault, &inside)?;
         match broken {
             true => self.folder.replace(&locked, &file)?,
@@ -306,6 +350,7 @@ impl Session {
         let (mut sealed, mut inside) = self.inside()?;
         let vault = self.key.as_ref().ok_or(Error::Locked)?;
         change(&mut sealed.header, &mut inside, &self.device.secrets[0], self.kdf, vault)?;
+        inside.edits += 1; // (no change to the logins, but a file that opens in another way)
         self.folder.write_both(&locked, &format::file(&sealed.header, vault, &inside)?)
     }
 
@@ -315,6 +360,7 @@ impl Session {
         }
         let locked = self.folder.lock()?;
         self.folder.use_backup(&locked)?;
+        self.went_back = true;
         self.key = None;
         self.damaged = false;
         Ok(Answer::Done)
@@ -447,6 +493,11 @@ pub fn looks_like_copy(file: &[u8]) -> Result<(), Error> {
 pub fn recovery_key_in(text: &str) -> Option<Secret> {
     let key = |t: &str| crypto::recovery_from_text(&Secret::new(t)).ok().map(|k| crypto::recovery_to_text(&k));
     key(text).or_else(|| text.lines().find_map(key))
+}
+
+/// See [`Inside::line`].
+fn line() -> Result<String, Error> {
+    Ok(format::hex(&crypto::random::<8>()?))
 }
 
 fn good_master(master: &Secret) -> Result<(), Error> {

@@ -21,7 +21,7 @@ use wl_vault::Secret;
 use wry::WebViewExtWindows;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::passwords::{self, To};
+use crate::passwords::{self, Choose, To};
 use crate::{own_page, TabEntry, Win};
 
 /// How a message to the vault begins (wlVault in api.js).
@@ -266,20 +266,31 @@ pub fn copy(text: Secret, keep: Duration) {
 
 // ---- files, and the screen
 
-/// `copy`: an encrypted copy of a vault, and not what another program exported.
-pub fn choose_file(w: &Win, copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+pub fn choose_file(w: &Win, what: Choose, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-    use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
     let owner = w.window.hwnd();
     std::thread::spawn(move || {
         let file = unsafe {
             let here = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
             let chosen = (|| {
                 let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-                let kind = if copy { COMDLG_FILTERSPEC { pszName: w!("Encrypted copies"), pszSpec: w!("*.wolfvault") } } else { COMDLG_FILTERSPEC { pszName: w!("Exported passwords"), pszSpec: w!("*.csv;*.json;*.zip") } };
-                d.SetTitle(if copy { w!("Your encrypted copy") } else { w!("The file with your passwords") })?;
-                d.SetFileTypes(&[kind, COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") }])?;
+                let kinds = |name, spec| [COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }, COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") }];
+                match what {
+                    Choose::Copy => {
+                        d.SetTitle(w!("Your encrypted copy"))?;
+                        d.SetFileTypes(&kinds(w!("Encrypted copies"), w!("*.wolfvault")))?;
+                    }
+                    Choose::Passwords => {
+                        d.SetTitle(w!("The file with your passwords"))?;
+                        d.SetFileTypes(&kinds(w!("Exported passwords"), w!("*.csv;*.json;*.zip;*.txt")))?;
+                    }
+                    Choose::Folder => {
+                        d.SetTitle(w!("A folder for your backups"))?;
+                        d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+                    }
+                }
                 d.Show(HWND(owner as _))?;
                 let name = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
                 let text = name.to_string();

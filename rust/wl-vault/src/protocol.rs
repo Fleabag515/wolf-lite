@@ -38,6 +38,7 @@ pub enum Request {
     CheckRecoveryKey { key: Secret },
     Copy,
     CopyLost,
+    Compare { copy: Copy },
     Restore { copy: Copy, key: Secret, new_master: Secret },
 }
 
@@ -57,6 +58,7 @@ pub enum Answer {
     Recovery(Recovery),
     Right(bool),
     Copy(Copy),
+    Compared(Compared),
 }
 
 pub fn send<T: Serialize>(mut to: impl Write, what: &T) -> io::Result<()> {
