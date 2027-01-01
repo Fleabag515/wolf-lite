@@ -33,6 +33,8 @@ mod resize_edges;
 mod resize_edges_linux;
 #[cfg(windows)]
 mod overlay;
+#[cfg(target_os = "linux")]
+mod overlay_linux;
 #[cfg(windows)]
 mod start_menu;
 #[cfg(windows)]
@@ -88,8 +90,8 @@ fn be_slow_for_a_test() {
 
 /// Default chrome webview height in logical px: tab strip (40) + toolbar (44).
 /// Must match --strip-h + --bar-h in assets/chrome.html. Scaled by the
-/// window DPI factor in apply_layout; the extensions shelf can grow it at
-/// runtime via /api/window/chrome?h=N.
+/// window DPI factor in apply_layout; the bookmarks bar makes it taller, via
+/// /api/window/chrome?h=N. (What drops down from it lies over the page: ChromeOverlay.)
 const CHROME_HEIGHT: u32 = 84;
 /// The bookmarks bar under it: --marks-h in the same file.
 const MARKS_HEIGHT: u32 = 34;
@@ -1075,6 +1077,8 @@ impl Win {
             overlay: None,
             overlay_h: 0,
             #[cfg(target_os = "linux")]
+            shape: Default::default(),
+            #[cfg(target_os = "linux")]
             find: None,
             #[cfg(windows)]
             edges: 0,
@@ -1171,6 +1175,7 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
     #[cfg(target_os = "linux")]
     {
         drag_linux::install(&chrome);
+        overlay_linux::install(&chrome, &state.shape);
         if tor {
             blocking_linux::ask_only_tor(&chrome);
         }
@@ -1605,11 +1610,15 @@ struct ShellState {
     fullscreen: Option<u64>,
     /// Whether the window was maximized when the page went fullscreen.
     fullscreen_from_maximized: bool,
-    /// The address bar's suggestions panel (x, y, w, h in logical px), while open.
+    /// What the toolbar lays over the page (x, y, w, h in logical px), while open: the
+    /// address bar's suggestions, a bookmark folder or another drop-down.
     overlay: Option<[u32; 4]>,
     /// How tall the toolbar's webview has grown for the panel since it opened (logical
     /// px). It only grows while the panel is open, so typing doesn't resize it each time.
     overlay_h: u32,
+    /// The part of the toolbar's webview that can be seen, and takes the mouse.
+    #[cfg(target_os = "linux")]
+    shape: overlay_linux::Shape,
     /// The bar for searching in a page, and the tab it is for.
     #[cfg(target_os = "linux")]
     find: Option<(u64, find_linux::Bar)>,
@@ -2094,29 +2103,18 @@ fn apply_layout(
     }
     let px = |v: u32| (v as f64 * scale).round() as i32;
     let chrome_px = px(state.chrome_h) as u32;
-    // The address bar's suggestions panel. Windows: the toolbar's webview grows over the
-    // page, clipped to the toolbar and the panel (see overlay.rs). Elsewhere it pushes
-    // the page down while it is open.
-    let panel = state.overlay.map(|[x, y, w, h]| [px(x), px(y), px(w), px(h)]);
+    // What drops down from the toolbar lies over the page, which keeps its size: the toolbar's
+    // webview grows over it, clipped to the toolbar and the panel (overlay.rs, overlay_linux.rs).
+    let view_h = (px(state.overlay_h) as u32).max(chrome_px).min(size.height);
+    place(&state.container, chrome, 0, 0, size.width, view_h, scale);
     #[cfg(windows)]
-    {
-        let view_h = (px(state.overlay_h) as u32).max(chrome_px).min(size.height);
-        place(&state.container, chrome, 0, 0, size.width, view_h, scale);
-        if panel.is_some() || state.overlay_h > 0 {
-            let shape = panel.map(|[x, y, w, h]| {
-                let r = windows::Win32::Foundation::RECT { left: x, top: y, right: x + w, bottom: y + h };
-                (size.width as i32, chrome_px as i32, r, px(12))
-            });
-            overlay::clip(chrome, shape);
-        }
+    if let Some(panel) = state.overlay {
+        let [x, y, w, h] = panel.map(px);
+        let r = windows::Win32::Foundation::RECT { left: x, top: y, right: x + w, bottom: y + h };
+        overlay::clip(chrome, Some((size.width as i32, chrome_px as i32, r, px(12))));
     }
-    #[cfg(not(windows))]
-    let chrome_px = match panel {
-        Some([_, y, _, h]) => chrome_px.max((y + h) as u32),
-        None => chrome_px,
-    };
-    #[cfg(not(windows))]
-    place(&state.container, chrome, 0, 0, size.width, chrome_px, scale);
+    #[cfg(target_os = "linux")]
+    overlay_linux::clip(chrome, &state.shape, state.overlay.map(|panel| (state.chrome_h, panel)));
     let height = size.height.saturating_sub(chrome_px);
     let (left_w, right_w) = match state.split_right {
         Some(_) => (size.width / 2, size.width - size.width / 2),

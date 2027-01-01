@@ -153,7 +153,7 @@ Two tabs side by side, from the split button in the toolbar. Click it again to g
 
 - **Video ads never start, and videos start at once.** WolfLite asks YouTube for each video's data without ads. If ad data comes anyway, WolfLite removes it before YouTube's player reads it, and an ad that still plays is skipped.
 - **Sponsored videos, search ads, banners and promos are hidden**, with no gaps left in the grid.
-- **Sponsor segments** inside videos (sponsor reads, self-promotion, intros and more) are skipped with SponsorBlock.
+- **Sponsor segments** inside videos are skipped with SponsorBlock. Self-promotion, intros and more can be skipped too, if you turn that on in Settings.
 - **No "Ad blockers are not allowed" popup.** YouTube plants made-up ad data in its pages and checks whether something removes it. WolfLite leaves that alone and only touches a video's real data. If YouTube shows the message anyway, WolfLite closes it and your video keeps playing.
 
 YouTube changes how it delivers ads, and how it spots ad blockers, from time to time, so this may need a WolfLite update when it does. If YouTube stops honoring the no-ads request, WolfLite notices and falls back by itself: ads stay removed, but videos take a few seconds longer to start until an update. Ad removal is WolfLite's own code, not uBlock Origin's, though how YouTube behaves was partly learned from uBlock Origin's public rules.

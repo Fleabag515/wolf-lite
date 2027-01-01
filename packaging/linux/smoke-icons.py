@@ -255,11 +255,18 @@ SPOT = "16x16+0+0"  # where the icon of the second tab is
 
 
 def shown():
-    """The colour of that icon; "" if it has none: the globe."""
+    """The colour of that icon; "" if it has none: the globe or the wolf."""
     px = look(SPOT, "-depth", "8", "rgb:-")
     r, g, b = px[24 * 16 + 24:24 * 16 + 27] or (0, 0, 0)
     return {k: n for n, k in {"red": (1, 0, 0), "green": (0, 1, 0), "blue": (0, 0, 1), "yellow": (1, 1, 0), "magenta": (1, 0, 1), "cyan": (0, 1, 1)}.items()}.get(
         tuple(int(c > (max(r, g, b) + min(r, g, b)) / 2) for c in (r, g, b)), "") if max(r, g, b) - min(r, g, b) > 90 else ""
+
+
+def grey_wolf():
+    """Is the wolf in one colour there? (Where its cheek is, the globe is empty.)"""
+    px = look(SPOT, "-depth", "8", "rgb:-")
+    cheek, outside = px[3 * (6 * 16 + 4):][:3], px[3 * (15 * 16):][:3]
+    return shown() == "" and len(cheek) == 3 and max(cheek) - min(cheek) < 40 and abs(cheek[1] - outside[1]) > 60
 
 
 def sites_list():
@@ -301,10 +308,12 @@ try:
         check(what, showing(W + path, color), (shown(), app.icons(t)))
         shot(path[1:])
     showing(W + "/png", "green")
-    check("nothing there at all: the globe", showing(named("none") + "/gone", "") and (named("none").split("//")[1], "/favicon.ico") in asked, shown())
+    check("nothing there at all: the wolf, in one colour", showing(named("none") + "/gone", "") and (named("none").split("//")[1], "/favicon.ico") in asked, shown())
     time.sleep(1)
-    check("... and it stays", shown() == "" and boxes(MAGENTA) is not None)
-    shot("globe")
+    check("... and it stays", until(grey_wolf, 5) and boxes(MAGENTA) is not None)
+    shot("wolf")
+    app.go(t, "wolf://localhost/about")
+    check("... and not on WolfLite's own pages", until(lambda: app.tab(t).get("url") == "wolf://localhost/about", 5) and until(lambda: not grey_wolf(), 5))
     check("a page's icon before it changes", showing(W + "/swap", "green", 3.5), shown())
     check("... and after", until(lambda: shown() == "cyan", 12), (shown(), app.icons(t)))
     check("an app that goes to another view", showing(W + "/app", "green", 3.5) and until(lambda: app.tab(t).get("url") == W + "/app/next" and shown() == "yellow", 12), (shown(), app.tab(t)))
@@ -349,7 +358,7 @@ try:
         shot("encrypted")
         check("... to an unencrypted one: /favicon.ico instead", showing(S + "/leads-down", "magenta"), (shown(), asked[-3:]))
         away = f"leads-away.localhost:{SECURE}"
-        check("... and if that redirects to one as well: the globe", showing(f"https://{away}/leads-down", "") and until(lambda: (away, "/favicon.ico") in asked, 5), (shown(), asked[-3:]))
+        check("... and if that redirects to one as well: none", showing(f"https://{away}/leads-down", "") and until(lambda: (away, "/favicon.ico") in asked, 5), (shown(), asked[-3:]))
         time.sleep(2)
         check("... and nothing unencrypted was asked for", len([p for h, p in asked if h == away and p.startswith("/redirect")]) == 1 and not [a for a in asked if str(OTHER) in a[0] and "plain" not in a[1]], [a for a in asked if str(OTHER) in a[0]])
 
