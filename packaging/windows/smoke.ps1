@@ -646,7 +646,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
 
         # Logging in with another password: it is offered, and saved after the click only
         $null = Get-Value $there 'document.querySelector("[name=user]").value = "ben"; document.querySelector("[name=pass]").value = "Made-Up-Two"; document.forms[0].requestSubmit()'
-        $offer = Wait-Until 15 { (Get-Value $toolbar 'const o = document.getElementById("passoffer"); o.hidden ? "" : o.innerText') -match 'Save this password' }
+        $offer = Wait-Until 15 { (Get-Value $toolbar 'document.getElementById("passoffer").hidden ? "" : document.getElementById("passoffer").innerText') -match 'Save this password' }
         Check 'after a login, saving is offered' $offer "$(Get-Value $there 'document.title')"
         Check 'and nothing is saved yet' ((Ask-Vault $mine 'list' "{ filter: 'ben' }") -eq '{"logins":[]}')
         $null = Get-Value $toolbar 'document.querySelector("#passoffer form").requestSubmit()'
