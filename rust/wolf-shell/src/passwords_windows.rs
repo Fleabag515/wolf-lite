@@ -172,7 +172,7 @@ pub fn shown(w: &Win, tab: u64) -> String {
 /// For a tab: what its own pages ask, and what login.js notices in websites.
 pub fn hear_logins(webview: &wry::WebView, win: u64, tab: u64) {
     hear(webview, win, false);
-    let Some(core) = core(webview).filter(|_| !wl_demo::is_private()) else { return };
+    let Some(core) = core(webview) else { return };
     let watch = move |core: Option<ICoreWebView2>| {
         let Some(core) = core else { return };
         let Some(js) = passwords::watcher(&source(&core), SEND) else { return };

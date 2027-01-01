@@ -29,6 +29,10 @@ use none as engine;
 
 /// A login that was sent is offered for this long.
 const OFFER_FOR: Duration = Duration::from_secs(120);
+/// One that was made up is kept longer: filling in the rest of the form may take a while, and nobody
+/// knows it. Once it is offered, it stays for this long.
+const MADE_FOR: Duration = Duration::from_secs(60 * 60);
+const MADE_OFFER_FOR: Duration = Duration::from_secs(10 * 60);
 /// The name given on one page belongs to the password on the next one for this long.
 const NAME_FOR: Duration = Duration::from_secs(300);
 /// What was read for an import is forgotten after this.
@@ -79,6 +83,8 @@ struct Kept {
     /// By tab. What was sent, and whether the page has moved on from it.
     offers: HashMap<u64, Offer>,
     names: HashMap<u64, (String, String, Instant)>,
+    /// The page in the tab has the cursor in a field for a new password.
+    fresh: HashMap<u64, Fresh>,
     /// The origins of the page that is in a tab, and of the one before.
     at: HashMap<u64, [String; 2]>,
     import: Option<Import>,
@@ -93,6 +99,29 @@ struct Offer {
     password: Secret,
     sent: Instant,
     ready: bool,
+    /// Made up by WolfLite.
+    made: bool,
+}
+
+impl Offer {
+    fn lasts(&self) -> Duration {
+        match (self.made, self.ready) {
+            (false, _) => OFFER_FOR,
+            (true, false) => MADE_FOR,
+            (true, true) => MADE_OFFER_FOR,
+        }
+    }
+    fn is_over(&self) -> bool {
+        self.sent.elapsed() >= self.lasts()
+    }
+}
+
+struct Fresh {
+    origin: String,
+    /// For an account that is there already.
+    change: bool,
+    /// Not on this page any more: it was used, or closed.
+    closed: bool,
 }
 
 struct Import {
@@ -113,14 +142,21 @@ fn kept() -> MutexGuard<'static, Kept> {
 struct Prefs {
     /// Offer to save what you log in with.
     offer: bool,
+    /// Suggest a password where a new one is wanted.
+    suggest: bool,
     never: Vec<String>,
+    /// What is made up: how long, and with what in it besides small letters.
+    length: u64,
+    upper: bool,
+    digits: bool,
+    symbols: bool,
     /// Lock after so many minutes without use. 0: only when WolfLite closes.
     lock_minutes: u64,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { offer: true, never: Vec::new(), lock_minutes: 15 }
+        Prefs { offer: true, suggest: true, never: Vec::new(), length: 20, upper: true, digits: true, symbols: true, lock_minutes: 15 }
     }
 }
 
@@ -200,7 +236,7 @@ fn keep_watch() {
         last = SystemTime::now();
         let most = Duration::from_secs(prefs().lock_minutes * 60);
         let mut k = kept();
-        k.offers.retain(|_, o| o.sent.elapsed() < OFFER_FOR);
+        k.offers.retain(|_, o| !o.is_over());
         k.names.retain(|_, n| n.2.elapsed() < NAME_FOR);
         k.import.take_if(|i| i.read.elapsed() > IMPORT_FOR);
         let idle = !most.is_zero() && k.used.is_some_and(|t| t.elapsed() > most);
@@ -247,7 +283,7 @@ pub fn asker(toolbar: bool, path: Option<&str>) -> Option<Asker> {
 fn may_ask(who: Asker, what: &str) -> bool {
     match what {
         "state" | "unlock" => true,
-        "panel" | "fill" | "fill_new" | "offer" | "offer_save" | "offer_never" | "offer_drop" => who == Asker::Toolbar,
+        "panel" | "fill" | "fill_new" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" => who == Asker::Toolbar,
         "copy" | "copy_text" | "generate" => who != Asker::Import,
         "find_key" | "read_qr" => who != Asker::Toolbar,
         _ if what.starts_with("import_") => who == Asker::Import,
@@ -269,7 +305,7 @@ pub fn heard(win: u64, who: Option<Asker>, mut text: String, to: To) {
     let asked = Asked(asked);
     match &what[..] {
         "fill" | "fill_new" => on_ui(move |wins| fill(wins, win, asked, to)),
-        "panel" | "offer" | "offer_save" | "offer_never" | "offer_drop" => on_ui(move |wins| {
+        "panel" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
             let (tab, origin) = (w.state.active, origin_of(&engine::shown(w, w.state.active)));
             std::thread::spawn(move || answer(to, toolbar(&what, asked, tab, origin)));
@@ -401,6 +437,7 @@ fn state() -> Answer {
     out["old_vault"] = (out["protection"] == "service" && own_folder().join("vault").exists()).into();
     out["private"] = wl_demo::is_private().into();
     out["offer"] = p.offer.into();
+    out["suggest"] = p.suggest.into();
     out["never"] = p.never.into();
     out["lock_minutes"] = p.lock_minutes.into();
     out["shortest"] = wl_vault::SHORTEST_MASTER.into();
@@ -439,6 +476,9 @@ fn page(what: &str, a: Asked) -> Answer {
         let mut p = prefs();
         if let Some(on) = a.0["offer"].as_bool() {
             p.offer = on;
+        }
+        if let Some(on) = a.0["suggest"].as_bool() {
+            p.suggest = on;
         }
         if let Some(m) = a.0["lock_minutes"].as_u64() {
             p.lock_minutes = m.min(24 * 60);
@@ -547,10 +587,20 @@ fn check_totp(a: &Asked) -> Result<(), Failure> {
     Err(Failure::new("totp", "This is not a key for one-time codes. It is the long text a site shows next to the picture to scan, or an address that begins with otpauth://totp."))
 }
 
+/// With what was chosen last, as far as nothing else is asked for. `keep`: that is chosen now.
 fn generate(a: &Asked) -> Answer {
-    let on = |name: &str| a.0[name].as_bool().unwrap_or(true);
-    let kinds = Kinds { lower: on("lower"), upper: on("upper"), digits: on("digits"), symbols: on("symbols") };
-    Ok(json!({ "password": wl_vault::generate(a.0["length"].as_u64().unwrap_or(20) as usize, kinds)?.expose() }))
+    let mut p = prefs();
+    p.length = a.0["length"].as_u64().unwrap_or(p.length).clamp(8, 64);
+    for (name, on) in [("upper", &mut p.upper), ("digits", &mut p.digits), ("symbols", &mut p.symbols)] {
+        *on = a.0[name].as_bool().unwrap_or(*on);
+    }
+    let kinds = Kinds { lower: true, upper: p.upper, digits: p.digits, symbols: p.symbols };
+    let password = wl_vault::generate(p.length as usize, kinds)?;
+    let out = json!({ "password": password.expose(), "length": p.length, "upper": p.upper, "digits": p.digits, "symbols": p.symbols });
+    if a.yes("keep") {
+        let _ = set_prefs(p); // (a full disk is no reason to have no password)
+    }
+    Ok(out)
 }
 
 fn copy(text: Secret) -> Answer {
@@ -612,7 +662,11 @@ fn save_key(a: &Asked) -> Answer {
     let key = wl_vault::recovery_key_in(a.text("key")).ok_or(Error::RecoveryKeyTypo)?;
     let name = format!("wolflite-recovery-key-{}", day(a));
     let file = match a.text("as") {
-        "png" => write_new(&name, "png", || crate::qr::png(key.expose()).map(Zeroizing::new).ok_or_else(|| Error::RecoveryKeyTypo.into()))?,
+        // (The card, as the page drew it: what is saved is what was seen.)
+        "png" => {
+            let card = BASE64.decode(a.text("card")).ok().map(Zeroizing::new).filter(|c| c.starts_with(b"\x89PNG\r\n\x1a\n"));
+            write_new(&name, "png", || card.ok_or_else(|| Failure::new("picture", "The picture couldn't be made. Save the key as a text file.")))?
+        }
         _ => write_new(&name, "txt", || Ok(Zeroizing::new(key_file(&key, day(a)).into_bytes())))?,
     };
     Ok(json!({ "file": file }))
@@ -878,7 +932,25 @@ fn named(origin: &str) -> String {
     wl_vault::show_host(&host_of(origin)).text + &port
 }
 
+/// Is what is sent to this site offered to be saved?
+fn is_offered(origin: &str) -> bool {
+    let p = prefs();
+    !wl_demo::is_private() && p.offer && !p.never.contains(&host_of(origin))
+}
+
+/// A site that passwords are filled into: an encrypted one, or one on this computer.
+fn is_safe(origin: &str) -> bool {
+    origin.starts_with("https://") || wl_vault::same_site(origin, "http://localhost") || origin.starts_with("http://127.0.0.1:")
+}
+
+fn close_suggestion(tab: u64) {
+    if let Some(f) = kept().fresh.get_mut(&tab) {
+        f.closed = true;
+    }
+}
+
 fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
+    let (prefs_suggest, keeps) = (prefs().suggest, is_offered(&origin));
     match what {
         "panel" => panel(&origin),
         "offer" => offer(tab),
@@ -894,6 +966,14 @@ fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
             }
             Ok(json!({ "ok": true }))
         }
+        "suggest" => Ok(match kept().fresh.get(&tab).filter(|f| !f.closed && f.origin == origin) {
+            Some(f) if prefs_suggest => json!({ "site": named(&origin), "change": f.change, "keeps": keeps }),
+            _ => json!({ "none": true }),
+        }),
+        "suggest_close" => {
+            close_suggestion(tab);
+            Ok(json!({ "ok": true }))
+        }
         _ => {
             kept().offers.remove(&tab);
             Ok(json!({ "ok": true }))
@@ -903,6 +983,7 @@ fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
 
 fn panel(origin: &str) -> Answer {
     let mut out = state()?;
+    out["keeps"] = is_offered(origin).into();
     let shown = wl_vault::show_host(&host_of(origin));
     out["site"] = named(origin).into();
     if shown.suspicious {
@@ -990,12 +1071,22 @@ fn filled(a: &Asked, win: u64, tab: u64, origin: String, mark: String, look: Val
         ("login", l.login.username.clone(), v.reveal(id, Purpose::Fill { origin: origin.clone(), other_host_ok })?)
     };
     wait_for_a_test();
+    let made = new.then(|| Offer { origin: origin.clone(), user: look["name"].as_str().unwrap_or("").trim().to_owned(), password: password.clone(), sent: Instant::now(), ready: false, made: true });
     on_ui(move |wins| {
         let w = wins.iter().find(|w| w.id == win && w.state.active == tab);
         // (so that it isn't even sent to another page's process)
         let Some(e) = w.filter(|w| origin_of(&engine::shown(w, tab)) == origin).and_then(|w| w.tabs.get(&tab)) else { return answer(to, Err(moved())) };
         let js = Zeroizing::new(format!("typeof wlLogin==='object'&&typeof wlLogin.fill==='function'?wlLogin.fill({},{},{},{},{},{}):'moved'", json!(mark), json!(origin), json!(targets), json!(kind), json!(user), json!(password.expose())));
         engine::in_page(e, &js, move |said| {
+            // (From now on nobody knows it but the page: see to it that it isn't lost.)
+            if let Some(made) = made.filter(|_| said.as_deref() == Some("done")) {
+                let offered = is_offered(&made.origin) && is_safe(&made.origin);
+                close_suggestion(tab);
+                if offered {
+                    kept().offers.insert(tab, made);
+                }
+                changed();
+            }
             answer(to, match said.as_deref() {
                 Some("done") => Ok(json!({ "ok": true })),
                 Some("name") => Ok(json!({ "ok": true, "name_only": true })),
@@ -1017,17 +1108,22 @@ fn wait_for_a_test() {
 
 // ---- the offer to save
 
-/// What watches a page for a login that is sent, for a page that has just come up. None in a
-/// private window, or where you don't want to be asked. `send`: the function that hands it over.
+/// What watches a page that has just come up: for a login that is sent (not in a private window,
+/// or where you don't want to be asked), and for a field that wants a new password. `send`: the
+/// function that hands it over.
 pub fn watcher(page: &str, send: &str) -> Option<String> {
-    if wl_demo::is_private() || !page.starts_with("http") || crate::own_page(page).is_some() {
+    if !page.starts_with("http") || crate::own_page(page).is_some() {
         return None;
     }
-    let p = prefs();
-    if !p.offer || p.never.contains(&host_of(&origin_of(page))) {
-        return None;
+    let origin = origin_of(page);
+    let mut js = String::new();
+    if prefs().suggest && is_safe(&origin) {
+        js += &format!("wlLogin.suggest({send});");
     }
-    Some(format!("{};if(!globalThis.wlWatches){{globalThis.wlWatches=true;wlLogin.watch({send})}}", LOGIN_JS()))
+    if is_offered(&origin) {
+        js += &format!("wlLogin.watch({send});");
+    }
+    (!js.is_empty()).then(|| format!("{};if(!globalThis.wlWatches){{globalThis.wlWatches=true;{js}}}", LOGIN_JS()))
 }
 
 /// A tab shows another page.
@@ -1036,6 +1132,7 @@ pub fn page_is(tab: u64, url: &str) {
     let at = k.at.entry(tab).or_default();
     if at[0] != origin {
         *at = [origin, std::mem::take(&mut at[0])];
+        k.fresh.remove(&tab);
     }
 }
 
@@ -1043,6 +1140,7 @@ pub fn tab_closed(tab: u64) {
     let mut k = kept();
     k.offers.remove(&tab);
     k.names.remove(&tab);
+    k.fresh.remove(&tab);
     k.at.remove(&tab);
 }
 
@@ -1050,28 +1148,66 @@ pub fn tab_closed(tab: u64) {
 pub fn said(tab: u64, mut text: String) {
     let v: Option<Value> = Some(&text).filter(|t| t.len() < 20_000).and_then(|t| serde_json::from_str(t).ok());
     text.zeroize();
-    let (Some(v), false) = (v.map(Asked), wl_demo::is_private()) else { return };
-    let (origin, p) = (v.text("origin").to_owned(), prefs());
+    let Some(v) = v.map(Asked) else { return };
+    let origin = v.text("origin").to_owned();
+    let (offered, suggests) = (is_offered(&origin), prefs().suggest && is_safe(&origin));
     let mut k = kept();
     // (What was sent may be heard of only when the next page is there.)
-    if !k.at.get(&tab).is_some_and(|at| !origin.is_empty() && at.contains(&origin)) || !p.offer || p.never.contains(&host_of(&origin)) {
+    if !k.at.get(&tab).is_some_and(|at| !origin.is_empty() && at.contains(&origin)) {
         return;
     }
     match v.text("w") {
+        // Another page is there, which may have taken the place of one of the same site.
+        "new" => {
+            if k.fresh.remove(&tab).is_some() {
+                drop(k);
+                changed();
+            }
+        }
+        // The field went away.
+        "left" => {
+            if k.fresh.get(&tab).is_some_and(|f| !f.closed) {
+                k.fresh.remove(&tab);
+                drop(k);
+                changed();
+            }
+        }
+        "fresh" if suggests => {
+            if k.fresh.get(&tab).is_some_and(|f| f.origin == origin) {
+                return; // (it is shown, or was closed on this page)
+            }
+            k.fresh.insert(tab, Fresh { origin, change: v.yes("change"), closed: false });
+            drop(k);
+            changed();
+        }
+        "esc" => {
+            drop(k);
+            close_suggestion(tab);
+            changed();
+        }
+        _ if !offered => {}
         "name" => {
             k.names.insert(tab, (origin, v.text("user").into(), Instant::now()));
         }
-        "tried" if origin.starts_with("https://") || wl_vault::same_site(&origin, "http://localhost") || origin.starts_with("http://127.0.0.1:") => {
+        "tried" if is_safe(&origin) => {
             let mut user = v.text("user").to_owned();
             if user.is_empty() {
                 user = k.names.get(&tab).filter(|n| n.2.elapsed() < NAME_FOR && wl_vault::same_site(&n.0, &origin)).map(|n| n.1.clone()).unwrap_or_default();
             }
-            k.offers.insert(tab, Offer { origin, user, password: v.secret("password"), sent: Instant::now(), ready: false });
+            let password = v.secret("password");
+            let made = k.offers.get(&tab).filter(|o| o.made && o.password == password && wl_vault::same_site(&o.origin, &origin));
+            if let Some(o) = made.filter(|_| user.is_empty()) {
+                user = o.user.clone();
+            }
+            let made = made.is_some();
+            k.offers.insert(tab, Offer { origin, user, password, sent: Instant::now(), ready: false, made });
         }
         // The page moved on. If there is a field for a password still, or again, it didn't work.
-        w @ ("gone" | "here") if w == "gone" || !v.yes("pass") => {
-            let Some(o) = k.offers.get_mut(&tab).filter(|o| !o.ready) else { return };
-            o.ready = true;
+        // (After signing up, many sites ask you to log in: for one that was made up, only a field
+        // for a new one counts.)
+        w @ ("gone" | "here") => {
+            let Some(o) = k.offers.get_mut(&tab).filter(|o| !o.ready && (w == "gone" || !v.yes(if o.made { "fresh" } else { "pass" }))) else { return };
+            (o.ready, o.sent) = (true, if o.made { Instant::now() } else { o.sent });
             drop(k);
             changed();
         }
@@ -1089,17 +1225,17 @@ fn same_login(v: &Vault, o: &Offer) -> Result<Option<wl_vault::Summary>, Error> 
 }
 
 fn with_offer<T>(tab: u64, f: impl FnOnce(&Offer) -> T) -> Option<T> {
-    kept().offers.get(&tab).filter(|o| o.ready && o.sent.elapsed() < OFFER_FOR).map(f)
+    kept().offers.get(&tab).filter(|o| o.ready && !o.is_over()).map(f)
 }
 
 fn offer(tab: u64) -> Answer {
     let none = || Ok(json!({ "none": true }));
-    let Some((origin, user, password)) = with_offer(tab, |o| (o.origin.clone(), o.user.clone(), o.password.clone())) else { return none() };
+    let Some((origin, user, password, minutes)) = with_offer(tab, |o| (o.origin.clone(), o.user.clone(), o.password.clone(), o.lasts().as_secs() / 60)) else { return none() };
     let state = vault()?.status()?.state;
     let mut kind = "save";
     if state == State::Unlocked {
         let v = vault()?;
-        let o = Offer { origin: origin.clone(), user: user.clone(), password, sent: Instant::now(), ready: true };
+        let o = Offer { origin: origin.clone(), user: user.clone(), password, sent: Instant::now(), ready: true, made: false };
         if let Some(l) = same_login(&v, &o)? {
             if v.reveal(&l.id, Purpose::Fill { origin: origin.clone(), other_host_ok: false })? == o.password {
                 kept().offers.remove(&tab); // (it is there already)
@@ -1108,7 +1244,7 @@ fn offer(tab: u64) -> Answer {
             kind = "update";
         }
     }
-    Ok(json!({ "kind": kind, "site": named(&origin), "user": user, "state": state }))
+    Ok(json!({ "kind": kind, "site": named(&origin), "user": user, "state": state, "minutes": minutes }))
 }
 
 fn save(tab: u64, a: &Asked) -> Answer {
@@ -1119,7 +1255,7 @@ fn save(tab: u64, a: &Asked) -> Answer {
     }
     let v = vault()?;
     used();
-    let mut o = with_offer(tab, |o| Offer { origin: o.origin.clone(), user: o.user.clone(), password: o.password.clone(), sent: o.sent, ready: true }).ok_or_else(gone)?;
+    let mut o = with_offer(tab, |o| Offer { origin: o.origin.clone(), user: o.user.clone(), password: o.password.clone(), sent: o.sent, ready: true, made: o.made }).ok_or_else(gone)?;
     if let Some(user) = a.0["user"].as_str() {
         o.user = user.trim().to_owned();
     }
@@ -1169,7 +1305,7 @@ mod tests {
         }
         for (who, what, may) in [
             (Asker::Toolbar, "fill", true), (Asker::Page, "fill", false), (Asker::Toolbar, "show", false), (Asker::Toolbar, "export", false), (Asker::Page, "export", true),
-            (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false),
+            (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false), (Asker::Toolbar, "suggest", true), (Asker::Page, "suggest", false),
             (Asker::Page, "show_recovery", true), (Asker::Page, "restore_file", true), (Asker::Import, "import_copy_file", true), (Asker::Import, "find_key", true), (Asker::Import, "show_recovery", false), (Asker::Import, "save_copy", false), (Asker::Toolbar, "show_recovery", false), (Asker::Toolbar, "read_qr", false), (Asker::Page, "import_copy", false),
         ] {
             assert_eq!(may_ask(who, what), may, "{who:?} {what}");
@@ -1227,5 +1363,30 @@ mod tests {
         }
         tab_closed(901);
         assert_eq!(ready(901), None);
+
+        // One that was made up is offered though the next page asks for it, and lasts longer.
+        page_is(903, "https://a.test/join");
+        let made = |sent| Offer { origin: "https://a.test".into(), user: "gus".into(), password: Secret::new("made up"), sent, ready: false, made: true };
+        kept().offers.insert(903, made(Instant::now()));
+        say(903, json!({ "w": "tried", "origin": "https://a.test", "user": "", "password": "made up" }));
+        say(903, json!({ "w": "here", "origin": "https://a.test", "pass": true, "fresh": true }));
+        assert_eq!(ready(903), None, "the form is there again");
+        say(903, json!({ "w": "here", "origin": "https://a.test", "pass": true, "fresh": false }));
+        assert_eq!(ready(903), Some(("gus".into(), "made up".into())));
+
+        // A field for a new password: suggested once on each page.
+        let suggested = |tab: u64| toolbar("suggest", Asked(json!({})), tab, "https://a.test".into()).unwrap()["none"].is_null();
+        let fresh = json!({ "w": "fresh", "origin": "https://a.test" });
+        assert!(!suggested(903));
+        say(903, fresh.clone());
+        assert!(suggested(903));
+        say(903, json!({ "w": "esc", "origin": "https://a.test" }));
+        say(903, fresh.clone());
+        assert!(!suggested(903), "it was closed");
+        say(903, json!({ "w": "new", "origin": "https://a.test" }));
+        say(903, fresh);
+        assert!(suggested(903), "another page");
+        page_is(903, "https://b.test/");
+        assert!(!suggested(903));
     }
 }
