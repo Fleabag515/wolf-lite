@@ -549,12 +549,13 @@ def saving(w, how):
     check(f"{how}: a made-up password is filled in where a new one goes", until(lambda: ["dora", made, made] in values("/new")) and len(made) == 20, values("/new")[-1:])
 
 
-def click(w, name):
+def click(w, name, sub=""):
     """Into the field with this name, as a person does."""
-    front = next(t["url"] for t in w.api("/api/tabs")["tabs"] if t["active"]) if w else BANK + "/signup"
+    front = next(t["url"] for t in w.api("/api/tabs")["tabs"] if t["active"]) if not sub else BANK + "/signup"
     path = urlsplit(front).path
+    top = int(float(w.toolbar("return chromeH()", sub=sub)))  # (the bar with the bookmarks may be there)
     at = until(lambda: next((t["at"][name] for t in reversed(told) if t["page"] == path and name in t.get("at", {})), None), 5)
-    subprocess.run(["xdotool", "mousemove", str(at[0]), str(at[1] + 84), "click", "1"], check=True)
+    subprocess.run(["xdotool", "mousemove", str(at[0]), str(at[1] + top), "click", "1"], check=True)
 
 
 def suggesting(w, how):
@@ -640,14 +641,14 @@ def suggesting(w, how):
     until(lambda: w.toolbar("return !!document.getElementById('passbtn') && !!state", sub="private/") == "true", 60)
     until(lambda: any("bridge" in t for t in told), 30)
     time.sleep(1.5)
-    click(None, "pass")
+    click(w, "pass", "private/")
     made = shown("private/")
     check(f"{how}: in a private window it is suggested too, and said not to be saved", len(made) == 20 and "save this one" in w.toolbar(f"return {box}.innerText", sub="private/"), made)
     w.shot(f"{how}-16-suggestion-private")
     w.toolbar(f"[...{box}.querySelectorAll('button')].find((b) => b.textContent === 'Use this password').click()", sub="private/")
     filled = until(lambda: made and made in values("/signup")[-1])
     check(f"{how}: once filled in, it can still be copied", filled and until(lambda: "Copy" in w.toolbar("return document.getElementById('menu').innerText", sub="private/"), 5))
-    click(None, "pass"), key("Return")
+    click(w, "pass", "private/"), key("Return")
     check(f"{how}: and it is not offered there", until(lambda: any(t.get("page") == "/welcome" for t in told)) and w.toolbar(f"return {box}.hidden", sub="private/") == "true")
     w.toolbar("api('/api/window/close')", sub="private/", seconds=5)
     time.sleep(1)
