@@ -122,6 +122,11 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-passwords.py "$PWD/rust/target/release/wolf-shell" "$PWD/rust/target/release/wolflite-vault" "$PWD/out/passwords"
 
+      - name: Add-ons test (our own small one, and what websites and add-ons must not get at)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-addons.py "$PWD/rust/target/release/wolf-shell" "$PWD/out/addons"
+
       # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
       # (the README's download button and copy-paste lines) always gets the newest release.
       - name: Package (.tar.gz + .deb)

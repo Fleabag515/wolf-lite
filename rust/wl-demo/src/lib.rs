@@ -128,6 +128,9 @@ pub struct Settings {
     pub block_popups: bool,
     #[serde(default)]
     pub popup_sites: Vec<String>,
+    /// Linux: run add-ons, which is still being tried out. It counts from the next start on.
+    #[serde(default)]
+    pub try_addons: bool,
 }
 
 /// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
@@ -257,6 +260,7 @@ impl Default for Settings {
             theme: Theme::System,
             bookmarks_bar: None,
             block_popups: true,
+            try_addons: false,
             popup_sites: Vec::new(),
         }
     }
@@ -654,6 +658,8 @@ pub struct Components {
     /// This run was started by an update.
     updated: bool,
     pub addons: addons::Addons,
+    /// Add-ons work in this WolfLite.
+    runs_addons: bool,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
     pub bookmarks: Mutex<bookmarks::Bookmarks>,
     /// The address of the start page.
@@ -775,6 +781,7 @@ impl Components {
         }
         let watched = std::mem::take(&mut memory.watched);
         let remember = settings.remember_tabs;
+        let try_addons = settings.try_addons;
         let comps = Arc::new(Components {
             visits: Default::default(),
             visits_saved: Default::default(),
@@ -793,6 +800,7 @@ impl Components {
             memory: Mutex::new(memory),
             restarting: Default::default(),
             updated: after_update && wl_update::pending_version(&data_dir()).as_deref() == Some(APP_VERSION),
+            runs_addons: cfg!(windows) || cfg!(target_os = "linux") && !is_private() && try_addons,
             addons: if is_private() && cfg!(windows) && tor::port().is_none() { addons::Addons::load_private() } else if is_private() { Default::default() } else { addons::Addons::load() },
             bookmarks: Mutex::new(bookmarks),
             blocked: Default::default(),
@@ -835,7 +843,7 @@ impl Components {
 
     /// Asks the window to do something with an add-on, and waits for the outcome.
     fn engine(&self, op: addons::EngineOp) -> Result<String, String> {
-        let tx = self.shell_tx.as_ref().filter(|_| cfg!(windows) || cfg!(test)).ok_or("add-ons only work in WolfLite for Windows so far")?;
+        let tx = self.shell_tx.as_ref().filter(|_| self.runs_addons || cfg!(test)).ok_or("add-ons only work in WolfLite for Windows so far")?;
         let (reply, answer) = mpsc::channel();
         tx.send(ShellCommand::Engine { op, reply }).map_err(|_| "WolfLite is closing")?;
         answer.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| Err("the engine didn't answer".into()))
@@ -848,7 +856,7 @@ impl Components {
 
     /// A page of an add-on you have, such as its settings.
     fn is_addon_page(&self, url: &str) -> bool {
-        let id = url.strip_prefix("chrome-extension://").and_then(|r| r.split('/').next()).unwrap_or("");
+        let id = url.strip_prefix(addons::SCHEME).and_then(|r| r.strip_prefix("://")).and_then(|r| r.split('/').next()).unwrap_or("");
         !id.is_empty() && self.addons.list.lock().unwrap().iter().any(|a| a.engine_id == id)
     }
 
@@ -1252,7 +1260,7 @@ impl Components {
                 tab.going_to = None;
             }
         }
-        if !started && !url.starts_with("chrome-extension:") {
+        if !started && !url.strip_prefix(addons::SCHEME).is_some_and(|r| r.starts_with(':')) {
             self.record_visit(url, title.as_deref().unwrap_or(url));
         }
     }
@@ -2318,7 +2326,22 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // Add-ons you have.
         "/api/addons" => {
             let list = comps.addons.list.lock().unwrap().clone();
-            json_ok(serde_json::json!({ "supported": cfg!(windows) && !is_private(), "addons": list }))
+            json_ok(serde_json::json!({ "supported": comps.runs_addons && !is_private(), "addons": list, "scheme": addons::SCHEME,
+                // (only said where it is a choice)
+                "try": Some(comps.settings.lock().unwrap().try_addons).filter(|_| cfg!(target_os = "linux") && !is_private()) }))
+        }
+
+        // Linux: ?on=1 or 0. From the next start on.
+        "/api/addons/try" => {
+            let mut st = comps.settings.lock().unwrap();
+            let new = Settings { try_addons: query_get(&params, "on") == Some("1"), ..st.clone() };
+            match new.save() {
+                Ok(()) => {
+                    *st = new;
+                    json_ok(serde_json::json!({ "ok": true, "restart": st.try_addons != comps.runs_addons }))
+                }
+                Err(e) => json_err(&format!("could not save settings: {e}")),
+            }
         }
 
         // Mozilla's catalogue: ?q=words, or without them some well-known ones.
@@ -2372,7 +2395,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             if page.is_empty() || !a.on {
                 return json_err("it has nothing to open");
             }
-            let url = format!("chrome-extension://{}/{page}", a.engine_id);
+            let url = format!("{}://{}/{page}", addons::SCHEME, a.engine_id);
             if options {
                 comps.open_tab(win, url);
             } else {
@@ -3291,6 +3314,25 @@ impl ServerHandle {
     pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool, bool)> {
         let a = &self.comps.addons;
         a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on, x.stale())).collect()
+    }
+
+    /// Do add-ons work in this WolfLite?
+    pub fn runs_addons(&self) -> bool {
+        self.comps.runs_addons
+    }
+
+    /// For add-ons: every tab, and the window used last.
+    pub fn all_tabs(&self) -> (Vec<TabInfo>, u64) {
+        (self.comps.tabs.lock().unwrap().clone(), self.comps.front.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    /// An add-on opens a tab: a website or a page of an add-on.
+    pub fn open_for_addon(&self, url: &str) -> Option<u64> {
+        let win = self.comps.front.load(std::sync::atomic::Ordering::Relaxed);
+        (is_openable_url(url) || self.comps.is_addon_page(url)).then(|| {
+            let id = self.comps.open_tab(win, url.to_string());
+            self.comps.touch();
+            id
+        })
     }
 
     /// This private window can't have any: another one is open that was started without.

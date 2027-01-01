@@ -1,0 +1,1 @@
+postMessage("worked " + typeof WebAssembly);
