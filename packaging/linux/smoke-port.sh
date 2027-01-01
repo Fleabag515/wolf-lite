@@ -22,7 +22,9 @@ shown() { xdotool search --onlyvisible --name "$1" >/dev/null 2>&1; }
 remembers() { grep -q "$1" "$WOLFLITE_DATA_DIR/tabs.json" 2>/dev/null; }
 # A process, and all that it started (the web engine's too)
 family() { local c; echo "$1"; for c in $(pgrep -P "$1"); do family "$c"; done; }
-listening() { local p; for p in $(for r in "$@"; do family "$r"; done); do ss -ltnpH | grep "pid=$p,"; done; }
+# (WolfLite hides its memory from this user's other programs, and with that which sockets are its own.)
+sockets() { if [ "$(id -u)" = 0 ]; then ss -ltnpH; else sudo -n ss -ltnpH; fi; }; export -f sockets
+listening() { local p; for p in $(for r in "$@"; do family "$r"; done); do sockets | grep "pid=$p,"; done; }
 count() { family "$1" | wc -l; }
 # (one that has ended listens on nothing either: that is no proof)
 silent() { local p; for p in "$@"; do kill -0 "$p" || return 1; done; [ -z "$(listening "$@")" ] || { listening "$@"; return 1; }; }
@@ -85,11 +87,12 @@ rm "$WOLFLITE_DATA_DIR/port.json"
 unset WOLFLITE_DATA_DIR
 WOLFLITE_TEST_HTTP=8391 start
 check "WOLFLITE_TEST_HTTP without WOLFLITE_DATA_DIR: a window is there" until_ok 40 shown '^WolfLite$'; sleep 3
+[ "$(id -u)" = 0 ] || check "another program of this user can't read its memory" bash -c "! cat /proc/$PID/maps > /dev/null 2>&1"
 check "WOLFLITE_TEST_HTTP without WOLFLITE_DATA_DIR: no port" silent $PID
 check "and it says why" grep -q "WOLFLITE_TEST_HTTP is ignored" "$T/log"; stop
 export WOLFLITE_DATA_DIR=$T/data
 WOLFLITE_TEST_HTTP=8391 start
-check "with both it is there (so this test would see one)" until_ok 40 bash -c "ss -ltnpH | grep 'pid=$PID,' | grep -q '127.0.0.1:8391'"
+check "with both it is there (so this test would see one)" until_ok 40 bash -c "sockets | grep 'pid=$PID,' | grep -q '127.0.0.1:8391'"
 stop
 
 [ "$FAILS" -eq 0 ] && echo "PORT TEST OK" || { echo "PORT TEST FAILED ($FAILS)"; exit 1; }
