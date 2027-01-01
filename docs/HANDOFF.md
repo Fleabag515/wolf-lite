@@ -421,8 +421,9 @@ What they protect against is in [PASSWORDS.md](PASSWORDS.md); the vault itself i
 - The vault is asked on threads; what needs a window goes back through `on_ui`. Don't hold `kept()` while
   calling something that takes it too: that hangs the window.
 - `assets/login.js` finds the fields, fills them and notices a login. It runs in the script world
-  `wolflite`: on Linux by name, on Windows over the developer tools protocol (`Page.createIsolatedWorld`,
-  and `Runtime.addBinding` for the way back). Page elements can stand in the way of anything that is
+  `wolflite`: on Linux by name, on Windows over the developer tools protocol (`Page.createIsolatedWorld`;
+  what it notices is fetched with a promise, `next`. `Runtime.addBinding` stayed silent there
+  without `Runtime.enable`, which websites can notice). Page elements can stand in the way of anything that is
   read from `document` or a form by its name, so the engine's own getters are used there.
 - Tests (Linux): `WOLFLITE_TEST_SCRIPT=FOLDER` runs scripts in own pages, `WOLFLITE_TEST_VAULT=SOCKET` names a service,
   `WOLFLITE_TEST_FILE` is the file that is chosen, `WOLFLITE_TEST_FILL_WAIT=MS` puts off the filling. They need

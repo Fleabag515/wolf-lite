@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_2};
-use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DOMContentLoadedEventHandler, DevToolsProtocolEventReceivedEventHandler, WebMessageReceivedEventHandler};
+use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DOMContentLoadedEventHandler, NavigationCompletedEventHandler, WebMessageReceivedEventHandler};
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
@@ -26,9 +26,11 @@ use crate::{own_page, TabEntry, Win};
 
 /// How a message to the vault begins (wlVault in api.js).
 const ASKS: &str = "wlvault";
-/// The script world, and the function in it that only it has.
 const WORLD: &str = "wolflite";
-const SEND: &str = "wlLoginSaid";
+/// What login.js notices waits in its own script world until it is asked for (`next`).
+const QUEUE: &str = "if(!Object.getOwnPropertyDescriptor(globalThis,'wlSaid'))Object.defineProperty(globalThis,'wlSaid',{value:{all:[],heard:null}});";
+const SEND: &str = "(t)=>{const h=wlSaid.heard;if(h){wlSaid.heard=null;h(t)}else if(wlSaid.all.length<20)wlSaid.all.push(t)}";
+const NEXT: &str = "new Promise((r)=>{if(wlSaid.all.length)r(wlSaid.all.shift());else wlSaid.heard=r})";
 
 thread_local! {
     static REPLIES: RefCell<HashMap<To, (ICoreWebView2, u64)>> = RefCell::default();
@@ -118,18 +120,42 @@ fn ask_engine(core: &ICoreWebView2, method: &str, mut what: Value, done: Done) {
     }
 }
 
-/// Runs this in WolfLite's own script world of the page (its main frame) that is there now.
-fn in_world(core: &ICoreWebView2, js: Zeroizing<String>, done: impl FnOnce(Option<String>) + 'static) {
-    let (one, two) = (core.clone(), core.clone());
+/// The number of WolfLite's own script world in the page (its main frame) that is there now.
+fn world(core: &ICoreWebView2, done: impl FnOnce(Option<i64>) + 'static) {
+    let c = core.clone();
     ask_engine(core, "Page.getFrameTree", json!({}), Box::new(move |tree| {
         let Some(frame) = tree.as_ref().and_then(|t| t["frameTree"]["frame"]["id"].as_str()) else { return done(None) };
-        ask_engine(&one, "Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": WORLD }), Box::new(move |world| {
-            let Some(id) = world.as_ref().and_then(|w| w["executionContextId"].as_i64()) else { return done(None) };
-            ask_engine(&two, "Runtime.evaluate", json!({ "expression": &*js, "contextId": id, "returnByValue": true, "userGesture": false }), Box::new(move |r| {
-                done(r.as_ref().and_then(|r| r["result"]["value"].as_str()).map(str::to_owned));
-            }));
+        ask_engine(&c, "Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": WORLD }), Box::new(move |world| done(world.as_ref().and_then(|w| w["executionContextId"].as_i64()))));
+    }));
+}
+
+/// Runs this there. If it is a promise, what comes of that.
+fn run_in(core: &ICoreWebView2, world: i64, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    ask_engine(core, "Runtime.evaluate", json!({ "expression": js, "contextId": world, "returnByValue": true, "awaitPromise": true, "userGesture": false }), Box::new(move |mut r| {
+        done(r.as_mut().and_then(|r| match r["result"]["value"].take() {
+            Value::String(s) => Some(s),
+            _ => None,
         }));
     }));
+}
+
+fn in_world(core: &ICoreWebView2, js: Zeroizing<String>, done: impl FnOnce(Option<String>) + 'static) {
+    let c = core.clone();
+    world(core, move |id| match id {
+        Some(id) => run_in(&c, id, &js, done),
+        None => done(None),
+    });
+}
+
+/// Hears what login.js says, one after the other, until the page is gone.
+fn next(core: ICoreWebView2, world: i64, tab: u64) {
+    let c = core.clone();
+    run_in(&core, world, NEXT, move |said| {
+        if let Some(said) = said {
+            next(c, world, tab);
+            passwords::said(tab, said);
+        }
+    });
 }
 
 pub fn in_page(tab: &TabEntry, js: &str, done: impl FnOnce(Option<String>) + 'static) {
@@ -147,33 +173,27 @@ pub fn shown(w: &Win, tab: u64) -> String {
 pub fn hear_logins(webview: &wry::WebView, win: u64, tab: u64) {
     hear(webview, win, false);
     let Some(core) = core(webview).filter(|_| !wl_demo::is_private()) else { return };
-    ask_engine(&core, "Runtime.addBinding", json!({ "name": SEND, "executionContextName": WORLD }), Box::new(|_| {}));
-    let heard = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
-        let Some(args) = args else { return Ok(()) };
-        let mut text = PWSTR::null();
-        unsafe { args.ParameterObjectAsJson(&mut text)? };
-        let text = Zeroizing::new(take_pwstr(text));
-        let Ok(mut said) = serde_json::from_str::<Value>(&text) else { return Ok(()) };
-        if said["name"] == SEND {
-            if let Value::String(s) = said["payload"].take() {
-                passwords::said(tab, s);
-            }
-        }
+    let watch = move |core: Option<ICoreWebView2>| {
+        let Some(core) = core else { return };
+        let Some(js) = passwords::watcher(&source(&core), SEND) else { return };
+        let c = core.clone();
+        world(&core, move |id| {
+            let Some(id) = id else { return };
+            run_in(&c.clone(), id, &format!("{QUEUE}{js}"), move |_| next(c, id, tab));
+        });
+    };
+    // (The second is for a page that was kept and that you went back to. Only the last who asks is told.)
+    let come = DOMContentLoadedEventHandler::create(Box::new(move |core, _| {
+        watch(core);
         Ok(())
     }));
-    let come = DOMContentLoadedEventHandler::create(Box::new(move |core, _| {
-        let Some(core) = core else { return Ok(()) };
-        if let Some(js) = passwords::watcher(&source(&core), &format!("(t)=>{SEND}(t)")) {
-            in_world(&core, Zeroizing::new(js), |_| {});
-        }
+    let done = NavigationCompletedEventHandler::create(Box::new(move |core, _| {
+        watch(core);
         Ok(())
     }));
     let mut token = EventRegistrationToken::default();
-    let done = unsafe {
-        core.GetDevToolsProtocolEventReceiver(w!("Runtime.bindingCalled")).and_then(|r| r.add_DevToolsProtocolEventReceived(&heard, &mut token))
-            .and_then(|()| core.cast::<ICoreWebView2_2>()).and_then(|c| c.add_DOMContentLoaded(&come, &mut token))
-    };
-    if let Err(e) = done {
+    let heard = unsafe { core.cast::<ICoreWebView2_2>().and_then(|c| c.add_DOMContentLoaded(&come, &mut token)).and_then(|()| core.add_NavigationCompleted(&done, &mut token)) };
+    if let Err(e) = heard {
         eprintln!("WolfLite: no offers to save passwords: {e}");
     }
 }

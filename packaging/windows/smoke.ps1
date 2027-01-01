@@ -639,7 +639,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         $values = 'JSON.stringify([...document.querySelectorAll("input")].map((e) => e.value))'
         $filled = Wait-Until 10 { (Get-Value $there $values) -eq '["anna","Made-Up-One",""]' }
         Check 'a click there fills it in, and not the field that can not be seen' $filled "$(Get-Value $there $values) $(Get-Value $toolbar 'document.getElementById("menu").innerText')"
-        $world = Get-Value $there '[typeof wlLogin, typeof wlLoginSaid, "wlWatches" in window, "wlVault" in window].join()'
+        $world = Get-Value $there '[typeof wlLogin, typeof wlSaid, "wlWatches" in window, "wlVault" in window].join()'
         Check 'the page sees nothing of what filled it' ($world -eq 'undefined,undefined,false,false') "$world"
         $said = Get-Value $there 'chrome.webview.postMessage("wlvault" + JSON.stringify({ c: "list", filter: "", i: 1 })); new Promise((r) => setTimeout(() => r(answers), 2000))'
         Check 'nor does the vault answer it' ("$said" -eq '0') "$said"
