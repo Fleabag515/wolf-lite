@@ -51,6 +51,7 @@ SPY = """<script>
   let last = null;
   setInterval(() => { const now = seen(); if (now !== last) tell({ fields: JSON.parse(last = now) }); }, 20);
   addEventListener('input', (e) => tell({ event: e.target.name, fields: JSON.parse(seen()) }), true);
+  setInterval(() => tell({ at: Object.fromEntries([...document.querySelectorAll('input')].map((e) => { const r = e.getBoundingClientRect(); return [e.name, [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]]; })) }), 400);
   const names = ['wlLogin', 'wlWatches', 'wlVault', '__wlPasswords'].filter((n) => n in window);
   const bridge = window.webkit && window.webkit.messageHandlers;
   (async () => {
@@ -93,6 +94,9 @@ class Site(http.server.BaseHTTPRequestHandler):
             "/changes": form("https://elsewhere.invalid/take") + '<script>setTimeout(() => document.querySelector("form").action = "https://worse.invalid/take", 2500)</script>',
             "/uploaded": form("/uploaded"),
             "/new": '<form method=post action=/welcome><input name=user autocomplete=username value=dora><input name=pass type=password autocomplete=new-password><input name=again type=password autocomplete=new-password><button>Sign up</button></form>',
+            "/signup": '<form method=post action=/welcome><h2>Create your account</h2><input name=full placeholder="Full name"><input name=mail type=email placeholder="Email"><input name=pass type=password><button>Continue</button></form>',
+            "/signup-step": '<div id=a><h2>Sign up</h2><input name=mail type=email placeholder="Email"><input name=pass type=password autocomplete=new-password><button type=button onclick="document.getElementById(`a`).innerHTML = `<h2>Log in</h2><input name=user><input name=pass type=password><button>Log in</button>`">Go</button></div>',
+            "/signup-login": '<form method=post action=/login><input name=user autocomplete=username><input name=pass type=password autocomplete=new-password><button>Sign up</button></form>',
             "/step1": '<form method=post action=/step2><input name=user autocomplete=username autofocus><button>Next</button></form>',
             "/step2": '<form method=post action=/welcome><input name=pass type=password autofocus><button>Log in</button></form>',
             "/app": '<div id=a><input name=user autofocus><input name=pass type=password><button onclick="go()">Log in</button></div><script>const go = async () => { await fetch("/told", { method: "POST", body: "{}" }); document.getElementById("a").textContent = "You are in"; }</script>',
@@ -539,10 +543,114 @@ def saving(w, how):
     w.go(BANK + "/new")
     w.panel()
     w.press("Make up a password")
-    made = until(lambda: w.toolbar("return (document.querySelector('.pw-made') || {}).textContent || ''"))
+    made = until(lambda: w.toolbar("return (document.querySelector('#menu .pw-made') || {}).textContent || ''"))
     w.shot(f"{how}-8-generator")
-    w.press("Fill it in")
+    w.press("Use this password")
     check(f"{how}: a made-up password is filled in where a new one goes", until(lambda: ["dora", made, made] in values("/new")) and len(made) == 20, values("/new")[-1:])
+
+
+def click(w, name):
+    """Into the field with this name, as a person does."""
+    front = next(t["url"] for t in w.api("/api/tabs")["tabs"] if t["active"]) if w else BANK + "/signup"
+    path = urlsplit(front).path
+    at = until(lambda: next((t["at"][name] for t in reversed(told) if t["page"] == path and name in t.get("at", {})), None), 5)
+    subprocess.run(["xdotool", "mousemove", str(at[0]), str(at[1] + 84), "click", "1"], check=True)
+
+
+def suggesting(w, how):
+    box, count = "document.getElementById('passoffer')", lambda q: len(w.ask("list", filter=q).get("logins", []))
+    shown = lambda sub="", seconds=6: until(lambda: w.toolbar(f"return {box}.hidden ? '' : (({box}.querySelector('.pw-made') || {{}}).textContent || '')", sub=sub), seconds) or ""
+    front = lambda path: w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["url"].endswith(path))))
+    w.go(BANK + "/login")
+    click(w, "pass")
+    check(f"{how}: a field for a password you have gets no suggestion", shown(seconds=2) == "")
+    w.go(BANK + "/signup")
+    click(w, "mail"), typed("fay@made.up"), click(w, "pass")
+    made = shown()
+    check(f"{how}: in a field for a new one, a password is suggested", len(made) == 20 and "New account?" in w.toolbar(f"return {box}.innerText"), made)
+    time.sleep(0.5)
+    check(f"{how}: of which the page sees nothing", not leaked(made) and values("/signup")[-1] == ["", "fay@made.up", ""], values("/signup")[-1])
+    w.shot(f"{how}-13-suggestion")
+    typed("x"), key("BackSpace")
+    check(f"{how}: and which leaves the keyboard to the page", until(lambda: ["", "fay@made.up", "x"] in values("/signup"), 5))
+    w.toolbar(f"{box}.querySelector('details').open = true")
+    last = w.toolbar(f"""const q = (s) => {box}.querySelector(s), turn = async () => {{ const was = q('.pw-made').textContent; for (let i = 0; i < 50 && q('.pw-made').textContent === was; i++) await new Promise((r) => setTimeout(r, 50)); }};
+      q('input[type=range]').value = 31; q('input[type=range]').dispatchEvent(new Event('input')); await turn(); q('input[type=range]').dispatchEvent(new Event('change')); await turn();
+      [...{box}.querySelectorAll('.kinds label')].find((l) => l.textContent === 'Symbols').querySelector('input').click(); await turn(); return q('.pw-made').textContent""")
+    check(f"{how}: its length and what is in it can be chosen", len(last) == 31 and last.isalnum(), last)
+    w.shot(f"{how}-14-suggestion-options")
+    w.press("Use this password", within="#passoffer")
+    check(f"{how}: a click fills it in", until(lambda: ["", "fay@made.up", last] in values("/signup")), values("/signup")[-1])
+    check(f"{how}: and closes the suggestion", until(lambda: shown(seconds=0.1) == "", 5) and w.toolbar(f"return {box}.hidden") == "true")
+    click(w, "pass"), key("Return")
+    said = w.offer()
+    check(f"{how}: it is offered to be saved once the form is sent, with the email", "Save this password?" in said and "[fay@made.up]" in said, said)
+    w.shot(f"{how}-15-offer-after")
+    w.press("Save", within="#passoffer form")
+    time.sleep(1)
+    front("/passwords")
+    check(f"{how}: and saved", until(lambda: count("fay@") == 1, 5) and w.ask("show", id=w.ask("list", filter="fay@")["logins"][0]["id"]).get("password") == last)
+    check(f"{how}: what was chosen is remembered", len(w.ask("generate").get("password", "")) == 31 and json.load(open(w.dir + "/data/passwords.json"))["symbols"] is False)
+    w.ask("generate", length=20, symbols=True, keep=True)
+    w.press("Add", "tab", ".tools")
+    w.press("Make one up", "tab", "#new")
+    check(f"{how}: the passwords page makes them up in the same way", until(lambda: w.page("return String(document.getElementById('f-pass').value.length)") == "20", 5))
+    w.page("document.getElementById('f-pass').scrollIntoView({ block: 'center' })")
+    w.shot(f"{how}-17-page-generator")
+
+    w.go(BANK + "/new")
+    click(w, "pass")
+    check(f"{how}: a form with a field to repeat it gets one too", len(shown()) == 20)
+    key("Escape")
+    check(f"{how}: Escape closes it", until(lambda: shown(seconds=0.1) == "", 5))
+    click(w, "again"), click(w, "pass")
+    check(f"{how}: for as long as the page is there", shown(seconds=2) == "")
+    typed("Made-Up-Typed"), key("Tab"), typed("Made-Up-Typed"), key("Return")
+    said = w.offer()
+    check(f"{how}: one you typed there yourself is offered to be saved as before", "[dora]" in said, said)
+    w.toolbar("document.querySelector('#passoffer [title=Close]').click()")
+
+    # Nothing is sent, or a page to log in comes after it: it must not be lost. All with a locked vault.
+    front("/passwords")
+    w.ask("lock")
+    for path, name in (("/signup-step", "mail"), ("/signup-login", "user")):
+        w.go(BANK + path)
+        click(w, name), typed("gus@made.up"), click(w, "pass")
+        made = shown()
+        w.press("Use this password", within="#passoffer")
+        until(lambda: made and made in values(path)[-1])
+        check(f"{how}: {path}: no offer while the form is there", w.offer(seconds=1.5) == "")
+        click(w, "pass"), key("Tab"), key("space")
+        said = w.offer()
+        check(f"{how}: {path}: the made-up one is offered, though the next page asks for a password", "[gus@made.up]" in said and "vault is locked" in said, said)
+        w.toolbar("document.querySelector('#passoffer [title=Close]').click()")
+
+    front("/passwords")
+    w.ask("settings", suggest=False)
+    w.go(BANK + "/new")
+    click(w, "pass")
+    check(f"{how}: switched off, nothing is suggested", shown(seconds=2) == "")
+    front("/passwords")
+    w.ask("settings", suggest=True)
+    w.ask("unlock", master=MASTER)
+    w.see("fay@made.up")
+
+    w.api("/api/window/private?url=" + quote(BANK + "/signup", safe=""))
+    told.clear()
+    until(lambda: w.toolbar("return !!document.getElementById('passbtn') && !!state", sub="private/") == "true", 60)
+    until(lambda: any("bridge" in t for t in told), 30)
+    time.sleep(1.5)
+    click(None, "pass")
+    made = shown("private/")
+    check(f"{how}: in a private window it is suggested too, and said not to be saved", len(made) == 20 and "save this one" in w.toolbar(f"return {box}.innerText", sub="private/"), made)
+    w.shot(f"{how}-16-suggestion-private")
+    w.toolbar(f"[...{box}.querySelectorAll('button')].find((b) => b.textContent === 'Use this password').click()", sub="private/")
+    filled = until(lambda: made and made in values("/signup")[-1])
+    check(f"{how}: once filled in, it can still be copied", filled and until(lambda: "Copy" in w.toolbar("return document.getElementById('menu').innerText", sub="private/"), 5))
+    click(None, "pass"), key("Return")
+    check(f"{how}: and it is not offered there", until(lambda: any(t.get("page") == "/welcome" for t in told)) and w.toolbar(f"return {box}.hidden", sub="private/") == "true")
+    w.toolbar("api('/api/window/close')", sub="private/", seconds=5)
+    time.sleep(1)
 
 
 def private(w, how):
@@ -712,6 +820,7 @@ def in_process():
         recovery_kit(w, "alone", recovery)
         filling(w, "alone")
         saving(w, "alone")
+        suggesting(w, "alone")
         private(w, "alone")
         importing(w, "alone")
         many_more(w, "alone")
