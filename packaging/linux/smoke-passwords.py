@@ -596,6 +596,23 @@ def importing(w, how):
     check(f"{how}: and both of the other", len(w.ask("list", filter="one.test")["logins"]) == 2)
 
 
+def many_more(w, how):
+    """There is a copy, but it is of before this import."""
+    check(f"{how}: there is a copy from before", bool(w.ask("recovery").get("copied")))
+    open(w.dir + "/export.csv", "w").write("name,url,username,password\n" + "".join(f"More {i},https://more{i}.test,ann,Made-Up-App\n" for i in range(12)))
+    w.own("/import")
+    w.see("Choose a file")
+    w.press("Choose a file", "tab", "#pw")
+    w.see("12 logins found")
+    w.press("Store", "tab", "#pw")
+    check(f"{how}: after an import, a copy is suggested", w.see("12 logins added") and w.see("Now save an encrypted copy"))
+    w.shot("kit-6-after-import")
+    w.page("document.querySelector('a[href=\"/passwords#recovery\"]').click()")
+    check(f"{how}: and the older copy is said to be too old", w.see("Your last encrypted copy is from") and w.see("changes since."), w.page("return document.body.innerText"))
+    w.page("scrollTo(0, 0)")
+    w.shot("kit-7-reminder-old-copy")
+
+
 def the_rest(w, how, recovery):
     w.page("[...document.querySelectorAll('button.list-row')].find((b) => b.textContent.includes('Shop')).click()")
     w.see("One-time code")
@@ -641,6 +658,11 @@ def damaged(w, how):
     w.see("Your passwords are locked")
     w.page("document.getElementById('master').value = 'another made up one'; document.querySelector('form').requestSubmit()")
     check(f"{how}: a damaged vault is said to be that", w.see("The file with your passwords is damaged", 40), w.page("return document.body.innerText"))
+    w.shot("kit-8-damaged")
+    w.press("Restore from an encrypted copy", "tab", "form")
+    check(f"{how}: a copy can be restored there too", w.see("You need two things"))
+    w.press("Back", "tab", "form")
+    w.see("The file with your passwords is damaged")
     w.press("Use the one before", "tab", "form")
     w.see("Your passwords are locked")
     w.page("document.getElementById('master').value = 'another made up one'; document.querySelector('form').requestSubmit()")
@@ -681,6 +703,7 @@ def in_process():
         saving(w, "alone")
         private(w, "alone")
         importing(w, "alone")
+        many_more(w, "alone")
         the_rest(w, "alone", recovery)
         damaged(w, "alone")
     finally:

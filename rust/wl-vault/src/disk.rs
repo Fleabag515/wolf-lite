@@ -123,6 +123,21 @@ impl Folder {
         Ok(())
     }
 
+    /// Puts a restored vault in the place of a damaged one. That and its backup are kept aside.
+    pub fn replace(&self, _locked: &Locked, file: &[u8]) -> Result<(), Error> {
+        let new = self.0.join("vault.new");
+        self.put(&new, file)?;
+        let aside = format!("vault.damaged-{}", now().as_millis());
+        for (old, name) in [(self.backup(), format!("{aside}.bak")), (self.vault(), aside)] {
+            if old.exists() {
+                fs::rename(old, self.0.join(name))?;
+            }
+        }
+        fs::rename(&new, self.vault())?;
+        self.sync();
+        Ok(())
+    }
+
     fn put(&self, at: &Path, bytes: &[u8]) -> Result<(), Error> {
         let _ = fs::remove_file(at); // (left by one that was interrupted)
         let mut file = private(&mut OpenOptions::new()).create_new(true).open(at)?;

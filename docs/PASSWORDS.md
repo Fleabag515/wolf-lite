@@ -106,8 +106,9 @@ time, with your master password. You need it if
 
 **The encrypted copy** (`wolflite-passwords-DATE.wolfvault`) is the vault file as it is. It opens with the
 recovery key, or with the master password on the computer it is from. So it can lie in a cloud
-drive. It has what was in the vault on that day: the passwords page reminds you when it is older than 30
-days and something changed since. Restore it on the passwords page of a WolfLite that has no vault yet,
+drive. It has what was in the vault on that day: the passwords page reminds you when 10 or more
+things changed since, or when it is older than 30 days and anything did. Restore it on the passwords page of a WolfLite that has no vault yet
+or a damaged one (the damaged file is kept next to it),
 or add it to the vault you have on the import page.
 
 - **Whoever has both has all your passwords.** Keep them in different places, best three: on paper or a USB

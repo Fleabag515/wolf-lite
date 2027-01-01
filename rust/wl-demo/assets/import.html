@@ -181,7 +181,8 @@ function stored(d, r, isFile) {
   const end = () => {
     const ends = el('div', { className: 'ends' }, el('a', { className: 'btn', href: '/passwords', textContent: 'Look at them' }), again());
     const del = isFile && el('div', { className: 'pw-step' }, p('The file you chose has all your passwords in it, and is not encrypted. Delete it as soon as you have seen that everything is here.'), el('div', { className: 'ends' }, button('Delete the file', async (e) => { try { await wlVault('import_delete_file'); del.replaceChildren(p('The file is deleted.')); } catch (x) { del.append(p(x.message, 'err')); } }, 'btn btn-danger')));
-    say.append(...[del, p('Keep your old browser until you have looked at the result.', 'dim'), ends].filter(Boolean));
+    const safe = el('div', { className: 'pw-step' }, p('Now save an encrypted copy of your vault, in case this computer breaks.'), el('div', { className: 'ends' }, el('a', { className: 'btn secondary', href: '/passwords#recovery', textContent: 'Save encrypted copy' })));
+    say.append(...[del, safe, p('Keep your old browser until you have looked at the result.', 'dim'), ends].filter(Boolean));
   };
   step(say);
   if (!d.differ) return end();

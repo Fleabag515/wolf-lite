@@ -494,7 +494,10 @@ fn page(what: &str, a: Asked) -> Answer {
             changed();
             Ok(json!({ "count": v.recovery()?.logins }))
         }
-        "use_backup" => v.use_backup().map_err(Failure::from).and_then(|()| ok()),
+        "use_backup" => match v.use_backup() {
+            Err(Error::NotFound | Error::Damaged) => Err(Failure::new("no_backup", "The one before can't be used either. Restore from an encrypted copy, if you have one.")),
+            done => done.map_err(Failure::from).and_then(|()| ok()),
+        },
         "list" => Ok(json!({ "logins": v.list(a.text("filter"))? })),
         "show" => Ok(json!({ "password": v.reveal(id, Purpose::Show)?.expose() })),
         "copy" => copy(v.reveal(id, Purpose::Copy)?),

@@ -69,9 +69,9 @@ impl Session {
         self.key.is_some()
     }
 
-    /// There is no vault yet.
-    pub fn is_new(&self) -> bool {
-        matches!(self.folder.read(), Ok(None))
+    /// There is no vault, or a damaged one.
+    pub fn may_restore(&self) -> bool {
+        self.damaged || matches!(self.folder.read(), Ok(None) | Err(Error::Damaged))
     }
 
     pub fn answer(&mut self, request: Request) -> Result<Answer, Error> {
@@ -258,14 +258,29 @@ impl Session {
     fn restore(&mut self, copy: &[u8], key: &Secret, new_master: &Secret) -> Result<Answer, Error> {
         good_master(new_master)?;
         let locked = self.folder.lock()?;
-        if self.folder.read()?.is_some() {
-            return Err(Error::Exists);
-        }
+        let broken = match self.folder.read() {
+            Ok(None) => false,
+            Err(Error::Damaged) => true,
+            Ok(Some(there)) if self.damaged => {
+                // (Another connection may have gone back to the backup since.)
+                let good = there.header.open_recovery(&crypto::recovery_from_text(key)?)?;
+                if good.is_some_and(|k| there.inside(&k).is_ok()) {
+                    return Err(Error::Exists);
+                }
+                true
+            }
+            Ok(Some(_)) => return Err(Error::Exists),
+            Err(e) => return Err(e),
+        };
         let (mut header, vault, mut inside) = opened(copy, key)?;
         // (With our own numbers, whatever the file says.)
         header.set_master(self.kdf, new_master, &self.device.secrets[0], &vault)?;
         inside.key_checked = Some(now().as_secs());
-        self.folder.write(&locked, &format::file(&header, &vault, &inside)?)?;
+        let file = format::file(&header, &vault, &inside)?;
+        match broken {
+            true => self.folder.replace(&locked, &file)?,
+            false => self.folder.write(&locked, &file)?,
+        }
         drop(locked); // (the count of wrong tries takes it too)
         self.folder.attempt_was_right()?;
         self.key = Some(vault);

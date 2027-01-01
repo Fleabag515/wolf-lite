@@ -562,7 +562,7 @@ fn a_copy_brings_everything_back_elsewhere() {
 
     let to = Temp::new("copy-to");
     let mut s = session(&to.0, &there);
-    assert!(s.is_new());
+    assert!(s.may_restore());
     let wrong = recovery_to_text(&Key::random().unwrap());
     assert_eq!(restore(&mut s, &copy, &wrong), Err(Error::WrongRecoveryKey));
     assert_eq!(restore(&mut s, &copy, &Secret::new(&key.expose()[1..])), Err(Error::RecoveryKeyTypo));
@@ -574,7 +574,7 @@ fn a_copy_brings_everything_back_elsewhere() {
         assert!(restore(&mut s, &changed, &key).is_err(), "byte {i}, by accident");
         assert!(i >= copy.len() - 32 || restore(&mut s, &with_sum(changed), &key).is_err(), "byte {i}, on purpose");
     }
-    assert!(s.is_new() && !s.unlocked());
+    assert!(s.may_restore() && !s.unlocked());
     restore(&mut s, &copy, &key).unwrap();
     assert_eq!(s.export(&Secret::new("another master")).unwrap(), all);
     let now = kit(&mut s);
@@ -582,7 +582,7 @@ fn a_copy_brings_everything_back_elsewhere() {
     assert_eq!(s.check_recovery_key(&key), Ok(true));
     // With a master password of its own, on that computer.
     let mut s = session(&to.0, &there);
-    assert!(!s.is_new());
+    assert!(!s.may_restore());
     assert!(matches!(unlock(&mut s, MASTER), Err(Error::WrongPassword { .. })));
     std::thread::sleep(Duration::from_millis(1100));
     unlock(&mut s, "another master").unwrap();
@@ -606,4 +606,38 @@ fn a_big_copy_fits_into_a_message() {
     crate::protocol::send(&mut sent, &request).unwrap();
     let got = crate::protocol::receive::<Request>(&sent[..], crate::protocol::LONGEST).unwrap();
     assert!(matches!(got, crate::protocol::Received::Message(Request::Restore { copy, .. }) if copy.0.len() == format::LARGEST));
+}
+
+#[test]
+fn a_copy_takes_the_place_of_a_damaged_vault() {
+    let (at, device) = (Temp::new("copy-damaged"), device());
+    let mut s = session(&at.0, &device);
+    let key = s.create(&master()).unwrap();
+    add(&mut s, login("https://a.test", "me", "x"));
+    let good = s.copy().unwrap();
+    let mut inside = good.clone();
+    let n = inside.len();
+    inside[n - 40] ^= 1;
+    for broken in [b"half a fi".to_vec(), with_sum(inside)] {
+        fs::write(at.vault(), &broken).unwrap();
+        fs::write(at.0.join("vault.bak"), &broken).unwrap();
+        let mut s = session(&at.0, &device);
+        assert_eq!(unlock(&mut s, MASTER), Err(Error::Damaged));
+        assert!(s.may_restore());
+        // A copy that is no good changes nothing.
+        assert_eq!(restore(&mut s, b"something else", &key), Err(Error::Damaged));
+        assert_eq!(fs::read(at.vault()).unwrap(), broken);
+        restore(&mut s, &good, &key).unwrap();
+        assert_eq!((state(&s), s.list("").unwrap().len()), (State::Unlocked, 1));
+        assert!(!s.may_restore() && !at.0.join("vault.bak").exists());
+        assert_eq!(restore(&mut s, &good, &key), Err(Error::Exists));
+        let kept: Vec<_> = fs::read_dir(&at.0).unwrap().map(|f| f.unwrap().path()).filter(|f| f.to_string_lossy().contains("vault.damaged-")).collect();
+        assert_eq!(kept.iter().filter(|f| fs::read(f).unwrap() == broken).count(), 2);
+    }
+    // Seen as damaged here, but another one has repaired it since.
+    let now = fs::read(at.vault()).unwrap();
+    let mut s = session(&at.0, &device);
+    s.damaged = true;
+    assert_eq!(restore(&mut s, &good, &key), Err(Error::Exists));
+    assert_eq!(fs::read(at.vault()).unwrap(), now);
 }

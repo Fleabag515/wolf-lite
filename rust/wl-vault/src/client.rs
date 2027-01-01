@@ -181,7 +181,8 @@ impl Vault {
         self.ask(Request::CopyLost).map(drop)
     }
 
-    /// Makes the vault from a copy, where there is none yet, and unlocks it. The recovery key
+    /// Makes the vault from a copy, where there is none yet or a damaged one (which is
+    /// kept aside), and unlocks it. The recovery key
     /// stays the same.
     pub fn restore(&self, copy: Vec<u8>, key: &Secret, new_master: &Secret) -> Result<(), Error> {
         self.ask(Request::Restore { copy: Copy(copy), key: key.clone(), new_master: new_master.clone() }).map(drop)
