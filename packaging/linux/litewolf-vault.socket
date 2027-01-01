@@ -1,9 +1,9 @@
 [Unit]
-Description=WolfLite's password vault (socket)
-Documentation=https://github.com/Fleabag515/wolf-lite/blob/main/docs/PASSWORDS.md
+Description=LiteWolf's password vault (socket)
+Documentation=https://github.com/Fleabag515/litewolf/blob/main/docs/PASSWORDS.md
 
 [Socket]
-ListenStream=/run/wolflite-vault.sock
+ListenStream=/run/litewolf-vault.sock
 # Everybody may ask. The kernel says who it is, and everybody gets at their own vault only.
 SocketMode=0666
 RemoveOnStop=yes

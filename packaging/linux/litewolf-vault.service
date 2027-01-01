@@ -1,18 +1,18 @@
 [Unit]
-Description=WolfLite's password vault
-Documentation=https://github.com/Fleabag515/wolf-lite/blob/main/docs/PASSWORDS.md
-Requires=wolflite-vault.socket
-After=wolflite-vault.socket
+Description=LiteWolf's password vault
+Documentation=https://github.com/Fleabag515/litewolf/blob/main/docs/PASSWORDS.md
+Requires=litewolf-vault.socket
+After=litewolf-vault.socket
 
 [Service]
-User=wolflite-vault
-Group=wolflite-vault
+User=litewolf-vault
+Group=litewolf-vault
 # As root: gets the secret of this computer, which only root can read, and hands it over.
-ExecStartPre=+/usr/lib/wolflite/wolflite-vault --prepare
-ExecStart=/usr/lib/wolflite/wolflite-vault
-StateDirectory=wolflite-vault
+ExecStartPre=+/usr/lib/litewolf/litewolf-vault --prepare
+ExecStart=/usr/lib/litewolf/litewolf-vault
+StateDirectory=litewolf-vault
 StateDirectoryMode=0700
-RuntimeDirectory=wolflite-vault
+RuntimeDirectory=litewolf-vault
 RuntimeDirectoryMode=0700
 UMask=0077
 

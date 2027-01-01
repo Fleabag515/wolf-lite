@@ -3,9 +3,9 @@
 no website may get, the offer to save, and the import. All passwords in it are made up.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
-    smoke-passwords.py <path-to-wolf-shell> <path-to-wolflite-vault> [<folder for screenshots>]
+    smoke-passwords.py <path-to-wolf-shell> <path-to-litewolf-vault> [<folder for screenshots>]
 Needs xdotool and ImageMagick. Uses throwaway data folders; WOLFLITE_TEST_SCRIPT (see test_linux.rs)
-does what you would do in the toolbar and in WolfLite's own pages. Websites are only ever looked at
+does what you would do in the toolbar and in LiteWolf's own pages. Websites are only ever looked at
 by their own scripts, which tell their server what they see."""
 import base64, glob, http.server, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, quote, urlsplit
@@ -122,8 +122,8 @@ def site(name):
 BANK, OTHER = site("localhost"), site("localhost")  # (another port is another origin)
 
 
-# ---------------------------------------------------------------- WolfLite
-class WolfLite:
+# ---------------------------------------------------------------- LiteWolf
+class LiteWolf:
     def __init__(self, socket=None, file="export.csv"):
         self.dir = tempfile.mkdtemp(prefix="wl-pass-")
         for d in ("run", "data", "scripts/private", "home/Downloads"):
@@ -144,7 +144,7 @@ class WolfLite:
         self.port = free_port()
         self.app = subprocess.Popen([BIN], env=self.env | {"WOLFLITE_TEST_HTTP": str(self.port)} | more, stdout=self.log, stderr=subprocess.STDOUT)
         if not until(lambda: self.api("/api/tabs").get("tabs"), 60) or not until(lambda: self.toolbar("return !!document.getElementById('passbtn') && !!state") == "true", 30):
-            raise SystemExit("WolfLite does not start:\n" + open(self.dir + "/log").read())
+            raise SystemExit("LiteWolf does not start:\n" + open(self.dir + "/log").read())
 
     def api(self, path):
         try:
@@ -330,7 +330,7 @@ def recovery_kit(w, how, recovery):
     w.press("Save QR picture", "tab", "#view")
     w.see(".png. Move it away")
     w.shot("kit-1-save")
-    txt, png = (glob.glob(f"{w.dir}/home/Downloads/wolflite-recovery-key-*.{e}") for e in ("txt", "png"))
+    txt, png = (glob.glob(f"{w.dir}/home/Downloads/litewolf-recovery-key-*.{e}") for e in ("txt", "png"))
     check(f"{how}: both files are there, for you only", len(txt) == len(png) == 1 and all(os.stat(f).st_mode & 0o77 == 0 for f in txt + png) and recovery in open(txt[0]).read(), txt + png)
 
     w.press("Go on", "tab", "#view")
@@ -369,7 +369,7 @@ def recovery_kit(w, how, recovery):
     w.press("Check", "tab", "#recovery")
     w.page("document.getElementById('whole').value = '0000'; document.querySelector('#under form').requestSubmit()")
     check(f"{how}: what is mistyped is said to be that", w.see("typing mistake"))
-    copy = glob.glob(f"{w.dir}/home/Downloads/wolflite-passwords-*.wolfvault")
+    copy = glob.glob(f"{w.dir}/home/Downloads/litewolf-passwords-*.wolfvault")
     data = open(copy[0], "rb").read() if copy else b""
     check(f"{how}: with nothing readable in it", len(copy) == 1 and not any(t.encode() in data for t in SECRETS + [recovery, "My bank", "anna"]), copy)
     if copy:
@@ -379,7 +379,7 @@ def recovery_kit(w, how, recovery):
 def restoring(copy, txt, recovery):
     """The computer broke: a new one, with nothing but the copy and the key."""
     name = os.path.basename(copy)
-    w, how = WolfLite(file=name), "restored"
+    w, how = LiteWolf(file=name), "restored"
     try:
         chosen = w.dir + "/" + name  # (what the test chooses in the window for files)
         w.own("/passwords")
@@ -405,7 +405,7 @@ def restoring(copy, txt, recovery):
         check(f"{how}: and filling in works", until(lambda: ["anna", "Made-Up-One"] in values("/login")) and said == "", said)
         # Into a vault that is there, by the import page.
         w.own("/import")
-        w.see("WolfLite encrypted copy")
+        w.see("LiteWolf encrypted copy")
         w.press("Choose the copy", "tab", "#pw")
         w.see("Give it its recovery key")
         w.page(f"document.querySelector('#pw .keyfield input').value = {json.dumps(recovery)}; document.querySelector('#pw form').requestSubmit()")
@@ -428,7 +428,7 @@ def filling(w, how):
     check(f"{how}: the page first sees it in the field itself", first.get("fields") == ["anna", "Made-Up-One"], first)
     w.shot(f"{how}-6-filled")
     ask = next(t for t in told if "bridge" in t)
-    check(f"{how}: the page's scripts see none of WolfLite's", ask["names"] == [], ask)
+    check(f"{how}: the page's scripts see none of LiteWolf's", ask["names"] == [], ask)
     check(f"{how}: nor get an answer from the vault", '"refused"' in ask["bridge"]["wlVault"] and "login" not in ask["bridge"]["wlVault"] and "error" in ask["bridge"]["wlLogin"], ask)
 
     w.go(OTHER + "/login")
@@ -756,7 +756,7 @@ def the_rest(w, how, recovery):
     check(f"{how}: the recovery key opens it", w.see("My bank", 60), w.page("return document.body.innerText"))
     # Another own page may not ask, and nothing of it is reachable over HTTP
     w.own("/settings")
-    check(f"{how}: other pages of WolfLite may not ask", w.ask("list", filter="").get("error") == "refused")
+    check(f"{how}: other pages of LiteWolf may not ask", w.ask("list", filter="").get("error") == "refused")
     check(f"{how}: nor is there a way over HTTP", all(not w.api(p) for p in ("/api/vault", "/api/passwords", "/api/passwords/list")))
     w.close()
     log, here = open(w.dir + "/log").read(), []
@@ -794,7 +794,7 @@ def damaged(w, how):
 
 
 def move_to_the_service(socket):
-    w = WolfLite()
+    w = LiteWolf()
     try:
         first_use(w, "before")
         w.close()
@@ -813,7 +813,7 @@ def move_to_the_service(socket):
 
 
 def in_process():
-    w = WolfLite()
+    w = LiteWolf()
     try:
         recovery = first_use(w, "alone")
         folder_tip(w)
@@ -850,10 +850,10 @@ def with_the_service():
         os.remove(d + "/socket")
     service = run()
     until(lambda: os.path.exists(d + "/socket"))
-    w = WolfLite(d + "/socket")
+    w = LiteWolf(d + "/socket")
     try:
         first_use(w, "service")
-        check("service: nothing of the vault is in WolfLite's own folder", not os.path.exists(w.dir + "/data/vault"))
+        check("service: nothing of the vault is in LiteWolf's own folder", not os.path.exists(w.dir + "/data/vault"))
         after_a_restart(w, "service")
         filling(w, "service")
         # It goes away: that is said, and no other vault is made.

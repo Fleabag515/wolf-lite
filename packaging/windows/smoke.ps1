@@ -1,12 +1,12 @@
-# Starts the real WolfLite on Windows and checks what it does: its own pages, a page in a tab, a
-# second start, private windows, ports that are taken, a WolfLite that was killed, and that
+# Starts the real LiteWolf on Windows and checks what it does: its own pages, a page in a tab, a
+# second start, private windows, ports that are taken, a LiteWolf that was killed, and that
 # nothing stays behind. For CI (.github/workflows/shell-windows.yml), like smoke.sh,
 # smoke-port.sh and smoke-channel.sh in packaging/linux.
 #
 #   pwsh -File packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out
 #
 # It works with a copy of the program and data folders of its own (in OUT\work, deleted at the
-# end), but needs port 8090 and shows windows for some minutes: close your own WolfLite first.
+# end), but needs port 8090 and shows windows for some minutes: close your own LiteWolf first.
 # OUT gets what the program printed, its small data files and a picture of the desktop.
 #
 # -OtherUser also makes a second Windows user for a while, and needs an administrator.
@@ -173,8 +173,8 @@ $Out = (New-Item -ItemType Directory -Force -Path $Out).FullName
 $work = Join-Path $Out 'work'
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 New-Item -ItemType Directory -Path $work | Out-Null
-# (a copy, so that its processes can be told from any other WolfLite)
-$wolf = Join-Path $work 'wolflite-smoke.exe'
+# (a copy, so that its processes can be told from any other LiteWolf)
+$wolf = Join-Path $work 'litewolf-smoke.exe'
 Copy-Item (Resolve-Path $Exe) $wolf
 foreach ($v in 'WOLFLITE_PORT', 'WOLFLITE_HIDDEN', 'WOLFLITE_DEVTOOLS_PORT', 'WOLFLITE_ENGINE_ARGS', 'WOLFLITE_SLOW_START', 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WOLFLITE_DATA_DIR') {
     Remove-Item "env:$v" -ErrorAction SilentlyContinue
@@ -196,7 +196,7 @@ function Start-Wolf([string]$Name, [string[]]$Arguments = @()) {
 function Get-Printed($P) { [string](Get-Content $P.Log -Raw -ErrorAction SilentlyContinue) }
 function Get-Listening([int]$Id) { @(Get-NetTCPConnection -State Listen -OwningProcess $Id -ErrorAction SilentlyContinue) }
 function Get-Api([int]$Port, [string]$Path) { Invoke-RestMethod "http://127.0.0.1:$Port$Path" -TimeoutSec 10 }
-# The way launch.rs tells a WolfLite from another program
+# The way launch.rs tells a LiteWolf from another program
 function Test-IsWolf([int]$Port) {
     $u = Get-Api $Port '/api/update'
     $names = $u.PSObject.Properties.Name
@@ -240,13 +240,13 @@ function Test-Closes($P, [string]$What = 'it closes') {
     Check "$What, exit code 0" ($ended -and $P.ExitCode -eq 0) $(if ($ended) { "exit code $($P.ExitCode)$(if ($P.Log) { '; ' + (Get-Printed $P) })" } else { 'still there after 20 s' })
 }
 # Its event loop has run: only then does a window that gives no answer count as one that hangs
-# (before that, WolfLite is still starting). A title arrives by way of that loop.
+# (before that, LiteWolf is still starting). A title arrives by way of that loop.
 function Wait-Loop([int]$Port) {
     $site = New-Site '127.0.0.1' 0 $html
     $null = Get-Api $Port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$($site.Port)/page?loop") + '&win=1')
     if (-not (Wait-Until 60 { (Get-Tabs $Port).title -contains 'Smoke page' })) { throw 'no page loads in it' }
 }
-# The name of the pipe of the WolfLite with this data folder
+# The name of the pipe of the LiteWolf with this data folder
 function Get-PipeName {
     $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("\\?\$data`0"))
     'wolflite-' + (($hash[0..7] | ForEach-Object { $_.ToString('x2') }) -join '')
@@ -254,14 +254,14 @@ function Get-PipeName {
 # A start that has to say that the one that runs does not answer, and to end with exit code 1
 function Test-SaysItHangs([string]$What) {
     $p = Start-Wolf 'told-that-it-hangs' @('https://lost.invalid/')
-    $said = Wait-Until 60 { $p.HasExited -or (Get-Listening $p.Id).Count -or [SmokeWindows]::Titles($p.Id) -contains "WolfLite can't start" }
+    $said = Wait-Until 60 { $p.HasExited -or (Get-Listening $p.Id).Count -or [SmokeWindows]::Titles($p.Id) -contains "LiteWolf can't start" }
     Check "${What}: a second start says so" ($said -and -not $p.HasExited -and (Get-Printed $p) -match 'running already, but it does not answer') "$(if ($p.HasExited) { "exit code $($p.ExitCode)" }); it listens on: $((Get-Listening $p.Id).LocalPort); $(Get-Printed $p)"
-    [SmokeWindows]::Close($p.Id, "WolfLite can't start")
+    [SmokeWindows]::Close($p.Id, "LiteWolf can't start")
     $ended = $p.WaitForExit(10000)
     Check "${What}: and ends, exit code 1" ($ended -and $p.ExitCode -eq 1) $(if ($ended) { "exit code $($p.ExitCode)" } else { 'still there after 10 s' })
     if (-not $ended) { $p.Kill() }
 }
-function Get-Privates { @(Get-CimInstance Win32_Process -Filter "Name='wolflite-smoke.exe'" | Where-Object { $_.CommandLine -match '--private \d' }) }
+function Get-Privates { @(Get-CimInstance Win32_Process -Filter "Name='litewolf-smoke.exe'" | Where-Object { $_.CommandLine -match '--private \d' }) }
 # (a private window's folder is deleted by a process that tries for a minute)
 function Test-NothingStays([string]$What) {
     $none = Wait-Until 75 { (Get-Rest).Count -eq 0 }
@@ -320,10 +320,10 @@ function Get-Eval([int]$Tools, [scriptblock]$Is, [string]$Js) {
 }
 
 # It makes the Start menu entry point to itself: put back what was there.
-$lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\WolfLite.lnk'
+$lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LiteWolf.lnk'
 $lnkBefore = if (Test-Path $lnk) { [IO.File]::ReadAllBytes($lnk) }
 
-# The page asks WolfLite something the way its page scripts do, and says how that went.
+# The page asks LiteWolf something the way its page scripts do, and says how that went.
 $html = @'
 <!doctype html><meta charset="utf-8"><title>Smoke page</title><h1>Smoke page</h1><script>
 if (/bridge/.test(location.search)) window.__wlApi("/api/report-title?tab_id=" + window.WL_TAB_ID + "&tok=" + encodeURIComponent(window.WL_TOKEN) + "&title=Said+over+the+bridge");
@@ -333,7 +333,7 @@ if (/bridge/.test(location.search)) window.__wlApi("/api/report-title?tab_id=" +
 # Something that only this own page says, and the end of its title in a tab
 $own = [ordered]@{
     '/chrome'    = 'id="setbtn"', ''
-    '/start'     = 'id="recents"', 'WolfLite start'
+    '/start'     = 'id="recents"', 'LiteWolf start'
     '/settings'  = '>Settings</h1>', 'settings'
     '/history'   = '>History</h1>', 'history'
     '/bookmarks' = '>Bookmarks</h1>', 'bookmarks'
@@ -345,15 +345,15 @@ $own = [ordered]@{
 
 try {
     [SmokeWindows]::Follow()
-    if (Get-NetTCPConnection -State Listen -LocalPort 8090 -ErrorAction SilentlyContinue) { throw 'port 8090 is taken: close the WolfLite or the other program that has it' }
+    if (Get-NetTCPConnection -State Listen -LocalPort 8090 -ErrorAction SilentlyContinue) { throw 'port 8090 is taken: close the LiteWolf or the other program that has it' }
 
     Part 'started for the first time' {
         Use-NewData 'first'
         $site = New-Site '127.0.0.1' 0 $html
         $first = Start-Wolf 'first'
-        $port = Wait-Runs $first 'the first WolfLite'
+        $port = Wait-Runs $first 'the first LiteWolf'
         Check 'it is on 8090' ($port -eq 8090) "$port"
-        Check 'its window is there' (Wait-Until 30 { [SmokeWindows]::Titles($first.Id) -contains 'WolfLite' }) ([SmokeWindows]::Titles($first.Id) -join ' | ')
+        Check 'its window is there' (Wait-Until 30 { [SmokeWindows]::Titles($first.Id) -contains 'LiteWolf' }) ([SmokeWindows]::Titles($first.Id) -join ' | ')
         $addresses = @((Get-Listening $first.Id).LocalAddress | Sort-Object -Unique)
         Check 'it listens on 127.0.0.1 only' ("$addresses" -eq '127.0.0.1') "$addresses"
         foreach ($path in $own.Keys) {
@@ -370,7 +370,7 @@ try {
         Check 'a web page loads in a tab and its title arrives' $title "the tabs: $(Get-Tabs $port | ConvertTo-Json -Compress); the page was asked for: $($site.Asked() -join ', ')"
         $tab = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("${url}?bridge"))).tab_id
         $title = Wait-Until 30 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Said over the bridge' }
-        Check 'page scripts are there and reach WolfLite' $title "the tab: $(Get-Tabs $port | Where-Object { $_.id -eq $tab } | ConvertTo-Json -Compress)"
+        Check 'page scripts are there and reach LiteWolf' $title "the tab: $(Get-Tabs $port | Where-Object { $_.id -eq $tab } | ConvertTo-Json -Compress)"
         Check 'the history knows the page' (Wait-Until 10 { (Get-Api $port '/api/history' | ConvertTo-Json -Depth 5) -match '/page\?bridge' }) (Get-Api $port '/api/history' | ConvertTo-Json -Depth 5 -Compress)
         Check 'its data is in its folder' (Wait-Until 15 { (Test-Path "$data\running.lock") -and (Test-Path "$data\webview\EBWebView") })
 
@@ -390,7 +390,7 @@ try {
         $private = Get-Process -Id (Get-Privates)[0].ProcessId
         $null = $private.Handle
         $pport = Wait-Runs $private 'the private window'
-        Check 'it has a window that says so' (Wait-Until 30 { [SmokeWindows]::Titles($private.Id) -contains 'WolfLite (private)' }) ([SmokeWindows]::Titles($private.Id) -join ' | ')
+        Check 'it has a window that says so' (Wait-Until 30 { [SmokeWindows]::Titles($private.Id) -contains 'LiteWolf (private)' }) ([SmokeWindows]::Titles($private.Id) -join ' | ')
         $title = Wait-Until 60 { (Get-Tabs $pport | Where-Object { $_.url -eq "$url`?private" }).title -eq 'Smoke page' }
         Check 'the page loads in it' $title "$(Get-Tabs $pport | ConvertTo-Json -Compress)"
         Check 'and only in it' (-not ((Get-Tabs $port).url -like '*?private'))
@@ -405,7 +405,7 @@ try {
         Check 'its toolbar was there all the time' ((Get-Printed $first) -notmatch 'toolbar was gone') (Get-Printed $first)
 
         # Closed as with the X
-        [SmokeWindows]::Close($first.Id, 'WolfLite')
+        [SmokeWindows]::Close($first.Id, 'LiteWolf')
         Test-Closes $first 'closing its window ends it'
         Test-NothingStays 'closing it'
         Check 'no port was written down: 8090 is the usual one' (-not (Test-Path "$data\port.json"))
@@ -419,8 +419,8 @@ try {
             $p = Start-Wolf 'place'
             $port = Wait-Runs $p $What
             # (it is made ready before the first of its pages asks for anything)
-            $null = Wait-Until 30 { (Get-Tabs $port).Count -and (Test-Path "$data\webview\EBWebView") -and [SmokeWindows]::Titles($p.Id) -contains 'WolfLite' }
-            $script:at = [SmokeWindows]::Where($p.Id, 'WolfLite')
+            $null = Wait-Until 30 { (Get-Tabs $port).Count -and (Test-Path "$data\webview\EBWebView") -and [SmokeWindows]::Titles($p.Id) -contains 'LiteWolf' }
+            $script:at = [SmokeWindows]::Where($p.Id, 'LiteWolf')
             $l, $t, $r, $b, $wl, $wt, $wr, $wb = $script:at
             $script:is = "the window: $l,$t to $r,$b; the work area: $wl,$wt to $wr,$wb"
             Note "${What}: $script:is"
@@ -450,14 +450,14 @@ try {
         Use-NewData 'noengine'
         $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = (New-Item -ItemType Directory -Path "$work\noengine").FullName
         $one = Start-Wolf 'no-engine'
-        Check 'without a web engine, it says so in a window' (Wait-Until 40 { [SmokeWindows]::Titles($one.Id) -contains "WolfLite can't start" }) ($(if ($one.HasExited) { "it ended with $($one.ExitCode); $(Get-Printed $one)" } else { [SmokeWindows]::Titles($one.Id) -join ' | ' }))
+        Check 'without a web engine, it says so in a window' (Wait-Until 40 { [SmokeWindows]::Titles($one.Id) -contains "LiteWolf can't start" }) ($(if ($one.HasExited) { "it ended with $($one.ExitCode); $(Get-Printed $one)" } else { [SmokeWindows]::Titles($one.Id) -join ' | ' }))
         Check 'and prints it, not a panic' ((Get-Printed $one) -match 'could not open its window' -and (Get-Printed $one) -notmatch 'panicked') (Get-Printed $one)
         Save-Screen 'smoke-windows-no-engine.png'
         $two = Start-Wolf 'second-to-one-without-a-window' @('https://lost.invalid/')
-        $said = Wait-Until 40 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "WolfLite can't start" }
+        $said = Wait-Until 40 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "LiteWolf can't start" }
         Check 'while that is up, a second start is not silent either' ($said -and -not $two.HasExited -and (Get-Printed $two) -match 'could not open its window') "$(if ($two.HasExited) { "exit code $($two.ExitCode)" }) $(Get-Printed $two)"
         if (-not $two.HasExited) { $two.Kill() }
-        [SmokeWindows]::Close($one.Id, "WolfLite can't start")
+        [SmokeWindows]::Close($one.Id, "LiteWolf can't start")
         $ended = $one.WaitForExit(10000)
         Check 'once that is closed it ends, exit code 1' ($ended -and $one.ExitCode -eq 1) $(if ($ended) { "exit code $($one.ExitCode)" } else { 'still there after 10 s' })
         $env:WOLFLITE_PORT = Get-FreePort
@@ -504,7 +504,7 @@ try {
         Use-NewData 'taken'
         $other = New-Site '127.0.0.1' 8090 ''
         $one = Start-Wolf '8090-taken'
-        $port = Wait-Runs $one 'with 8090 taken, WolfLite'
+        $port = Wait-Runs $one 'with 8090 taken, LiteWolf'
         Check 'it took another port' ($port -ne 8090) "$port"
         $kept = [string](Get-Content "$data\port.json" -Raw -ErrorAction SilentlyContinue)
         Check 'and wrote it down' ($kept.Trim() -eq "$port") "port.json: '$kept'"
@@ -516,7 +516,7 @@ try {
         # What was written down is stale: now yet another program has that one
         $null = New-Site '127.0.0.1' $port ''
         $two = Start-Wolf 'both-taken'
-        $new = Wait-Runs $two 'with that port taken as well, WolfLite'
+        $new = Wait-Runs $two 'with that port taken as well, LiteWolf'
         Check 'it took a third port' ($new -ne 8090 -and $new -ne $port) "$new"
         Start-Again 'with both taken, a second start' @('https://third.invalid/')
         Check 'with both taken, it finds the first' (Wait-Tab $new 'https://third.invalid/')
@@ -530,9 +530,9 @@ try {
             Use-NewData ('all' + $address.Replace(':', 'v6').Replace('.', ''))
             $null = New-Site $address 8090 ''
             $one = Start-Wolf '8090-taken-everywhere'
-            $port = Wait-Runs $one "with 8090 taken on $address, WolfLite"
+            $port = Wait-Runs $one "with 8090 taken on $address, LiteWolf"
             $there = try { (Invoke-WebRequest 'http://127.0.0.1:8090/' -UseBasicParsing -TimeoutSec 10).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
-            Check "it leaves 127.0.0.1:8090 to the program on $address" ($port -ne 8090 -and $there -eq 404) "WolfLite is on $port, 127.0.0.1:8090 answers $there"
+            Check "it leaves 127.0.0.1:8090 to the program on $address" ($port -ne 8090 -and $there -eq 404) "LiteWolf is on $port, 127.0.0.1:8090 answers $there"
             Stop-Hard $one
         }
     }
@@ -542,9 +542,9 @@ try {
         $busy = New-Site '127.0.0.1' 0 ''
         $env:WOLFLITE_PORT = $busy.Port
         $one = Start-Wolf 'asked-for-port-taken'
-        Check 'it says so in a window' (Wait-Until 40 { [SmokeWindows]::Titles($one.Id) -contains "WolfLite can't start" }) ($(if ($one.HasExited) { "it ended with $($one.ExitCode)" } else { [SmokeWindows]::Titles($one.Id) -join ' | ' }))
+        Check 'it says so in a window' (Wait-Until 40 { [SmokeWindows]::Titles($one.Id) -contains "LiteWolf can't start" }) ($(if ($one.HasExited) { "it ended with $($one.ExitCode)" } else { [SmokeWindows]::Titles($one.Id) -join ' | ' }))
         Check 'and prints it' ((Get-Printed $one) -match "can't use port $($busy.Port)") (Get-Printed $one)
-        [SmokeWindows]::Close($one.Id, "WolfLite can't start")
+        [SmokeWindows]::Close($one.Id, "LiteWolf can't start")
         $ended = $one.WaitForExit(10000)
         Check 'once that is closed it ends, exit code 1' ($ended -and $one.ExitCode -eq 1) $(if ($ended) { "exit code $($one.ExitCode)" } else { 'still there after 10 s' })
         # (what automatic tests use)
@@ -678,7 +678,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
     # from this computer. Looked at with developer tools, as the page isn't ours.
     Part 'page scripts on a website' {
         Use-NewData 'website'
-        # And an add-on that changes every page of this computer. It may not get at WolfLite's own ones: the engine
+        # And an add-on that changes every page of this computer. It may not get at LiteWolf's own ones: the engine
         # leaves 127.0.0.1 alone, whatever the port (see engine() in main.rs).
         $site = New-Site '127.0.0.1' 0 $html
         $addon = (New-Item -ItemType Directory -Path "$work\addon").FullName
@@ -689,7 +689,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         $env:WOLFLITE_DEVTOOLS_PORT = $tools = Get-FreePort
         $one = Start-Wolf 'website'
         $port = Wait-Runs $one 'a copy with a port of its own'
-        # WolfLite's own pages in the engine: each shows its text, and the toolbar its buttons
+        # LiteWolf's own pages in the engine: each shows its text, and the toolbar its buttons
         $shows = '[document.title, document.body.innerText.trim().length > 20, document.body.getBoundingClientRect().height > 100].join("|")'
         foreach ($path in @($own.Keys) -ne '/chrome') {
             $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$port$path"))
@@ -707,7 +707,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         } else {
             $js = 'window.__wlApi("/api/report-title?tab_id=" + WL_TAB_ID + "&tok=" + encodeURIComponent(WL_TOKEN) + "&title=Said+by+a+website").then(JSON.stringify)'
             $said = Get-Eval $tools { $_.url -eq 'https://example.com/' } $js
-            Check 'page scripts reach WolfLite from an https website' (Wait-Until 5 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Said by a website' }) $said
+            Check 'page scripts reach LiteWolf from an https website' (Wait-Until 5 { (Get-Tabs $port | Where-Object { $_.id -eq $tab }).title -eq 'Said by a website' }) $said
             Save-Screen 'smoke-windows-website.png'
         }
         $other = (Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($site.Port)/page"))).tab_id
@@ -770,18 +770,18 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
             $port = Wait-Runs $one 'one that will hang'
             $thread = $null
             if ($how -eq 'only its window') {
-                if (-not (Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' })) { throw 'it has no window' }
+                if (-not (Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'LiteWolf' })) { throw 'it has no window' }
                 Wait-Loop $port
-                $thread = [SmokeWindows]::Hang($one.Id, 'WolfLite')
+                $thread = [SmokeWindows]::Hang($one.Id, 'LiteWolf')
                 Check 'the rest of it still answers' (Test-IsWolf $port)
             } else { $null = [SmokeWindows]::NtSuspendProcess($one.Handle) }
             $two = Start-Wolf 'second-to-one-that-hangs' @('https://lost.invalid/')
-            $said = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "WolfLite can't start" }
+            $said = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "LiteWolf can't start" }
             $what = if ($two.HasExited) { "it ended with exit code $($two.ExitCode)" } else { "its windows: $([SmokeWindows]::Titles($two.Id) -join ' | ')" }
             Check 'a second start says so in a window' ($said -and -not $two.HasExited) "$what; it printed: $(Get-Printed $two)"
             Check 'and prints it' ((Get-Printed $two) -match 'running already, but it does not answer') (Get-Printed $two)
             Save-Screen "smoke-windows-hangs-$($how.Length).png"
-            [SmokeWindows]::Close($two.Id, "WolfLite can't start")
+            [SmokeWindows]::Close($two.Id, "LiteWolf can't start")
             $ended = $two.WaitForExit(10000)
             Check 'once that is closed it ends, exit code 1' ($ended -and $two.ExitCode -eq 1) $(if ($ended) { "exit code $($two.ExitCode)" } else { 'still there after 10 s' })
             if ($thread) { [SmokeWindows]::GoOn($thread) } else { $null = [SmokeWindows]::NtResumeProcess($one.Handle) }
@@ -811,17 +811,17 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         $said = Get-Api $port ('/api/window/start?private=0&url=' + [uri]::EscapeDataString("$url`?port"))
         Check 'over the port it takes an address as well' ($said.wolflite -is [string]) "$($said | ConvertTo-Json -Compress)"
         $titles = [SmokeWindows]::Titles($one.Id)
-        Check 'all that while it had no window yet' (-not $one.HasExited -and $titles -notcontains 'WolfLite') "after $([int]([DateTime]::UtcNow - $since).TotalSeconds) s: $($titles -join ' | ')"
-        Check 'then both windows are there' (Wait-Until 60 { @([SmokeWindows]::Titles($one.Id) -eq 'WolfLite').Count -eq 2 }) ([SmokeWindows]::Titles($one.Id) -join ' | ')
+        Check 'all that while it had no window yet' (-not $one.HasExited -and $titles -notcontains 'LiteWolf') "after $([int]([DateTime]::UtcNow - $since).TotalSeconds) s: $($titles -join ' | ')"
+        Check 'then both windows are there' (Wait-Until 60 { @([SmokeWindows]::Titles($one.Id) -eq 'LiteWolf').Count -eq 2 }) ([SmokeWindows]::Titles($one.Id) -join ' | ')
         # (the first address went to the first window, the other to the one that came then)
         foreach ($what in @('early', 1), @('port', 2)) {
             $shown = Wait-Until 60 { @((Get-Api $port "/api/state?win=$($what[1])").tabs | Where-Object { $_.url -eq "$url`?$($what[0])" -and $_.title -eq 'Smoke page' }).Count -eq 1 }
             Check "and the page that was asked for ($($what[0])) is open in window $($what[1]), once" $shown "$((Get-Api $port "/api/state?win=$($what[1])").tabs | ConvertTo-Json -Compress)"
         }
         # From now on silence does mean that it hangs
-        $thread = [SmokeWindows]::Hang($one.Id, 'WolfLite')
+        $thread = [SmokeWindows]::Hang($one.Id, 'LiteWolf')
         $two = Start-Wolf 'second-to-one-that-started-slowly' @('https://lost.invalid/')
-        $said = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "WolfLite can't start" }
+        $said = Wait-Until 60 { $two.HasExited -or [SmokeWindows]::Titles($two.Id) -contains "LiteWolf can't start" }
         Check 'if it hangs after that, a second start says so' ($said -and -not $two.HasExited -and (Get-Printed $two) -match 'running already, but it does not answer') "$(if ($two.HasExited) { "exit code $($two.ExitCode)" }) $(Get-Printed $two)"
         if (-not $two.HasExited) { $two.Kill() }
         [SmokeWindows]::GoOn($thread)
@@ -833,9 +833,9 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
     Part 'closed while it starts, and started again' {
         $site = New-Site '127.0.0.1' 0 $html
         $url = "http://127.0.0.1:$($site.Port)/page"
-        # The WolfLite that runs now, but not the private windows: @(process, port)
+        # The LiteWolf that runs now, but not the private windows: @(process, port)
         function Get-Running {
-            foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='wolflite-smoke.exe'" | Where-Object { $_.CommandLine -notmatch '--private \d' })) {
+            foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='litewolf-smoke.exe'" | Where-Object { $_.CommandLine -notmatch '--private \d' })) {
                 foreach ($c in (Get-Listening $p.ProcessId)) { if (Test-IsWolf $c.LocalPort) { return [int]$p.ProcessId, [int]$c.LocalPort } }
             }
         }
@@ -843,8 +843,8 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
             Use-NewData "closed-early-$n"
             $one = Start-Wolf 'closed-early'
             $until = [DateTime]::UtcNow.AddSeconds(60)
-            while ([SmokeWindows]::Titles($one.Id) -notcontains 'WolfLite' -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 5 }
-            [SmokeWindows]::Close($one.Id, 'WolfLite')
+            while ([SmokeWindows]::Titles($one.Id) -notcontains 'LiteWolf' -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 5 }
+            [SmokeWindows]::Close($one.Id, 'LiteWolf')
             $two = Start-Wolf 'after-an-early-close' @("$url`?again=$n")
             $open = Wait-Until 60 { $id, $script:port = Get-Running; @(Get-Tabs $script:port | Where-Object { $_.url -eq "$url`?again=$n" -and $_.title -eq 'Smoke page' }).Count -eq 1 }
             Check "closed as soon as it has a window ($n): the address of the next start is open" $open "the first: $(if ($one.HasExited) { "exit code $($one.ExitCode)" } else { 'runs' }), the second: $(if ($two.HasExited) { "exit code $($two.ExitCode)" } else { 'runs' }); $(Get-Printed $one) $(Get-Printed $two)"
@@ -861,17 +861,17 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
             $null = Get-Api $port '/api/window/close'
             if ($how -match 'and then') { Start-Again 'the start with nothing' @() }
             Start-Again "the start with $how" @(switch -Regex ($how) { 'an address$' { "$url`?early" } 'a private window' { '--private-window'; "$url`?early" } })
-            Check 'the first had no window until then' ([SmokeWindows]::Titles($one.Id) -notcontains 'WolfLite')
+            Check 'the first had no window until then' ([SmokeWindows]::Titles($one.Id) -notcontains 'LiteWolf')
             if ($how -eq 'a private window') {
                 Check 'the private window opens' (Wait-Until 60 { (Get-Privates).Count -eq 1 })
                 Test-Closes $one 'and the first closes'
                 Check 'the private window stays' ((Get-Privates).Count -eq 1)
             } else {
-                Check 'there is a window' (Wait-Until 60 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' })
+                Check 'there is a window' (Wait-Until 60 { [SmokeWindows]::Titles($one.Id) -contains 'LiteWolf' })
                 if ($how -match 'an address$') {
                     Check 'with that address, once' (Wait-Until 60 { @(Get-Tabs $port | Where-Object { $_.url -eq "$url`?early" -and $_.title -eq 'Smoke page' }).Count -eq 1 }) "$(if ($one.HasExited) { "exit code $($one.ExitCode)" }) $(Get-Printed $one)"
                 } else { Wait-Loop $port }
-                Check 'and only one' (@([SmokeWindows]::Titles($one.Id) -eq 'WolfLite').Count -eq 1) ([SmokeWindows]::Titles($one.Id) -join ' | ')
+                Check 'and only one' (@([SmokeWindows]::Titles($one.Id) -eq 'LiteWolf').Count -eq 1) ([SmokeWindows]::Titles($one.Id) -join ' | ')
                 $null = Get-Api $port '/api/window/close'
                 Test-Closes $one 'closed once more, it ends'
             }
@@ -891,8 +891,8 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         Start-Again 'a start in the first minute' @('https://early.invalid/')
         $null = Wait-Until 70 { ([DateTime]::UtcNow - $since).TotalSeconds -gt 62 }
         Test-SaysItHangs 'after a minute without a window'
-        Check 'all that while it had no window' ([SmokeWindows]::Titles($one.Id) -notcontains 'WolfLite') "$([int]([DateTime]::UtcNow - $since).TotalSeconds) s"
-        Check 'if there is one after all, what was accepted opens' ((Wait-Until 60 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' }) -and (Wait-Tab $port 'https://early.invalid/'))
+        Check 'all that while it had no window' ([SmokeWindows]::Titles($one.Id) -notcontains 'LiteWolf') "$([int]([DateTime]::UtcNow - $since).TotalSeconds) s"
+        Check 'if there is one after all, what was accepted opens' ((Wait-Until 60 { [SmokeWindows]::Titles($one.Id) -contains 'LiteWolf' }) -and (Wait-Tab $port 'https://early.invalid/'))
         Wait-Loop $port
         Check 'and what was refused does not' (-not ((Get-Tabs $port).url -contains 'https://lost.invalid/')) "$((Get-Tabs $port).url)"
         Start-Again 'a start after that' @('https://found.invalid/')
@@ -910,7 +910,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         Wait-Loop $port
         Start-Again 'without a lock, a second start' @('https://second.invalid/')
         Check 'it finds the first by its port' (Wait-Tab $port 'https://second.invalid/')
-        $thread = [SmokeWindows]::Hang($one.Id, 'WolfLite')
+        $thread = [SmokeWindows]::Hang($one.Id, 'LiteWolf')
         Test-SaysItHangs 'without a lock, its window hangs'
         [SmokeWindows]::GoOn($thread)
         $null = [SmokeWindows]::NtSuspendProcess($one.Handle)
@@ -919,11 +919,11 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
         Stop-Hard $one
         Remove-Rest-Of-It
 
-        # A program that says nothing, while no WolfLite runs with that folder, can't be told from
+        # A program that says nothing, while no LiteWolf runs with that folder, can't be told from
         # one that hangs. One that answers can.
         $other = New-Site '127.0.0.1' 8090 ''
         $one = Start-Wolf 'no-lock-and-8090-taken'
-        $port = Wait-Runs $one 'without a lock and with 8090 taken by another program, WolfLite'
+        $port = Wait-Runs $one 'without a lock and with 8090 taken by another program, LiteWolf'
         Check 'it took another port' ($port -ne 8090) "$port"
         Stop-Hard $one
         $other.Stop()
@@ -958,25 +958,25 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
             $one = Start-Wolf 'no-pipe'
             $port = Wait-Runs $one 'one without a pipe'
             Check 'it says that it has none' ((Get-Printed $one) -match 'no channel for other windows') (Get-Printed $one)
-            Check 'its window is there' (Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'WolfLite' })
+            Check 'its window is there' (Wait-Until 30 { [SmokeWindows]::Titles($one.Id) -contains 'LiteWolf' })
             Start-Again 'without a pipe, a second start' @('https://second.invalid/')
             Check 'without a pipe, it finds the first by its port' (Wait-Tab $port 'https://second.invalid/')
             $null = [SmokeWindows]::NtSuspendProcess($one.Handle)
             $two = Start-Wolf 'second-to-one-without-a-pipe-that-hangs' @('https://lost.invalid/')
-            $said = Wait-Until 60 { $two.HasExited -or (Get-Listening $two.Id).Count -or [SmokeWindows]::Titles($two.Id) -contains "WolfLite can't start" }
+            $said = Wait-Until 60 { $two.HasExited -or (Get-Listening $two.Id).Count -or [SmokeWindows]::Titles($two.Id) -contains "LiteWolf can't start" }
             Check 'if that hangs, no second one runs in its folder' ($said -and -not $two.HasExited -and -not (Get-Listening $two.Id).Count) "it listens on: $((Get-Listening $two.Id).LocalPort); $(Get-Printed $two)"
             Check 'and it is said' ((Get-Printed $two) -match 'running already, but it does not answer') (Get-Printed $two)
-            [SmokeWindows]::Close($two.Id, "WolfLite can't start")
+            [SmokeWindows]::Close($two.Id, "LiteWolf can't start")
             $ended = $two.WaitForExit(10000)
             Check 'once that is closed it ends, exit code 1' ($ended -and $two.ExitCode -eq 1) $(if ($ended) { "exit code $($two.ExitCode)" } else { 'still there after 10 s' })
             $null = [SmokeWindows]::NtResumeProcess($one.Handle)
         } finally { $pipe.Dispose() }
     }
 
-    # All who are signed in to a computer share its ports. What you open is not for the WolfLite of
+    # All who are signed in to a computer share its ports. What you open is not for the LiteWolf of
     # somebody else.
-    if ($OtherUser) { Part 'another user runs WolfLite' {
-        $name = 'wolflite-smoke'
+    if ($OtherUser) { Part 'another user runs LiteWolf' {
+        $name = 'litewolf-smoke'
         $word = 'Aa1!' + [guid]::NewGuid().ToString('N').Substring(0, 10)
         $null = net.exe user $name $word /add
         if ($LASTEXITCODE) { throw 'the second user can not be made' }
@@ -989,7 +989,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
                 $line = "/d /s /c `"set `"WOLFLITE_DATA_DIR=$work\$Data`"&& `"$wolf`" $Address > `"$work\$Log.txt`" 2>&1`""
                 $null = Start-Process cmd.exe -ArgumentList $line -Credential $who -WorkingDirectory $work -WindowStyle Hidden -PassThru
                 $null = Wait-Until 30 { ($script:theirs = Get-Rest | Where-Object { $_.ExecutablePath -eq $wolf -and $before -notcontains [int]$_.ProcessId } | Select-Object -First 1) }
-                if (-not $script:theirs) { throw "that user's WolfLite did not start: $(Get-Content "$work\$Log.txt" -Raw -ErrorAction SilentlyContinue)" }
+                if (-not $script:theirs) { throw "that user's LiteWolf did not start: $(Get-Content "$work\$Log.txt" -Raw -ErrorAction SilentlyContinue)" }
                 $owner = (Invoke-CimMethod $script:theirs -MethodName GetOwner).User
                 Check "it runs as the other user ($Log)" ($owner -eq $name) "$owner"
                 $p = Get-Process -Id $script:theirs.ProcessId
@@ -1002,7 +1002,7 @@ document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remo
             }
 
             $first = Start-Theirs 'theirs-1' 'other-user-first' ''
-            $port1 = Wait-Runs $first "the other user's WolfLite"
+            $port1 = Wait-Runs $first "the other user's LiteWolf"
             Check 'theirs is on 8090' ($port1 -eq 8090) "$port1"
             Use-NewData 'mine-1'
             $mine = Start-Wolf 'mine-next-to-theirs' @('https://mine.invalid/')

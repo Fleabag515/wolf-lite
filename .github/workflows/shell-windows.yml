@@ -1,5 +1,5 @@
 name: shell-windows
-# Starts the real WolfLite on Windows and drives it (packaging/windows/smoke.ps1), then installs
+# Starts the real LiteWolf on Windows and drives it (packaging/windows/smoke.ps1), then installs
 # and uninstalls it (test-install.ps1).
 #
 # To run this for a branch without a pull request, push it to wintest/NAME as well:
@@ -57,14 +57,14 @@ jobs:
       - name: It runs without the C++ runtime being installed
         shell: bash
         run: |
-          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::WolfLite.exe needs vcruntime140.dll"; exit 1; fi
+          if grep -aqi vcruntime140 rust/target/release/wolf-shell.exe; then echo "::error::LiteWolf.exe needs vcruntime140.dll"; exit 1; fi
 
       - name: Start-up test
         shell: pwsh
         timeout-minutes: 20
         run: packaging/windows/smoke.ps1 -Exe rust/target/release/wolf-shell.exe -Out out -OtherUser
 
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
+      - name: Installer test (installs, opens and uninstalls LiteWolf the way the README says)
         if: ${{ !cancelled() && hashFiles('rust/target/release/wolf-shell.exe') != '' }}
         shell: pwsh
         timeout-minutes: 10

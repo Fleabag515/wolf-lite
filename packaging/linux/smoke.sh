@@ -24,9 +24,9 @@ PID=$!
 for i in $(seq 1 40); do curl -sf $API/api/tabs >/dev/null && break; sleep 0.5; done
 curl -sf $API/api/tabs >/dev/null && ok "answers" || { bad "never answers"; cat shell.log; exit 1; }
 
-# 1. A WolfLite page
+# 1. A LiteWolf page
 curl -sf "$API/api/tabs/new?url=wolf://localhost/about" >/dev/null
-wait_for 20 "WolfLite — about" && ok "own page there" || bad "own page not there"
+wait_for 20 "LiteWolf — about" && ok "own page there" || bad "own page not there"
 
 # 2. A website that sends its visitors on: the tab is given the first address when it is opened, so
 #    only the native load handler can have reported the last one.

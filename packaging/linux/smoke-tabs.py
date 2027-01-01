@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless test of the tabs and the toolbar: that tabs load whatever the others do, that one whose
 page's process has died can be used again, that a tab has the address of the page that is in it,
-that what drops down from the toolbar lies over the page, that nothing dropped on the toolbar or on one of WolfLite's own pages takes its place, that a tab
+that what drops down from the toolbar lies over the page, that nothing dropped on the toolbar or on one of LiteWolf's own pages takes its place, that a tab
 fills the window again after split view, and that closed tabs and windows leave nothing open.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
@@ -105,7 +105,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 W = f"http://127.0.0.1:{server.server_port}"
 
 
-# ---------------------------------------------------------------- WolfLite
+# ---------------------------------------------------------------- LiteWolf
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -162,7 +162,7 @@ def pull(x0, y0, x1, y1):
 
 
 def replacements():
-    """How often WolfLite has made another toolbar because the one it had was gone."""
+    """How often LiteWolf has made another toolbar because the one it had was gone."""
     log.flush()
     return open(T + "/log").read().count("the toolbar was gone")
 
@@ -240,7 +240,7 @@ def colors():
 
 def window():
     """Its x, y, width and height."""
-    ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^WolfLite$"], capture_output=True, text=True).stdout.split()
+    ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^LiteWolf$"], capture_output=True, text=True).stdout.split()
     if not ids: return None
     g = subprocess.run(["xdotool", "getwindowgeometry", "--shell", ids[0]], capture_output=True, text=True).stdout
     g = dict(l.split("=") for l in g.split() if "=" in l)
@@ -251,7 +251,7 @@ def open_files(): return len(os.listdir(f"/proc/{app.pid}/fd"))
 
 
 def leaves_nothing(what, rounds, once):
-    """However often it is done, WolfLite doesn't have more and more files open."""
+    """However often it is done, LiteWolf doesn't have more and more files open."""
     for _ in range(3):  # (what is only opened the first time)
         once()
     time.sleep(1)
@@ -292,8 +292,8 @@ def kill_pages():
 
 
 try:
-    check("WolfLite starts", until(lambda: tabs(), 40))
-    until(lambda: front().get("title") == "WolfLite start", 30)
+    check("LiteWolf starts", until(lambda: tabs(), 40))
+    until(lambda: front().get("title") == "LiteWolf start", 30)
     check("the start page is drawn", until(drawn))
 
     # ------------------------------------------------------------ what is dropped on the toolbar
@@ -341,13 +341,13 @@ try:
     for o in tabs()[1:]:
         close_tab(o["id"])
 
-    # Nor does one of WolfLite's own pages, in the other half of the window, run or show what is
-    # dropped on it. (It may ask WolfLite for anything.) At a text, and at a slider: that is a
+    # Nor does one of LiteWolf's own pages, in the other half of the window, run or show what is
+    # dropped on it. (It may ask LiteWolf for anything.) At a text, and at a slider: that is a
     # field too, but none for text.
     for page, place in (("/settings", (900, 400)), ("/settings#dim-strength", (1180, 160)), ("/history", (900, 600))):
         for to in (f"javascript:void(new Image().src='{W}/ran')", ""):
             own = open_tab(OWN + page)
-            until(lambda: tab(own).get("title", "").startswith("WolfLite —") and drawn())
+            until(lambda: tab(own).get("title", "").startswith("LiteWolf —") and drawn())
             t, done = drop(to, place, own)
             time.sleep(1)
             check(f"{to.split('(')[0] or 'a link'} dropped on {page}: it stays, and nothing comes of it",
@@ -356,7 +356,7 @@ try:
             close_tab(t), close_tab(own)
     # Its own drags still work: a bookmark to another place in the list.
     own = open_tab(OWN + "/bookmarks")
-    until(lambda: tab(own).get("title") == "WolfLite — bookmarks" and drawn())
+    until(lambda: tab(own).get("title") == "LiteWolf — bookmarks" and drawn())
     time.sleep(0.5)
     marks = kept()
     pull(500, 310, 500, 412)
@@ -430,7 +430,7 @@ try:
             time.sleep(0.25)
             go(t, second)
             if second.startswith(OWN):
-                ok = until(lambda: tab(t).get("title") == "WolfLite — settings", 6) and tab(t).get("url") == second
+                ok = until(lambda: tab(t).get("title") == "LiteWolf — settings", 6) and tab(t).get("url") == second
             else:
                 ok = until(lambda: asked_for.count("/held-second") > seen, 6)
                 time.sleep(0.5)
@@ -521,7 +521,7 @@ try:
     b = open_tab(W + "/after")
     check("those were closed: the next tab loads", titled(b, "/after"), tab(b))
     c = open_tab(OWN + "/about")
-    check("one of WolfLite's own pages does too", titled(c, "WolfLite — about"), tab(c))
+    check("one of LiteWolf's own pages does too", titled(c, "LiteWolf — about"), tab(c))
     visits = [h["url"] for h in api("/api/history").get("items", [])]
     check("the history has what was loaded, once, and not what never came", visits.count(W + "/after") == 1 and W + "/held-page" not in visits, visits)
     let_go.set()
@@ -645,7 +645,7 @@ try:
 
     def a_tab():
         i = open_tab(OWN + "/about")
-        ok = until(lambda: tab(i).get("title") == "WolfLite — about")
+        ok = until(lambda: tab(i).get("title") == "LiteWolf — about")
         close_tab(i)
         return ok
 
@@ -657,7 +657,7 @@ try:
     leaves_nothing("tabs", 60, a_tab)
     leaves_nothing("windows", 12, a_window)
 
-    check("WolfLite still runs", app.poll() is None and tabs())
+    check("LiteWolf still runs", app.poll() is None and tabs())
     api("/api/window/close")
     try:
         app.wait(15)

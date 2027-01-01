@@ -100,7 +100,7 @@ def site(host):
 SITE, OTHER, FOREIGN = site("localhost"), site("localhost"), site("127.0.0.1")
 
 
-class WolfLite:
+class LiteWolf:
     def __init__(self, on=True):
         self.dir = tempfile.mkdtemp(prefix="wl-addons-")
         for d in ("run", "data/addons", "home"):
@@ -122,7 +122,7 @@ class WolfLite:
                 "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"}
         self.app = subprocess.Popen([BIN], env=env, stdout=self.log, stderr=subprocess.STDOUT)
         if not until(lambda: self.api("/api/tabs").get("tabs"), 60):
-            raise SystemExit("WolfLite does not start:\n" + self.said())
+            raise SystemExit("LiteWolf does not start:\n" + self.said())
 
     def said(self): return open(self.dir + "/log", errors="replace").read()
 
@@ -149,7 +149,7 @@ class WolfLite:
 
 def main():
     print("---- the background")
-    w = WolfLite()
+    w = LiteWolf()
     try:
         check("it is told that it was added", said("installed", 40) == "install", w.said()[-2000:])
         b = said("background") or {}
@@ -159,8 +159,8 @@ def main():
         check("it has a database and workers", [b.get("db"), b.get("worker")] == ["there", "worked object"], b)
         check("a site it has permission for answers it without having to agree", b.get("allowed") == ["42", "some data"], b.get("allowed"))
         check("another site doesn't", "error" in str(b.get("refused")), b.get("refused"))
-        check("it can't read WolfLite's pages or files, or open them", all("error" in str(b.get(k)) for k in ("own", "file", "opens", "opensFile")), b)
-        check("it isn't told the address of WolfLite's own pages", b.get("tabs") == [None], b.get("tabs"))
+        check("it can't read LiteWolf's pages or files, or open them", all("error" in str(b.get(k)) for k in ("own", "file", "opens", "opensFile")), b)
+        check("it isn't told the address of LiteWolf's own pages", b.get("tabs") == [None], b.get("tabs"))
         check("its alarm goes off", said("alarm") == "soon")
 
         print("---- in a website")
@@ -185,7 +185,7 @@ def main():
         check("it hears that the page came", said("completed") == [SITE + "/one", 200], said("completed"))
 
         print("---- what the website gets")
-        check("nothing of browser.*, and no line to WolfLite", [spy.get("browser"), spy.get("chrome")] == ["undefined", "undefined"] and all(v == "none" for v in (spy.get("line") or {"": ""}).values()), spy)
+        check("nothing of browser.*, and no line to LiteWolf", [spy.get("browser"), spy.get("chrome")] == ["undefined", "undefined"] and all(v == "none" for v in (spy.get("line") or {"": ""}).values()), spy)
         check("the script that is meant for its world runs there, without any of that", spy.get("fromMain") == ["undefined", "/one"], spy.get("fromMain"))
         check("the files the add-on lends, and no others", [spy.get(k) for k in ("lent", "kept", "manifest", "background")] == [True, False, "no", "no"], spy)
         m = until(lambda: [x["v"] for x in told if x["what"] == "page message /one"]) or []
@@ -249,7 +249,7 @@ def main():
 
     print("---- as long as it isn't switched on")
     told.clear()
-    w = WolfLite(on=None)
+    w = LiteWolf(on=None)
     try:
         w.go(SITE + "/one")
         spy = said("page spy /one", 20) or {}

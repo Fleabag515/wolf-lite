@@ -2,7 +2,7 @@
 """Headless test of what private windows leave behind, and of what they get to see: nothing of a site is on
 disk once one has closed or was killed, and none is shown what another window has stored. Also after an
 update has replaced the program. And of windows that go through Tor (played by a small stand-in): nothing
-gets out but through the Tor that WolfLite has started, and nothing unencrypted. A private window changes none
+gets out but through the Tor that LiteWolf has started, and nothing unencrypted. A private window changes none
 of the files of the other windows, and the address it opens isn't on its command line for others to read.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
@@ -94,7 +94,7 @@ def site(tls=None):
 SITE = site()
 W = f"http://127.0.0.1:{SITE}"
 
-# Tor, as far as WolfLite and the engine can tell: every name leads to the website (without encryption; there
+# Tor, as far as LiteWolf and the engine can tell: every name leads to the website (without encryption; there
 # is none with it). It writes down where it was asked to go. It takes the port it is told, on the command line
 # or in its settings, and isn't connected while there is a file "hold".
 TOR = f"""#!{sys.executable} -I
@@ -134,7 +134,7 @@ threading.Thread(target=connect, daemon=True).start()
 while True: threading.Thread(target=serve, args=(l.accept()[0],), daemon=True).start()
 """
 
-# ---------------------------------------------------------------- WolfLite
+# ---------------------------------------------------------------- LiteWolf
 T = tempfile.mkdtemp(prefix="wl-private-")
 HOME, DATA, RUN, TMP, BIN = (f"{T}/{d}" for d in ("home", "data", "run", "tmp", "bin/wolf-shell"))
 for d in (HOME, DATA, TMP, T + "/bin"):
@@ -149,7 +149,7 @@ os.chmod(tor, 0o755)
 
 with socket.create_server(("127.0.0.1", 0)) as free, socket.create_server(("127.0.0.1", 0)) as unused:
     PORT = free.getsockname()[1]  # (of the window that isn't private; the others take any)
-    OLDER = unused.getsockname()[1]  # (where an older WolfLite is looked for: not one that somebody else runs)
+    OLDER = unused.getsockname()[1]  # (where an older LiteWolf is looked for: not one that somebody else runs)
 base = {k: v for k, v in os.environ.items() if not k.startswith(("WOLFLITE", "XDG_")) and "proxy" not in k.lower()}
 base |= {"HOME": HOME, "TMPDIR": TMP, "WOLFLITE_DATA_DIR": DATA, "XDG_RUNTIME_DIR": RUN, "WOLFLITE_TEST_HTTP": str(PORT), "WOLFLITE_PORT": str(OLDER), "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
          "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
@@ -314,7 +314,7 @@ def only_through_tor():
         name = new()
         w = normal.private(f"http://{here}/{name}", tor=1)
         got = until(lambda: name in stored or impostor.asked, 90)
-        check(f"try {n}: the page comes through WolfLite's own Tor and not through another program", got and name in stored and not impostor.asked, (impostor.asked, w.api("/api/tor")))
+        check(f"try {n}: the page comes through LiteWolf's own Tor and not through another program", got and name in stored and not impostor.asked, (impostor.asked, w.api("/api/tor")))
         if n < 3:
             w.close()
     check("the port of Tor is on no command line", not any("SocksPort" in c for c in ours().values()))
@@ -461,7 +461,7 @@ def addresses():
         w.close()
     name, before = new(), set(ours())
     typed = subprocess.run([BIN, "--private-window", f"{W}/{name}"], env=base, timeout=90, capture_output=True)
-    check("typed by hand while WolfLite runs, --private-window ADDRESS opens it", typed.returncode == 0 and until(lambda: name in stored, 90), typed)
+    check("typed by hand while LiteWolf runs, --private-window ADDRESS opens it", typed.returncode == 0 and until(lambda: name in stored, 90), typed)
     check("and then it is on no command line", not told_to_all(name), told_to_all(name))
     w = Window(pid=next(p for p, c in ours().items() if p not in before and c.startswith(BIN + " --private ")))
     w.close()
@@ -618,7 +618,7 @@ try:
     os.remove(BIN)
     normal.api("/api/window/private?tor=0&url=")
     seen = lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^No private window$"], capture_output=True, text=True).stdout.split()
-    check("without the program WolfLite says that none can open", until(seen))
+    check("without the program LiteWolf says that none can open", until(seen))
     check("and goes on", normal.api("/api/tabs").get("tabs"))
     normal.close()
     shutil.copy2(sys.argv[1], BIN)
