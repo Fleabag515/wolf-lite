@@ -3,7 +3,7 @@
 All notable changes to WolfLite. Format loosely follows Keep a Changelog;
 versions are phase-based until the first release train starts.
 
-## [0.4.4]
+## [0.4.4] — 2027-01-01
 
 ### Added
 - Passwords: an encrypted vault on your computer, with a page of its own, a generator and one-time codes.

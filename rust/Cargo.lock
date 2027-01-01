@@ -3459,7 +3459,7 @@ dependencies = [
 
 [[package]]
 name = "wl-adblock"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "adblock",
  "serde",
@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "wl-channel"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
@@ -3480,7 +3480,7 @@ dependencies = [
 
 [[package]]
 name = "wl-demo"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "flate2",
  "getrandom 0.2.17",
@@ -3499,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "wl-import"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -3514,7 +3514,7 @@ dependencies = [
 
 [[package]]
 name = "wl-net"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "native-tls",
  "ureq",
@@ -3522,14 +3522,14 @@ dependencies = [
 
 [[package]]
 name = "wl-search"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "wl-session"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "lz4_flex",
  "serde",
@@ -3539,7 +3539,7 @@ dependencies = [
 
 [[package]]
 name = "wl-sponsorblock"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "csv",
  "serde",
@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "wl-update"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ed25519-compact",
  "getrandom 0.2.17",
@@ -3563,7 +3563,7 @@ dependencies = [
 
 [[package]]
 name = "wl-vault"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3583,7 +3583,7 @@ dependencies = [
 
 [[package]]
 name = "wolf-shell"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "flate2",
  "gtk",
