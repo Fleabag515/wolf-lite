@@ -117,6 +117,11 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-icons.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
 
+      - name: Look test (light or dark like the desktop, also when it changes)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" \
+            python3 packaging/linux/smoke-look.py "$PWD/rust/target/release/wolf-shell" "$PWD/out/look"
+
       - name: Passwords test (the vault, filling, what no website gets, the offer to save, the import)
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \

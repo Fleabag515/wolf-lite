@@ -69,7 +69,7 @@ Use the arrow keys to move through the list. Everything except the search predic
 
 ### Light or dark
 
-WolfLite looks light or dark like the rest of your computer. To have it always one of the two, choose **Light** or **Dark** in Settings → Display → Theme. Websites that have a dark mode of their own follow it, as they do in other browsers. For sites that only come in white, there's dimming.
+WolfLite looks light or dark like the rest of your computer. To have it always one of the two, choose **BriteWolf** (light) or **NiteWolf** (dark) in Settings → Display → Theme. Websites that have a dark mode of their own follow it, as they do in other browsers. For sites that only come in white, there's dimming.
 
 ### Dim bright pages
 
