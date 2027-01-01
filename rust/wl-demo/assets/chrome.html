@@ -905,7 +905,8 @@ function navigateActive(url) {
 const panels = { suggestions: '', menu: '', shelf: '', blocked: '', pass: '', update: '' };
 let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
 function layOver(name, r) {
-  panels[name] = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : '';
+  const x = r && Math.floor(r.left), y = r && Math.floor(r.top);   // (all of it, also if it begins at half a pixel)
+  panels[name] = r ? `x=${x}&y=${y}&w=${Math.ceil(r.right) - x}&h=${Math.ceil(r.bottom) - y}` : '';
   const q = panels.suggestions || panels.menu || panels.shelf || panels.blocked || panels.pass || panels.update || 'h=0';
   if (q === overlayNow) return;
   overlayNow = q;
@@ -1614,8 +1615,14 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', l: 'pass', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
-  // (and the keys go back to the page)
-  if (k === 'escape' && closeDrops(false) && activeTab()) api('/api/tabs/activate?id=' + activeTab().id);
+  if (k === 'escape' && closeDrops(false)) toPage = true;
+});
+// After Escape the keys go back to the page. Not before it is let go: WebKitGTK would think that
+// it is still held, and ignore the next one.
+let toPage = false;
+document.addEventListener('keyup', (e) => {
+  if (e.key === 'Escape' && toPage && activeTab()) api('/api/tabs/activate?id=' + activeTab().id);
+  toPage = false;
 });
 </script>
 </body>

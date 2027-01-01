@@ -580,7 +580,7 @@ try {
             Save-Screen "smoke-windows-over-$($d[2].Trim('#')).png"
             $now = Get-Value $inPage 'innerWidth + "x" + innerHeight + " changed " + changed'
             Check "$($d[0]): open over the page, which keeps its size" ($open -and $now -eq $size) "open: $open; $size, then $now"
-            $null = Get-Value $toolbar 'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))'
+            $null = Get-Value $toolbar 'for (const e of ["keydown", "keyup"]) document.dispatchEvent(new KeyboardEvent(e, { key: "Escape" }))'
             $shut = Wait-Until 10 { Get-Value $toolbar 'innerHeight === 118' }
             $now = Get-Value $inPage 'innerWidth + "x" + innerHeight + " changed " + changed'
             Check "$($d[0]): Escape closes it, and the page still has that size" ($shut -and $now -eq $size) "closed: $shut; $size, then $now"
