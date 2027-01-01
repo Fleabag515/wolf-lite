@@ -61,6 +61,32 @@ a stolen disk and not against programs that run as you.
 - The names of sites and usernames are encrypted in the file, but not the size of the file and
   when it was changed.
 
+## Filling in and saving
+
+- **Nothing is filled in by itself.** You press the key in the toolbar and choose a login. The
+  web engine says which site the page is from, the vault checks that the login is for it, and the
+  page is asked once more, in the same step that fills it, that it is still the same page. If it
+  went elsewhere in between, nothing is filled in.
+- **Only fields that can be seen**, in the page itself or in a frame of the same origin. If the form
+  says that it sends to another site, you are asked; if it would send without encryption, it is
+  refused. Where a page's script sends it can't be known.
+- **The page's scripts** don't see the script that does this, and see the password only once it is
+  in the field. From then on it is theirs, and add-ons that run on the page can read it too.
+- **Names that look alike.** If you have a login for a site whose name looks like the one you are
+  on, a red line says so. That is a help, not a promise: not every imitation is noticed.
+- **The offer to save** is made after a login that seems to have worked. Until you click, what you
+  typed is only in WolfLite's memory, for two minutes at most. Private windows never offer.
+- **Who may ask the vault:** the toolbar, the passwords page and the import page. That doesn't go
+  through WolfLite's local port on Windows, which other programs can reach.
+- **The clipboard** is cleared 30 seconds after you copied a password there, if it is still in it, and
+  clipboard managers that heed the mark for secrets leave it out. Others keep it.
+- **It locks** after 15 minutes without use (you can change that), when the screen is locked (where the
+  system says so), when the computer sleeps, and when WolfLite closes. Each private window unlocks
+  for itself.
+- **An export** is not encrypted. So is the file that another browser or password manager gives you
+  for the import: delete it afterwards. The import page has a button for that.
+- There is no automatic exchange with Proton Pass or others: you import a file of theirs.
+
 ## The recovery key
 
 It is shown once, when the vault is made. Write it down and keep it somewhere else than on this

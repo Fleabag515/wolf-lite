@@ -511,6 +511,44 @@ def the_rest(w, how, recovery):
     check(f"{how}: nothing went wrong on the way", "panicked" not in log and "CRITICAL" not in log, [l for l in log.splitlines() if "panicked" in l or "CRITICAL" in l][:3])
 
 
+def damaged(w, how):
+    """(the_rest closed it)"""
+    with open(w.dir + "/data/vault/vault", "r+b") as f:
+        f.seek(-20, 2)
+        f.write(b"\0" * 20)
+    w.start()
+    w.own("/passwords")
+    w.see("Your passwords are locked")
+    w.page("document.getElementById('master').value = 'another made up one'; document.querySelector('form').requestSubmit()")
+    check(f"{how}: a damaged vault is said to be that", w.see("The file with your passwords is damaged", 40), w.page("return document.body.innerText"))
+    w.press("Use the one before", "tab", "form")
+    w.see("Your passwords are locked")
+    w.page("document.getElementById('master').value = 'another made up one'; document.querySelector('form').requestSubmit()")
+    check(f"{how}: and the one before it opens", w.see("My bank", 40), w.page("return document.body.innerText"))
+    w.ask("settings", lock_minutes=1)
+    check(f"{how}: it locks when it isn't used", w.ask("state").get("state") == "unlocked" and until(lambda: w.ask("state").get("state") == "locked", 80))
+    w.close()
+
+
+def move_to_the_service(socket):
+    w = WolfLite()
+    try:
+        first_use(w, "before")
+        w.close()
+        w.socket = w.env["WOLFLITE_TEST_VAULT"] = socket
+        w.start()
+        w.own("/passwords")
+        check("move: a vault from before the service is noticed", w.see("There is an older vault of yours"))
+        w.press("Move it", "tab", "#move")
+        w.page(f"const i = document.querySelectorAll('#move input'); i[0].value = {json.dumps(MASTER)}; i[1].value = i[2].value = 'words for the service'; document.querySelector('#move form').requestSubmit()")
+        check("move: the new vault gives its recovery key", w.see("Your recovery key", 60), w.page("return document.body.innerText"))
+        all = w.ask("list", filter="")["logins"]
+        check("move: everything is there, and the old one is gone", [l["title"] for l in all] == ["My bank"] and w.ask("show", id=all[0]["id"]).get("password") == "Made-Up-One" and not os.path.exists(w.dir + "/data/vault"), all)
+        w.close()
+    finally:
+        w.end()
+
+
 def in_process():
     w = WolfLite()
     try:
@@ -521,6 +559,7 @@ def in_process():
         private(w, "alone")
         importing(w, "alone")
         the_rest(w, "alone", recovery)
+        damaged(w, "alone")
     finally:
         w.end()
 
@@ -528,10 +567,20 @@ def in_process():
 def with_the_service():
     d = tempfile.mkdtemp(prefix="wl-svc-")
     os.mkdir(d + "/state", 0o700)
-    with open(d + "/device", "w") as f:
-        f.write("key\n" + "5a" * 32 + "\n")
-    os.chmod(d + "/device", 0o600)
-    run = lambda: subprocess.Popen([SERVICE, "--socket", d + "/socket", "--state", d + "/state", "--device", d + "/device"])
+
+    def run():
+        with open(d + "/device", "w") as f:  # (it takes the file away once it has read it)
+            f.write("key\n" + "5a" * 32 + "\n")
+        os.chmod(d + "/device", 0o600)
+        return subprocess.Popen([SERVICE, "--socket", d + "/socket", "--state", d + "/state", "--device", d + "/device"])
+
+    service = run()
+    until(lambda: os.path.exists(d + "/socket"))
+    move_to_the_service(d + "/socket")
+    service.terminate(), service.wait()
+    shutil.rmtree(d + "/state"), os.mkdir(d + "/state", 0o700)
+    if os.path.exists(d + "/socket"):
+        os.remove(d + "/socket")
     service = run()
     until(lambda: os.path.exists(d + "/socket"))
     w = WolfLite(d + "/socket")
@@ -557,7 +606,7 @@ def with_the_service():
         shutil.rmtree(d, ignore_errors=True)
 
 
-for part in (in_process, with_the_service):
+for part in (in_process, with_the_service)["--service" in sys.argv:]:
     try:
         part()
     except Exception as e:
