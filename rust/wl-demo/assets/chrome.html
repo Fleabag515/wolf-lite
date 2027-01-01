@@ -1490,8 +1490,14 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
-  // (and the keys go back to the page)
-  if (k === 'escape' && closeDrops(false) && activeTab()) api('/api/tabs/activate?id=' + activeTab().id);
+  if (k === 'escape' && closeDrops(false)) toPage = true;
+});
+// After Escape the keys go back to the page. Not before it is let go: WebKitGTK would think that
+// it is still held, and ignore the next one.
+let toPage = false;
+document.addEventListener('keyup', (e) => {
+  if (e.key === 'Escape' && toPage && activeTab()) api('/api/tabs/activate?id=' + activeTab().id);
+  toPage = false;
 });
 </script>
 </body>
