@@ -421,7 +421,8 @@ async function loadFav(el, id, site, want) {
     if (pic) { slot.replaceChildren(pic); return; }
     if (resting(site)) return later(resting(site) + 100);
   }
-  slot.innerHTML = icon('globe');
+  // It has none. (One colour, and not WolfLite's: a tab with its own pages has the mark above.)
+  slot.innerHTML = icon('wolf');
 }
 /* A website's picture, drawn once at the size of a tab's icon; null if there is none. The
    address is the website's choice: it is the src of an <img>, never part of any HTML. That is
