@@ -283,8 +283,15 @@ def pages():
 
 
 def kill_pages():
-    """All but the toolbar's."""
-    for p in pages()[1:]:
+    """All but the toolbar's. None that is just being started: WebKitGTK ends the whole program if
+    one goes before it has said who it is."""
+    def age(p):
+        try:
+            return float(open("/proc/uptime").read().split()[0]) - int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+        except OSError:
+            return 99  # (gone)
+    all = until(lambda: (found := pages()[1:]) and min(map(age, found)) > 1 and found, 20) or []
+    for p in all:
         try:
             os.kill(p, signal.SIGKILL)
         except ProcessLookupError:
