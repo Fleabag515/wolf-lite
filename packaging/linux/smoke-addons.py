@@ -92,7 +92,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 def site(host):
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
-    s.daemon_threads = True
+    s.daemon_threads, s.handle_error = True, lambda *a: None
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return f"http://{host}:{s.server_port}"
 
@@ -214,16 +214,33 @@ def main():
         check("it talks to the background and shares what is kept", p.get("promise") == {"later": True} and p.get("session") == {"s": 1} and (p.get("sender") or {}).get("url") == base + "/popup.html" and "tab" not in (p.get("sender") or {"tab": 1}), p)
         time.sleep(1.5)
         w.shot("test-addon-window")
-        xy = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "WolfLite"], capture_output=True, text=True).stdout.split()
-        print("    windows:", xy)
+        # (its right edge is at 1000, the toolbar is 84 high)
+        mouse = lambda x, y: subprocess.run(["xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "1"])
+        mouse(787, 192)
+        check("its button can be clicked, and it can copy something", said("clicked") == "copied", said("clicked", 1))
+        mouse(300, 500)
+        time.sleep(1)
+        told.clear()
+        mouse(787, 192)
+        check("a click elsewhere closes it", said("clicked", 2) is None)
+
+        print("---- its background ends by itself")
+        told.clear()
+        kids = subprocess.run(["ps", "-o", "pid=,lstart=,args=", "--ppid", str(w.app.pid)], capture_output=True, text=True).stdout
+        pages = [int(l.split()[0]) for l in kids.splitlines() if "WebKitWebProcess" in l]
+        # (which of them it is isn't said: it is the one after the toolbar and the first tab)
+        for pid in pages[2:]:
+            os.kill(pid, 9)
+        check("it is started again", (said("background", 20) or {}).get("count") == 2, told)
 
         print("---- what it keeps")
+        time.sleep(1)  # (it is written down a moment later)
         w.stop()
         f = f"{w.data}/addon-data/{ID}/local.json"
-        check("is there after a restart, in a file that only you can read", json.load(open(f)).get("runs") == 1 and stat.S_IMODE(os.stat(f).st_mode) == 0o600, oct(os.stat(f).st_mode))
+        check("is there after a restart, in a file that only you can read", json.load(open(f)).get("runs") == 2 and stat.S_IMODE(os.stat(f).st_mode) == 0o600, oct(os.stat(f).st_mode))
         told.clear()
         w.start()
-        check("it starts again, and isn't told that it was added", said("startup", 40) is True and (said("background") or {}).get("count") == 2 and not any(t["what"] == "installed" for t in told), told)
+        check("it starts again, and isn't told that it was added", said("startup", 40) is True and (said("background") or {}).get("count") == 3 and not any(t["what"] == "installed" for t in told), told)
     finally:
         w.stop()
         if fails:

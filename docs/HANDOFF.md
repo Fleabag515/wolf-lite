@@ -358,6 +358,7 @@ WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr,
 | `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
 | `smoke-passwords.py` | The vault in the real program, alone and with the service: made, locked, filled, saved, imported, moved, damaged; what no website gets |
+| `smoke-addons.py` | Add-ons, with the small one in `test-addon/`: its background, scripts in websites and frames, its window, what it keeps, what it and websites must not get at, and that nothing of it is there while the setting is off. (Not in the workflow yet.) |
 | `smoke-icons.py` | Tabs show the icon their page declares; no page can misuse that; nothing of private windows is left on disk or goes around Tor |
 
 **Icons in tabs** (all systems): `wolf-shell/assets/icon.js` in the page says which one it declares, `wl-demo/src/tab_icon.rs` decides whether that address may be loaded, and `setFav` in `chrome.html` asks `/api/tabs/icon` for it and draws it; icons that hold up the toolbar for more than a moment are not loaded again for ten minutes, or, if it had to be replaced twice, those of all sites for an hour (`lookAtClock` there, `Watch` in `tab_icon.rs`). Linux: running `icon.js` as the page begins to load makes the page count as clicked from then on (`navigator.userActivation.hasBeenActive`; before, once it had loaded). WebKit does that for every script a browser runs in a page; there is no way to say otherwise, and adding the script to the page's own would have pop-up windows speak for the tab.
@@ -430,6 +431,23 @@ What they protect against is in [PASSWORDS.md](PASSWORDS.md); the vault itself i
   `WOLFLITE_TEST_HTTP` and `WOLFLITE_DATA_DIR`, and with those the vault that you use is never opened.
 - Not done: fingerprint before each password (`Session::allowed`), `hide_memory()` in the browser itself,
   logins in frames of another origin, and anything on macOS.
+
+## 8d. Add-ons on Linux (being tried out)
+
+WebKitGTK can't load add-ons, so `wolf-shell/src/addons_linux.rs` runs them: a hidden webview for the
+background, a script world for each add-on in websites, and `assets/addon-api.js` as their `browser.*`.
+Off unless "Add-ons (experimental)" on the Add-ons page is on, from the next start; never in private
+windows. Packages are used as they are (Windows changes them: `adapt.rs`).
+
+- **Who may do what** is decided in `addons_linux/calls.rs`, by the line a message came in on. Each
+  line exists only in one script world; no website has one.
+- **Answers and events** go to a script by the promise it has open at WolfLite (`poll`): the engine
+  has no other way to talk to one frame.
+- **Of two script worlds in a page**, either can have its script run first. Don't rely on an order.
+- **Missing:** the drop-down an add-on shows in a website (`frame-src`, `img-src`) where the site's
+  rules don't let it, asking for optional permissions, the button's badge, keyboard shortcuts,
+  menus, cookies, and stopping or changing requests (`webRequest` only looks on, and doesn't say
+  what was sent). What an add-on keeps in the engine (IndexedDB) stays when it is removed.
 
 ## 9. Honest limitations (say these out loud, don't hide them)
 

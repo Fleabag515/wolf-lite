@@ -724,7 +724,14 @@ fn own_view(id: &str, at: Where, teller: Option<Teller>) -> Option<WebView> {
         None
     });
     let name = view.as_ptr() as usize;
-    view.connect_web_process_terminated(move |_, _| host(|h| h.leave_all(|p| p.view == name)).unwrap_or_default());
+    let of = id.to_string();
+    view.connect_web_process_terminated(move |_, _| {
+        host(|h| h.leave_all(|p| p.view == name));
+        if at == Where::Background {
+            let of = of.clone();
+            glib::timeout_add_local_once(Duration::from_secs(2), move || revive(&of, name));
+        }
+    });
     view.connect_destroy(move |_| {
         // (this may come while something here is at work)
         glib::idle_add_local_once(move || host(|h| h.leave_all(|p| p.view == name)).unwrap_or_default());
@@ -746,7 +753,20 @@ fn start_background(id: &str) {
     view.load_uri(&format!("{SCHEME}://{id}/{page}"));
 }
 
-/// Ends the background and starts it again.
+/// The process its background was in has ended.
+fn revive(id: &str, name: usize) {
+    let old = host(|h| {
+        let a = h.addons.get_mut(id).filter(|a| a.background.as_ref().is_some_and(|v| v.as_ptr() as usize == name))?;
+        a.ready = false;
+        a.background.take()
+    });
+    if let Some(Some(old)) = old {
+        unsafe { old.destroy() };
+        start_background(id);
+    }
+}
+
+/// Starts all of it again.
 fn restart(id: String) {
     glib::idle_add_local_once(move || {
         let Some(Some((id, dir))) = host(|h| h.addons.get(&id).map(|a| (id.clone(), a.dir.clone()))) else { return };
