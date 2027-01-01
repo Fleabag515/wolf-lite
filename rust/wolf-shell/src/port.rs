@@ -85,6 +85,16 @@ pub fn serve(_: Served, private: bool, tell: Tell, after_update: bool) -> io::Re
     Ok(server)
 }
 
+/// Was it started for a test? (As below: it takes two settings, and only a throwaway data folder.)
+#[cfg(target_os = "linux")]
+pub fn is_tested() -> bool {
+    ["WOLFLITE_TEST_HTTP", "WOLFLITE_DATA_DIR"].iter().all(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+#[cfg(not(target_os = "linux"))]
+pub fn is_tested() -> bool {
+    false
+}
+
 /// FOR TESTS ONLY: `WOLFLITE_TEST_HTTP=PORT` also answers over HTTP on 127.0.0.1, by the rules
 /// that hold for the port elsewhere, so that a script can drive WolfLite (a private window
 /// takes any port that is free). Not by accident: only with a data folder that was named with

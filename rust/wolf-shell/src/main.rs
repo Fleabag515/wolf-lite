@@ -51,6 +51,14 @@ mod drag_linux;
 mod scheme_linux;
 #[cfg(target_os = "linux")]
 mod shown_linux;
+#[cfg(target_os = "linux")]
+mod test_linux;
+mod otp;
+mod passwords;
+#[cfg(target_os = "linux")]
+mod passwords_linux;
+#[cfg(windows)]
+mod passwords_windows;
 mod popup_guard;
 mod shortcuts;
 mod toolbar;
@@ -458,6 +466,7 @@ fn on_page_load(
         if own.replace(Some(is_own)).is_some_and(|was| was || is_own) {
             let _ = proxy.send_event(wl_demo::ShellCommand::Backdrop { tab_id, url: url.clone() });
         }
+        passwords::page_is(tab_id, &url);
         let now = DIM_NOW.load(std::sync::atomic::Ordering::Relaxed);
         let finished = matches!(ev, wry::PageLoadEvent::Finished);
         if finished || now != created_with {
@@ -600,6 +609,9 @@ fn main() {
     allow_more_files();
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    passwords::begin(event_loop.create_proxy());
+    #[cfg(target_os = "linux")]
+    test_linux::listen();
 
     // Forward server commands into the event loop.
     std::thread::spawn(move || {
@@ -752,6 +764,7 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(C::Passwords) => passwords::run(&mut wins),
             Event::UserEvent(C::Quit) => {
                 server.ending();
                 *control_flow = ControlFlow::Exit;
@@ -1183,6 +1196,7 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         // (The scheme can only be registered once there is a webview, and has to be before
         // the first one loads anything.)
         scheme_linux::install(&chrome, &url, &state.server, Default::default(), |_| {});
+        passwords_linux::listen(&chrome, state.id, true);
         chrome.load_url(&url)?;
     }
     #[cfg(windows)]
@@ -1194,6 +1208,7 @@ fn make_toolbar(window: &tao::window::Window, state: &mut ShellState) -> wry::Re
         if private {
             addons::protect(&chrome);
         }
+        passwords_windows::listen(&chrome, state.id);
     }
     Ok(chrome)
 }
@@ -1262,6 +1277,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         };
         tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), icon, move || settles.tab_settled(id));
         blocking::install(&webview, state.server.blocker());
+        passwords_windows::hear_logins(&webview, id);
     }
     #[cfg(target_os = "linux")]
     {
@@ -1287,7 +1303,9 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             }
         };
         install_bridge(&webview, id, state.proxy.clone(), guard.clone(), state.server.clone(), token, shown.clone());
-        tab_events_linux::install(&webview, guard.clone(), shown, move |url| opens.open_in_new_tab(win, url), icon);
+        tab_events_linux::install(&webview, guard.clone(), shown, move |url| opens.open_in_new_tab(win, url), icon, |page| passwords::watcher(page, passwords_linux::SEND));
+        passwords_linux::listen(&webview, win, false);
+        passwords_linux::hear_logins(&webview, id);
         blocking_linux::install(&webview);
         // (Not `with_url`: there wry lets one page load at a time, over all tabs. The others wait
         // until it has finished, and for good if its tab is closed before that.)
@@ -1806,7 +1824,7 @@ fn handle_command(
         }
         wl_demo::ShellCommand::Shortcut { key } => {
             // Ctrl+L puts the cursor in the address bar, which is in the toolbar's webview.
-            if key == "l" {
+            if key == "l" || key == "pass" {
                 let _ = chrome.focus();
             }
             let _ = chrome.evaluate_script(&format!("window.__wlShortcut&&window.__wlShortcut({})", js_str(&key)));
@@ -1816,6 +1834,7 @@ fn handle_command(
             if state.fullscreen == Some(tab_id) {
                 leave_fullscreen(window, chrome, tabs, state);
             }
+            passwords::tab_closed(tab_id);
             if let Some(entry) = tabs.remove(&tab_id) {
                 let _ = entry.webview.set_visible(false);
                 // dropping the WebView destroys the child view
@@ -1934,7 +1953,7 @@ fn handle_command(
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
-        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::Kept | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone => {}
+        C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::Kept | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone | C::Passwords => {}
 
         wl_demo::ShellCommand::EvalScript { tab_id, js } => {
             if let Some(entry) = tabs.get(&tab_id) {

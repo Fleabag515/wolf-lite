@@ -83,6 +83,60 @@ pub fn fits(saved: &[String], page: &Site) -> Option<Match> {
     saved.iter().filter_map(|u| Site::saved(u)?.fits(page)).min()
 }
 
+/// Are these two pages of one site: the same host, or both under the same name that somebody
+/// registered? (Both as an origin, "https://a.test".)
+pub fn same_site(one: &str, other: &str) -> bool {
+    match (Url::parse(one).ok().and_then(|u| Site::of(&u)), Url::parse(other).ok().and_then(|u| Site::of(&u))) {
+        (Some(a), Some(b)) => a.host == b.host || a.registrable().is_some() && a.registrable() == b.registrable(),
+        _ => false,
+    }
+}
+
+/// The address of a login that looks like `host` without being of the same site: one letter off,
+/// or with letters that are easily taken for others. Only for a warning.
+pub fn looks_like<'a>(host: &str, saved: impl Iterator<Item = &'a str>) -> Option<String> {
+    let name = |s: &Site| s.registrable().unwrap_or(&s.host).to_owned();
+    let page = Site::saved(host)?;
+    let (here, whole) = (name(&page), idna::domain_to_unicode(&page.host).0);
+    saved.filter_map(Site::saved).find_map(|s| {
+        let there = name(&s);
+        if !page.name || !s.name || there == here {
+            return None;
+        }
+        // (a name of a few letters is one letter off many others)
+        let close = there.len() > 6 && one_off(&here, &there) || plain(&here) == plain(&there);
+        // "bank.com.evil.net", "bank-com.evil.net"
+        let inside = there.contains('.') && (whole.starts_with(&format!("{there}.")) || whole.contains(&format!(".{there}.")) || whole.replace('-', ".").starts_with(&format!("{there}.")));
+        (close || inside).then_some(s.host)
+    })
+}
+
+/// A name with what looks alike made the same.
+fn plain(host: &str) -> String {
+    let like = |c: char| match c {
+        'а' => 'a', 'е' | 'ё' | 'é' | 'è' => 'e', 'о' | 'ο' | 'ö' | 'ó' | '0' => 'o', 'р' | 'ρ' => 'p', 'с' | 'ç' => 'c', 'у' => 'y', 'х' => 'x',
+        'і' | 'ӏ' | 'ı' | 'í' | 'l' | '1' | '|' => 'i', 'ѕ' | '5' => 's', 'ј' => 'j', 'ԁ' => 'd', 'ԛ' => 'q', 'ѡ' | 'ԝ' => 'w', 'ü' | 'ú' => 'u', 'ñ' => 'n',
+        c => c,
+    };
+    let text: String = idna::domain_to_unicode(host).0.chars().map(like).collect();
+    text.replace("rn", "m").replace("vv", "w").replace('-', "")
+}
+
+/// One letter more, less, other, or two that changed places.
+fn one_off(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[same..], &b[same..]);
+    match (a, b) {
+        ([], []) => false,
+        ([x, y, a @ ..], [v, w, b @ ..]) if x == w && y == v && a == b => true,
+        ([_, a @ ..], [_, b @ ..]) if a == b => true,
+        ([_, rest @ ..], b) if rest == b => true,
+        (a, [_, rest @ ..]) => a == rest,
+        _ => false,
+    }
+}
+
 /// A host for people to read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownHost {
@@ -182,6 +236,24 @@ mod tests {
         for page in ["null", "", "about:blank", "file:///etc/passwd", "data:text/html,a.com", "blob:https://a.com/1", "ftp://a.com", "https://a.com."] {
             assert_eq!(fit("https://a.com", page), Err(Error::WrongSite), "{page}");
         }
+    }
+
+    #[test]
+    fn what_looks_like_a_saved_site() {
+        let saved = ["https://www.mybank.com/login", "paypal.com", "https://x.co", "https://192.168.1.1"];
+        let like = |host: &str| looks_like(host, saved.into_iter());
+        for host in ["mybank.co", "mybamk.com", "mybnak.com", "mybank.com.evil.net", "login.mybank-com.evil.net", "mybank-com.evil.net", "rnybank.com"] {
+            let want = if host.starts_with("login.") { None } else { Some("www.mybank.com") };
+            assert_eq!(like(host).as_deref(), want, "{host}");
+        }
+        for host in ["paypa1.com", "pаypal.com", "xn--pypal-4ve.com", "paypall.com"] {
+            assert_eq!(like(host).as_deref(), Some("paypal.com"), "{host}");
+        }
+        for host in ["mybank.com", "shop.mybank.com", "example.org", "y.co", "192.168.1.2", "localhost", ""] {
+            assert_eq!(like(host), None, "{host}");
+        }
+        assert!(same_site("https://login.a.co.uk", "https://a.co.uk") && same_site("http://localhost:1", "http://localhost:2"));
+        assert!(!same_site("https://a.co.uk", "https://b.co.uk") && !same_site("https://a.com", "null") && !same_site("null", "null"));
     }
 
     #[test]

@@ -63,6 +63,7 @@ fn page(route: &str) -> Option<(&'static str, Packed)> {
         "/import" => (HTML, packed!("import.html")),
         "/bookmarks" => (HTML, packed!("bookmarks.html")),
         "/addons" => (HTML, packed!("addons.html")),
+        "/passwords" => (HTML, packed!("passwords.html")),
         "/ui.css" => ("text/css; charset=utf-8", packed!("ui.css")),
         "/api.js" => ("text/javascript; charset=utf-8", packed!("api.js")),
         "/suggest.js" => ("text/javascript; charset=utf-8", packed!("suggest.js")),
@@ -449,6 +450,9 @@ pub enum ShellCommand {
     ToolbarCheck,
     /// Its process has ended. Sent by the shell itself.
     ToolbarGone,
+    /// There is something to do about passwords (wolf-shell/src/passwords.rs). Sent by the shell
+    /// itself; what it is about isn't in here, and never goes through the server.
+    Passwords,
 }
 
 /// For so long the address a tab was sent to is shown, if nothing comes of it.

@@ -3588,7 +3588,9 @@ dependencies = [
  "flate2",
  "gtk",
  "javascriptcore-rs",
+ "javascriptcore-rs-sys",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "soup3",
@@ -3600,9 +3602,12 @@ dependencies = [
  "windows",
  "wl-channel",
  "wl-demo",
+ "wl-import",
  "wl-net",
  "wl-update",
+ "wl-vault",
  "wry",
+ "zeroize",
 ]
 
 [[package]]
