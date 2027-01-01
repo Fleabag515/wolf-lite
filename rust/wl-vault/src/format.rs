@@ -3,12 +3,13 @@
 //! ```text
 //! "WLVAULT"  version (1 byte)  length of the header (4 bytes, little endian)
 //! header (JSON, readable: numbers, salts and the two wrapped copies of the vault key)
-//! nonce (24 bytes)  logins (JSON, encrypted)  SHA-256 of everything before it
+//! nonce (24 bytes)  inside (JSON, encrypted)  SHA-256 of everything before it
 //! ```
 //!
-//! The logins are encrypted with the vault key, which is random. It is in the header twice:
+//! The inside is the logins, the recovery key, and when it was last checked and copied
+//! ([`Inside`]). It is encrypted with the vault key, which is random. It is in the header twice:
 //! wrapped by the master password together with the secret of this computer, and wrapped by the
-//! recovery key. Everything before the nonce goes into the seal of the logins, so none of it
+//! recovery key. Everything before the nonce goes into the seal of the inside, so none of it
 //! can be changed unnoticed. The checksum is no protection; it tells a broken disk from a
 //! wrong master password.
 
@@ -187,6 +188,26 @@ impl Login {
     }
 }
 
+/// What is encrypted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inside {
+    pub logins: Vec<Entry>,
+    /// The recovery key as text, so that it can be shown again.
+    pub recovery: Secret,
+    /// When the user last showed that they have it, in seconds since 1970.
+    pub key_checked: Option<u64>,
+    /// When the last copy to keep elsewhere was made, and the changes since then.
+    pub copied: Option<u64>,
+    pub changes: u64,
+}
+
+impl Inside {
+    pub fn new(recovery: &Key) -> Self {
+        Self { logins: Vec::new(), recovery: crypto::recovery_to_text(recovery), key_checked: None, copied: None, changes: 0 }
+    }
+}
+
 /// A file whose outside is fine. Whether its inside is, only the vault key tells.
 #[derive(Debug)]
 pub struct Sealed {
@@ -194,7 +215,7 @@ pub struct Sealed {
     /// Everything before the nonce, as it is in the file.
     start: Vec<u8>,
     nonce: [u8; NONCE],
-    logins: Vec<u8>,
+    inside: Vec<u8>,
 }
 
 /// What a header may ask for at least. (Tests would take minutes with the real numbers.)
@@ -202,6 +223,9 @@ const LEAST: Kdf = if cfg!(test) { Kdf { m_kib: 64, t: 1, p: 1 } } else { Kdf::L
 
 impl Sealed {
     pub fn parse(file: &[u8]) -> Result<Self, Error> {
+        if file.len() > LARGEST {
+            return Err(Error::TooLarge);
+        }
         if file.len() < START + NONCE + crypto::TAG + 32 || !file.starts_with(MAGIC) {
             return Err(Error::Damaged);
         }
@@ -221,28 +245,28 @@ impl Sealed {
         if !header.kdf.fits(&LEAST) {
             return Err(Error::Damaged);
         }
-        let (nonce, logins) = sealed.split_at(NONCE);
-        Ok(Self { header, start: start.to_vec(), nonce: nonce.try_into().unwrap(), logins: logins.to_vec() })
+        let (nonce, inside) = sealed.split_at(NONCE);
+        Ok(Self { header, start: start.to_vec(), nonce: nonce.try_into().unwrap(), inside: inside.to_vec() })
     }
 
-    pub fn logins(&self, vault: &Key) -> Result<Vec<Entry>, Error> {
-        let logins = crypto::open(vault, &self.nonce, &self.start, self.logins.clone()).ok_or(Error::Damaged)?;
-        serde_json::from_slice(&logins).map_err(|_| Error::Damaged)
+    pub fn inside(&self, vault: &Key) -> Result<Inside, Error> {
+        let inside = crypto::open(vault, &self.nonce, &self.start, self.inside.clone()).ok_or(Error::Damaged)?;
+        serde_json::from_slice(&inside).map_err(|_| Error::Damaged)
     }
 }
 
 /// The whole file.
-pub fn file(header: &Header, vault: &Key, logins: &[Entry]) -> Result<Vec<u8>, Error> {
+pub fn file(header: &Header, vault: &Key, inside: &Inside) -> Result<Vec<u8>, Error> {
     let header = serde_json::to_vec(header).expect("plain data");
     let mut file = MAGIC.to_vec();
     file.push(VERSION);
     file.extend_from_slice(&(header.len() as u32).to_le_bytes());
     file.extend_from_slice(&header);
     let nonce: [u8; NONCE] = crypto::random()?;
-    let mut logins = json(&logins, crypto::TAG);
-    crypto::seal(vault, &nonce, &file, &mut logins)?;
+    let mut inside = json(inside, crypto::TAG);
+    crypto::seal(vault, &nonce, &file, &mut inside)?;
     file.extend_from_slice(&nonce);
-    file.extend_from_slice(&logins);
+    file.extend_from_slice(&inside);
     let sum = Sha256::digest(&file);
     file.extend_from_slice(&sum);
     if file.len() > LARGEST {

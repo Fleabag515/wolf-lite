@@ -1,5 +1,6 @@
 //! What goes in and out of the vault.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -162,6 +163,39 @@ pub struct Change {
     /// An empty one takes it away.
     pub totp: Option<Secret>,
     pub notes: Option<Secret>,
+}
+
+/// How sure it is that the passwords can be brought back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recovery {
+    /// When the user last showed that they have the recovery key, in seconds since 1970.
+    pub key_checked: Option<u64>,
+    /// When the last encrypted copy was made, and how much was changed since then.
+    pub copied: Option<u64>,
+    pub changes: u64,
+    pub logins: usize,
+}
+
+/// A vault file. Nothing in it can be read without a key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Copy(pub Vec<u8>);
+
+impl fmt::Debug for Copy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Copy({} bytes)", self.0.len())
+    }
+}
+
+impl Serialize for Copy {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&base64::display::Base64Display::new(&self.0, &STANDARD))
+    }
+}
+
+impl<'de> Deserialize<'de> for Copy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        STANDARD.decode(String::deserialize(d)?).map(Copy).map_err(|_| serde::de::Error::custom("not base64"))
+    }
 }
 
 /// What to do with an imported login whose site and username are there with another password.

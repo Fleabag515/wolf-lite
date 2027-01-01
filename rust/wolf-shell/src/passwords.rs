@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::{json, Value};
 use wl_vault::{Change, Conflict, Error, Kinds, Login, Match, OnConflict, Protection, Purpose, Secret, State, Vault};
 use zeroize::{Zeroize, Zeroizing};
@@ -34,6 +35,10 @@ const NAME_FOR: Duration = Duration::from_secs(300);
 const IMPORT_FOR: Duration = Duration::from_secs(600);
 /// What was copied is taken off the clipboard after this.
 const COPY_FOR: Duration = Duration::from_secs(30);
+/// The recovery key has to be put somewhere else in that time.
+const COPY_KEY_FOR: Duration = Duration::from_secs(120);
+/// The longest question of a page: a picture of a QR code, 1600 points each way.
+pub const LONGEST: usize = 4 * 1024 * 1024;
 
 // ---- the event loop
 
@@ -77,6 +82,8 @@ struct Kept {
     /// The origins of the page that is in a tab, and of the one before.
     at: HashMap<u64, [String; 2]>,
     import: Option<Import>,
+    /// An encrypted copy of a vault that was chosen, to be restored or imported.
+    copy: Option<Vec<u8>>,
     prefs: Option<Prefs>,
 }
 
@@ -242,6 +249,7 @@ fn may_ask(who: Asker, what: &str) -> bool {
         "state" | "unlock" => true,
         "panel" | "fill" | "fill_new" | "offer" | "offer_save" | "offer_never" | "offer_drop" => who == Asker::Toolbar,
         "copy" | "copy_text" | "generate" => who != Asker::Import,
+        "find_key" | "read_qr" => who != Asker::Toolbar,
         _ if what.starts_with("import_") => who == Asker::Import,
         _ => who == Asker::Page,
     }
@@ -268,7 +276,11 @@ pub fn heard(win: u64, who: Option<Asker>, mut text: String, to: To) {
         }),
         "import_file" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
-            engine::choose_file(w, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_file)))));
+            engine::choose_file(w, false, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_file)))));
+        }),
+        "restore_file" | "import_copy_file" => on_ui(move |wins| {
+            let Some(w) = wins.iter().find(|w| w.id == win) else { return };
+            engine::choose_file(w, true, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_copy)))));
         }),
         _ => drop(std::thread::spawn(move || answer(to, page(&what, asked)))),
     }
@@ -411,6 +423,15 @@ fn page(what: &str, a: Asked) -> Answer {
     if what == "copy_text" {
         return copy(a.secret("text"));
     }
+    if what == "find_key" {
+        return found_key(wl_vault::recovery_key_in(a.text("text")), "There is no recovery key in this file.");
+    }
+    if what == "read_qr" {
+        let grey = Zeroizing::new(BASE64.decode(a.text("grey")).unwrap_or_default());
+        let size = |name: &str| a.0[name].as_u64().unwrap_or(0) as usize;
+        let key = crate::qr::read(size("width"), size("height"), &grey).into_iter().map(Zeroizing::new).find_map(|t| wl_vault::recovery_key_in(&t));
+        return found_key(key, "No recovery key was found in this picture. Take it from straight above, in good light, with all of the code in it. Or type the key.");
+    }
     if let Some(what) = what.strip_prefix("import_") {
         return import(what, &a);
     }
@@ -453,7 +474,30 @@ fn page(what: &str, a: Asked) -> Answer {
         }
         "change_master" => v.change_master(&a.secret("old"), &a.secret("new")).map_err(Failure::from).and_then(|()| ok()),
         "new_recovery" => Ok(json!({ "recovery": v.new_recovery_key(&a.secret("master"))?.expose() })),
-        "use_backup" => v.use_backup().map_err(Failure::from).and_then(|()| ok()),
+        "recovery" => Ok(json!(v.recovery()?)),
+        "show_recovery" => Ok(json!({ "recovery": v.show_recovery_key(&a.secret("master"))?.expose() })),
+        "check_recovery" => Ok(json!({ "right": v.check_recovery_key(&a.secret("key"))? })),
+        "qr" => {
+            let (size, bits) = crate::qr::squares(a.text("key")).ok_or(Error::RecoveryKeyTypo)?;
+            Ok(json!({ "size": size, "bits": bits }))
+        }
+        "copy_key" => {
+            on_ui(move |_| engine::copy(a.secret("key"), COPY_KEY_FOR));
+            Ok(json!({ "minutes": COPY_KEY_FOR.as_secs() / 60 }))
+        }
+        "save_key" => save_key(&a),
+        "save_copy" => save_copy(&v, &a),
+        "restore" => {
+            let file = kept().copy.clone().ok_or_else(no_copy)?;
+            v.restore(file, &a.secret("key"), &a.secret("master")).map_err(of_copy)?;
+            kept().copy = None;
+            changed();
+            Ok(json!({ "count": v.recovery()?.logins }))
+        }
+        "use_backup" => match v.use_backup() {
+            Err(Error::NotFound | Error::Damaged) => Err(Failure::new("no_backup", "The one before can't be used either. Restore from an encrypted copy, if you have one.")),
+            done => done.map_err(Failure::from).and_then(|()| ok()),
+        },
         "list" => Ok(json!({ "logins": v.list(a.text("filter"))? })),
         "show" => Ok(json!({ "password": v.reveal(id, Purpose::Show)?.expose() })),
         "copy" => copy(v.reveal(id, Purpose::Copy)?),
@@ -518,26 +562,126 @@ fn copy(text: Secret) -> Answer {
 fn export(v: &Vault, a: &Asked) -> Answer {
     let all = v.export(&a.secret("master"))?;
     let text = csv(&all);
+    let file = write_new("wolflite-passwords", "csv", || Ok(text.as_bytes()))?;
+    Ok(json!({ "file": file, "count": all.len() }))
+}
+
+/// Writes a new file into the downloads that only you can read. It is made before `what` is asked
+/// for.
+fn write_new<T: AsRef<[u8]>>(name: &str, ending: &str, what: impl FnOnce() -> Result<T, Failure>) -> Result<String, Failure> {
     let folder = engine::downloads();
     let _ = std::fs::create_dir_all(&folder);
     for n in 1..1000 {
-        let file = folder.join(if n == 1 { "wolflite-passwords.csv".to_owned() } else { format!("wolflite-passwords-{n}.csv") });
+        let file = folder.join(if n == 1 { format!("{name}.{ending}") } else { format!("{name}-{n}.{ending}") });
         let mut options = std::fs::OpenOptions::new();
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         match options.write(true).create_new(true).open(&file) {
             Ok(mut f) => {
-                if let Err(e) = std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|()| f.sync_all()) {
+                let done = what().and_then(|w| std::io::Write::write_all(&mut f, w.as_ref()).and_then(|()| f.sync_all()).map_err(cant_write));
+                if let Err(e) = done {
                     let _ = std::fs::remove_file(&file);
-                    return Err(Error::from(e).into());
+                    return Err(e);
                 }
-                return Ok(json!({ "file": file.to_string_lossy(), "count": all.len() }));
+                return Ok(file.to_string_lossy().into_owned());
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(Error::from(e).into()),
+            Err(e) => return Err(cant_write(e)),
         }
     }
-    Err(Failure::new("io", "There are too many exported files in your downloads folder."))
+    Err(Failure::new("io", "There are too many files of this kind in your downloads folder."))
+}
+
+fn cant_write(e: std::io::Error) -> Failure {
+    Failure::new("write", format!("The file can't be written into your downloads folder: {e}"))
+}
+
+// ---- the recovery kit
+
+fn found_key(key: Option<Secret>, none: &str) -> Answer {
+    key.map(|k| json!({ "key": k.expose() })).ok_or_else(|| Failure::new("no_key", none))
+}
+
+/// The date as the page says it (it knows where you are), for the names of files.
+fn day(a: &Asked) -> &str {
+    let d = a.text("day");
+    if d.len() == 10 && d.chars().all(|c| c.is_ascii_digit() || c == '-') { d } else { "undated" }
+}
+
+fn save_key(a: &Asked) -> Answer {
+    let key = wl_vault::recovery_key_in(a.text("key")).ok_or(Error::RecoveryKeyTypo)?;
+    let name = format!("wolflite-recovery-key-{}", day(a));
+    let file = match a.text("as") {
+        "png" => write_new(&name, "png", || crate::qr::png(key.expose()).map(Zeroizing::new).ok_or_else(|| Error::RecoveryKeyTypo.into()))?,
+        _ => write_new(&name, "txt", || Ok(Zeroizing::new(key_file(&key, day(a)).into_bytes())))?,
+    };
+    Ok(json!({ "file": file }))
+}
+
+fn key_file(key: &Secret, day: &str) -> String {
+    format!("\
+WolfLite recovery key
+
+{}
+
+Saved on {day}. Together with an encrypted copy of your passwords
+(a file that ends in .wolfvault), this key brings them back on any computer.
+
+How to use it:
+1. Install WolfLite, open its Passwords page and choose \"Restore from an
+   encrypted copy\".
+2. Choose your encrypted copy, and then this file (or type the key).
+3. Choose a new master password.
+If you only forgot the master password: choose \"I forgot it\" on the
+Passwords page, and give it this key.
+
+Keep this file away from this computer, and away from the encrypted copy:
+whoever has both has all your passwords.
+", key.expose()).replace('\n', "\r\n")
+}
+
+/// The vault as it is, encrypted.
+fn save_copy(v: &Vault, a: &Asked) -> Answer {
+    let mut made = false;
+    let file = write_new(&format!("wolflite-passwords-{}", day(a)), "wolfvault", || {
+        let copy = v.copy()?;
+        made = true;
+        Ok(copy)
+    });
+    if file.is_err() && made {
+        let _ = v.copy_lost(); // (a full disk: it must not count as the last one)
+    }
+    Ok(json!({ "file": file? }))
+}
+
+fn no_copy() -> Failure {
+    Failure::new("no_copy", "Choose the encrypted copy first, a file that ends in .wolfvault. The recovery key alone brings nothing back: your passwords are in the copy.")
+}
+
+/// What goes wrong with a copy is not about the vault that is here.
+fn of_copy(e: Error) -> Failure {
+    match e {
+        Error::Damaged | Error::TooLarge => Failure::new("bad_copy", "This is not an encrypted copy from WolfLite, or it is damaged. It is a file that ends in .wolfvault."),
+        Error::Unsupported => Failure::new("bad_copy", "A newer WolfLite made this copy. Update WolfLite to open it."),
+        Error::WrongRecoveryKey => Failure::new("wrong_key", "This recovery key doesn't open this copy. If you made a new key at some time, a copy from before still needs the key from before."),
+        e => e.into(),
+    }
+}
+
+fn read_copy(file: PathBuf) -> Answer {
+    const MOST: u64 = 64 << 20;
+    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let cant = |e: std::io::Error| Failure::new("io", format!("{name} can't be read: {e}"));
+    if std::fs::metadata(&file).map_err(cant)?.len() > MOST {
+        return Err(of_copy(Error::TooLarge));
+    }
+    let bytes = std::fs::read(&file).map_err(cant)?;
+    if std::str::from_utf8(&bytes).is_ok_and(|t| wl_vault::recovery_key_in(t).is_some()) {
+        return Err(Failure::new("no_copy", "This file is your recovery key. It is needed too, but your passwords are in the encrypted copy, a file that ends in .wolfvault."));
+    }
+    wl_vault::looks_like_copy(&bytes).map_err(of_copy)?;
+    kept().copy = Some(bytes);
+    Ok(json!({ "file": name }))
 }
 
 fn csv(all: &[Login]) -> Zeroizing<String> {
@@ -655,6 +799,17 @@ fn import(what: &str, a: &Asked) -> Answer {
                 Err(N::Other(e)) => Err(Failure::new("read", e)),
             }
         }
+        "copy" => {
+            let logins = {
+                let k = kept();
+                wl_vault::open_copy(k.copy.as_ref().ok_or_else(no_copy)?, &a.secret("key")).map_err(of_copy)?
+            };
+            let n = logins.len();
+            let mut k = kept();
+            k.copy = None;
+            k.import = Some(Import { logins, conflicts: vec![], file: None, read: Instant::now() });
+            Ok(json!({ "found": n, "unreadable": 0, "why": [] }))
+        }
         "store" => {
             used();
             let logins = kept().import.as_ref().ok_or_else(gone)?.logins.clone();
@@ -695,7 +850,8 @@ fn import(what: &str, a: &Asked) -> Answer {
             Ok(json!({ "ok": true }))
         }
         "forget" => {
-            kept().import = None;
+            let mut k = kept();
+            (k.import, k.copy) = (None, None);
             Ok(json!({ "ok": true }))
         }
         _ => Err(Failure::new("refused", "WolfLite doesn't know this.")),
@@ -988,7 +1144,7 @@ mod none {
     }
     pub fn reply(_: To, _: Zeroizing<String>) {}
     pub fn copy(_: Secret, _: Duration) {}
-    pub fn choose_file(_: &Win, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+    pub fn choose_file(_: &Win, _copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
         done(None)
     }
     pub fn downloads() -> PathBuf {
@@ -1014,6 +1170,7 @@ mod tests {
         for (who, what, may) in [
             (Asker::Toolbar, "fill", true), (Asker::Page, "fill", false), (Asker::Toolbar, "show", false), (Asker::Toolbar, "export", false), (Asker::Page, "export", true),
             (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false),
+            (Asker::Page, "show_recovery", true), (Asker::Page, "restore_file", true), (Asker::Import, "import_copy_file", true), (Asker::Import, "find_key", true), (Asker::Import, "show_recovery", false), (Asker::Import, "save_copy", false), (Asker::Toolbar, "show_recovery", false), (Asker::Toolbar, "read_qr", false), (Asker::Page, "import_copy", false),
         ] {
             assert_eq!(may_ask(who, what), may, "{who:?} {what}");
         }
@@ -1027,6 +1184,15 @@ mod tests {
         ];
         let back: Vec<Login> = wl_import::passwords_from_file(csv(&all).as_bytes(), "x.csv").unwrap().logins.into_iter().map(login).collect();
         assert_eq!(back, all);
+    }
+
+    #[test]
+    fn the_key_is_found_in_the_file_it_was_saved_in() {
+        // (made up; the end of it finds typing mistakes)
+        let key = Secret::new("0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0008-AC6G");
+        let text = key_file(&key, "2027-01-01");
+        assert!(text.contains(key.expose()) && text.lines().all(|l| l.len() < 80), "{text}");
+        assert_eq!(wl_vault::recovery_key_in(&text), Some(key));
     }
 
     #[test]

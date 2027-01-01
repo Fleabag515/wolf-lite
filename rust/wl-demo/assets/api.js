@@ -29,6 +29,48 @@
     if (r.error) throw Object.assign(new Error(r.error.text), r.error);
     return r;
   };
+  // The recovery key that is in a file: the text file it was saved in, or a picture of its QR code.
+  window.wlKeyFrom = async (file) => {
+    if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(file.name)) return (await wlVault('find_key', { text: file.size > 100000 ? '' : await file.text() })).key;
+    const img = new Image(), url = URL.createObjectURL(file);
+    try {
+      img.src = url;
+      try { await img.decode(); } catch { throw new Error("WolfLite can't open this kind of picture. A PNG or JPEG works, for example a screenshot of it."); }
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+      const w = c.width = Math.max(1, Math.round(img.naturalWidth * scale)), h = c.height = Math.max(1, Math.round(img.naturalHeight * scale)), g = c.getContext('2d');
+      g.fillStyle = '#fff';   // (where the picture is transparent)
+      g.fillRect(0, 0, w, h);
+      g.drawImage(img, 0, 0, w, h);
+      const d = g.getImageData(0, 0, w, h).data, grey = new Uint8Array(w * h);
+      for (let i = 0; i < grey.length; i++) grey[i] = d[4 * i] * 0.3 + d[4 * i + 1] * 0.59 + d[4 * i + 2] * 0.11;
+      let text = '';
+      for (let i = 0; i < grey.length; i += 32768) text += String.fromCharCode(...grey.subarray(i, i + 32768));
+      return (await wlVault('read_qr', { width: w, height: h, grey: btoa(text) })).key;
+    } finally { URL.revokeObjectURL(url); }
+  };
+  // A field for the recovery key, with a button for such a file. `input` is where it goes.
+  window.wlKeyField = (input) => {
+    const box = document.createElement('div'), pick = document.createElement('input'), b = document.createElement('button'), says = document.createElement('div');
+    box.className = 'keyfield';
+    pick.type = 'file';
+    pick.accept = 'image/*,.txt,text/plain';
+    pick.hidden = true;
+    b.type = 'button';
+    b.className = 'btn secondary';
+    b.textContent = 'Open text file or QR picture';
+    says.className = 'hint';
+    says.setAttribute('role', 'status');
+    b.onclick = () => pick.click();
+    pick.onchange = async () => {
+      const file = pick.files[0];
+      pick.value = '';
+      if (!file) return;
+      says.textContent = 'One moment…';
+      try { input.value = await wlKeyFrom(file); says.textContent = 'Found the key in ' + file.name; } catch (e) { says.textContent = e.message; }
+    };
+    box.append(input, b, pick, says);
+    return box;
+  };
 })();
 
 // Where these pages may link to: a website, an empty page, or another one of them. They all use

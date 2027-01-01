@@ -3,7 +3,7 @@
 
 use crate::crypto::{self, Kdf, Key};
 use crate::disk::{now, Folder, Locked};
-use crate::format::{self, Entry, Header, Sealed};
+use crate::format::{self, Entry, Header, Inside, Sealed};
 use crate::protocol::{Answer, Request};
 use crate::site::{self, Site};
 use crate::types::*;
@@ -69,6 +69,11 @@ impl Session {
         self.key.is_some()
     }
 
+    /// There is no vault, or a damaged one.
+    pub fn may_restore(&self) -> bool {
+        self.damaged || matches!(self.folder.read(), Ok(None) | Err(Error::Damaged))
+    }
+
     pub fn answer(&mut self, request: Request) -> Result<Answer, Error> {
         use Request as R;
         Ok(match request {
@@ -92,25 +97,51 @@ impl Session {
             R::ForSite { origin } => Answer::ForSite(self.for_site(&origin)?),
             R::Reveal { id, purpose } => Answer::Secret(self.reveal(&id, purpose)?),
             R::Details { id } => self.details(&id)?,
-            R::Add { login } => Answer::Id(self.edit(|logins| {
+            R::Add { login } => Answer::Id(self.edit(|inside| {
                 let entry = entry(login)?;
                 let id = entry.id.clone();
-                logins.push(entry);
+                inside.logins.push(entry);
+                inside.changes += 1;
                 Ok(id)
             })?),
-            R::Update { id, change } => self.edit(|logins| {
-                update(find(logins, &id)?, change);
+            R::Update { id, change } => self.edit(|inside| {
+                update(find(&mut inside.logins, &id)?, change);
+                inside.changes += 1;
                 Ok(Answer::Done)
             })?,
-            R::Delete { id } => self.edit(|logins| {
-                find(logins, &id)?;
-                logins.retain(|e| e.id != id);
+            R::Delete { id } => self.edit(|inside| {
+                find(&mut inside.logins, &id)?;
+                inside.logins.retain(|e| e.id != id);
+                inside.changes += 1;
                 Ok(Answer::Done)
             })?,
             R::Import { logins: new, on_conflict } => {
-                Answer::Imported(self.edit(|logins| import(logins, new, on_conflict))?)
+                Answer::Imported(self.edit(|inside| {
+                    let before = inside.logins.clone();
+                    let done = import(&mut inside.logins, new, on_conflict)?;
+                    let same = before.iter().zip(&inside.logins).filter(|(a, b)| a == b).count();
+                    inside.changes += (inside.logins.len() - same) as u64;
+                    Ok(done)
+                })?)
             }
             R::Export { master } => Answer::Export(self.export(&master)?),
+            R::Recovery => {
+                let (_, i) = self.inside()?;
+                let (key_checked, copied, changes) = (i.key_checked, i.copied, i.changes);
+                Answer::Recovery(Recovery { key_checked, copied, changes, logins: i.logins.len() })
+            }
+            R::ShowRecoveryKey { master } => {
+                self.key.as_ref().ok_or(Error::Locked)?;
+                self.same_vault(&master)?;
+                Answer::RecoveryKey(self.inside()?.1.recovery)
+            }
+            R::CheckRecoveryKey { key } => Answer::Right(self.check_recovery_key(&key)?),
+            R::Copy => Answer::Copy(Copy(self.copy()?)),
+            R::CopyLost => self.edit(|inside| {
+                inside.copied = None;
+                Ok(Answer::Done)
+            })?,
+            R::Restore { copy, key, new_master } => self.restore(&copy.0, &key, &new_master)?,
         })
     }
 
@@ -135,7 +166,7 @@ impl Session {
         }
         let (vault, recovery) = (Key::random()?, Key::random()?);
         let header = Header::new(self.kdf, master, &self.device.secrets[0], &recovery, &vault)?;
-        self.folder.write(&locked, &format::file(&header, &vault, &[])?)?;
+        self.folder.write(&locked, &format::file(&header, &vault, &Inside::new(&recovery))?)?;
         self.key = Some(vault);
         Ok(crypto::recovery_to_text(&recovery))
     }
@@ -158,7 +189,7 @@ impl Session {
 
     /// Right after unlocking: can the logins be read?
     fn look_inside(&mut self) -> Result<Answer, Error> {
-        self.logins().map(|_| Answer::Done)
+        self.inside().map(|_| Answer::Done)
     }
 
     fn unlock_with_recovery(&mut self, key: &Secret, new_master: &Secret) -> Result<Answer, Error> {
@@ -169,7 +200,7 @@ impl Session {
         let locked = self.folder.lock()?;
         let sealed = self.folder.read()?.ok_or(Error::NoVault)?;
         self.key = Some(sealed.header.open_recovery(&recovery)?.ok_or(Error::WrongRecoveryKey)?);
-        let set = |header: &mut Header, device: &Key, kdf, vault: &Key| header.set_master(kdf, new_master, device, vault);
+        let set = |header: &mut Header, _: &mut Inside, device: &Key, kdf, vault: &Key| header.set_master(kdf, new_master, device, vault);
         if let Err(e) = self.new_header(locked, set) {
             self.key = None;
             return Err(e);
@@ -183,7 +214,7 @@ impl Session {
         good_master(new)?;
         self.same_vault(old)?;
         let locked = self.folder.lock()?;
-        self.new_header(locked, |header, device, kdf, vault| header.set_master(kdf, new, device, vault))?;
+        self.new_header(locked, |header, _, device, kdf, vault| header.set_master(kdf, new, device, vault))?;
         Ok(Answer::Done)
     }
 
@@ -192,8 +223,69 @@ impl Session {
         self.same_vault(master)?;
         let recovery = Key::random()?;
         let locked = self.folder.lock()?;
-        self.new_header(locked, |header, _, _, vault| header.set_recovery(&recovery, vault))?;
+        // (Nobody has shown yet that they have it, and no copy opens with it.)
+        self.new_header(locked, |header, inside, _, _, vault| {
+            *inside = Inside { logins: std::mem::take(&mut inside.logins), ..Inside::new(&recovery) };
+            header.set_recovery(&recovery, vault)
+        })?;
         Ok(Answer::RecoveryKey(crypto::recovery_to_text(&recovery)))
+    }
+
+    fn check_recovery_key(&mut self, key: &Secret) -> Result<bool, Error> {
+        self.key.as_ref().ok_or(Error::Locked)?;
+        let key = crypto::recovery_from_text(key)?;
+        // (No waiting: nobody guesses 256 bits.)
+        if !crypto::recovery_from_text(&self.inside()?.1.recovery)?.same(&key) {
+            return Ok(false);
+        }
+        self.edit(|inside| {
+            inside.key_checked = Some(now().as_secs());
+            Ok(true)
+        })
+    }
+
+    /// The date goes into the file first, so that the copy is what is on the disk.
+    fn copy(&mut self) -> Result<Vec<u8>, Error> {
+        self.key.as_ref().ok_or(Error::Locked)?;
+        let locked = self.folder.lock()?;
+        let (sealed, mut inside) = self.inside()?;
+        (inside.copied, inside.changes) = (Some(now().as_secs()), 0);
+        let file = format::file(&sealed.header, self.key.as_ref().ok_or(Error::Locked)?, &inside)?;
+        self.folder.write(&locked, &file)?;
+        Ok(file)
+    }
+
+    fn restore(&mut self, copy: &[u8], key: &Secret, new_master: &Secret) -> Result<Answer, Error> {
+        good_master(new_master)?;
+        let locked = self.folder.lock()?;
+        let broken = match self.folder.read() {
+            Ok(None) => false,
+            Err(Error::Damaged) => true,
+            Ok(Some(there)) if self.damaged => {
+                // (Another connection may have gone back to the backup since.)
+                let good = there.header.open_recovery(&crypto::recovery_from_text(key)?)?;
+                if good.is_some_and(|k| there.inside(&k).is_ok()) {
+                    return Err(Error::Exists);
+                }
+                true
+            }
+            Ok(Some(_)) => return Err(Error::Exists),
+            Err(e) => return Err(e),
+        };
+        let (mut header, vault, mut inside) = opened(copy, key)?;
+        // (With our own numbers, whatever the file says.)
+        header.set_master(self.kdf, new_master, &self.device.secrets[0], &vault)?;
+        inside.key_checked = Some(now().as_secs());
+        let file = format::file(&header, &vault, &inside)?;
+        match broken {
+            true => self.folder.replace(&locked, &file)?,
+            false => self.folder.write(&locked, &file)?,
+        }
+        drop(locked); // (the count of wrong tries takes it too)
+        self.folder.attempt_was_right()?;
+        self.key = Some(vault);
+        self.damaged = false;
+        Ok(Answer::Done)
     }
 
     /// Asks for the master password once more, for what goes beyond single passwords.
@@ -209,12 +301,12 @@ impl Session {
     fn new_header(
         &mut self,
         locked: Locked,
-        change: impl FnOnce(&mut Header, &Key, Kdf, &Key) -> Result<(), Error>,
+        change: impl FnOnce(&mut Header, &mut Inside, &Key, Kdf, &Key) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let (mut sealed, logins) = self.logins()?;
+        let (mut sealed, mut inside) = self.inside()?;
         let vault = self.key.as_ref().ok_or(Error::Locked)?;
-        change(&mut sealed.header, &self.device.secrets[0], self.kdf, vault)?;
-        self.folder.write_both(&locked, &format::file(&sealed.header, vault, &logins)?)
+        change(&mut sealed.header, &mut inside, &self.device.secrets[0], self.kdf, vault)?;
+        self.folder.write_both(&locked, &format::file(&sealed.header, vault, &inside)?)
     }
 
     fn use_backup(&mut self) -> Result<Answer, Error> {
@@ -229,11 +321,11 @@ impl Session {
     }
 
     /// The file as it is now: another connection may have changed it.
-    fn logins(&mut self) -> Result<(Sealed, Vec<Entry>), Error> {
+    fn inside(&mut self) -> Result<(Sealed, Inside), Error> {
         let key = self.key.as_ref().ok_or(Error::Locked)?;
         let sealed = self.folder.read()?.ok_or(Error::NoVault)?;
-        match sealed.logins(key) {
-            Ok(logins) => Ok((sealed, logins)),
+        match sealed.inside(key) {
+            Ok(inside) => Ok((sealed, inside)),
             Err(e) => {
                 self.key = None;
                 self.damaged = e == Error::Damaged;
@@ -242,20 +334,20 @@ impl Session {
         }
     }
 
-    fn edit<T>(&mut self, change: impl FnOnce(&mut Vec<Entry>) -> Result<T, Error>) -> Result<T, Error> {
+    fn edit<T>(&mut self, change: impl FnOnce(&mut Inside) -> Result<T, Error>) -> Result<T, Error> {
         self.key.as_ref().ok_or(Error::Locked)?;
         let locked = self.folder.lock()?;
-        let (sealed, mut logins) = self.logins()?;
-        let done = change(&mut logins)?;
+        let (sealed, mut inside) = self.inside()?;
+        let done = change(&mut inside)?;
         let vault = self.key.as_ref().ok_or(Error::Locked)?;
-        self.folder.write(&locked, &format::file(&sealed.header, vault, &logins)?)?;
+        self.folder.write(&locked, &format::file(&sealed.header, vault, &inside)?)?;
         Ok(done)
     }
 
     fn list(&mut self, filter: &str) -> Result<Vec<Summary>, Error> {
         let filter = filter.to_lowercase();
         let has = |text: &String| text.to_lowercase().contains(&filter);
-        let (_, logins) = self.logins()?;
+        let logins = self.inside()?.1.logins;
         Ok(logins
             .iter()
             .filter(|e| has(&e.title) || has(&e.username) || e.urls.iter().any(has))
@@ -265,7 +357,7 @@ impl Session {
 
     fn for_site(&mut self, origin: &str) -> Result<Vec<SiteLogin>, Error> {
         let page = Site::page(origin)?;
-        let (_, logins) = self.logins()?;
+        let logins = self.inside()?.1.logins;
         let mut found: Vec<SiteLogin> = logins
             .iter()
             .filter_map(|e| Some(SiteLogin { login: summary(e), fits: site::fits(&e.urls, &page)? }))
@@ -275,7 +367,7 @@ impl Session {
     }
 
     fn reveal(&mut self, id: &str, purpose: Purpose) -> Result<Secret, Error> {
-        let (_, mut logins) = self.logins()?;
+        let mut logins = self.inside()?.1.logins;
         let entry = find(&mut logins, id)?;
         if let Purpose::Fill { origin, other_host_ok } = purpose {
             match site::fits(&entry.urls, &Site::page(&origin)?) {
@@ -290,7 +382,7 @@ impl Session {
     }
 
     fn details(&mut self, id: &str) -> Result<Answer, Error> {
-        let (_, mut logins) = self.logins()?;
+        let mut logins = self.inside()?.1.logins;
         let entry = find(&mut logins, id)?;
         self.allowed()?;
         Ok(Answer::Details(Details {
@@ -309,22 +401,52 @@ impl Session {
     fn export(&mut self, master: &Secret) -> Result<Vec<Login>, Error> {
         self.key.as_ref().ok_or(Error::Locked)?;
         self.same_vault(master)?;
-        let (_, logins) = self.logins()?;
-        Ok(logins
-            .into_iter()
-            .map(|e| Login {
-                title: e.title,
-                urls: e.urls,
-                username: e.username,
-                password: e.password,
-                totp: e.totp,
-                notes: e.notes,
-                created: Some(e.created),
-                changed: Some(e.changed),
-                history: e.history,
-            })
-            .collect())
+        let logins = self.inside()?.1.logins;
+        Ok(all(logins))
     }
+}
+
+fn all(logins: Vec<Entry>) -> Vec<Login> {
+    logins
+        .into_iter()
+        .map(|e| Login {
+            title: e.title,
+            urls: e.urls,
+            username: e.username,
+            password: e.password,
+            totp: e.totp,
+            notes: e.notes,
+            created: Some(e.created),
+            changed: Some(e.changed),
+            history: e.history,
+        })
+        .collect()
+}
+
+/// A copy, with its recovery key.
+fn opened(copy: &[u8], key: &Secret) -> Result<(Header, Key, Inside), Error> {
+    let recovery = crypto::recovery_from_text(key)?;
+    let sealed = Sealed::parse(copy)?;
+    let vault = sealed.header.open_recovery(&recovery)?.ok_or(Error::WrongRecoveryKey)?;
+    let mut inside = sealed.inside(&vault)?;
+    inside.recovery = crypto::recovery_to_text(&recovery);
+    Ok((sealed.header, vault, inside))
+}
+
+/// The logins in a copy, for who has another vault already.
+pub fn open_copy(copy: &[u8], key: &Secret) -> Result<Vec<Login>, Error> {
+    Ok(all(opened(copy, key)?.2.logins))
+}
+
+/// Is it a copy of a vault, as far as can be told without its key?
+pub fn looks_like_copy(file: &[u8]) -> Result<(), Error> {
+    Sealed::parse(file).map(drop)
+}
+
+/// The recovery key that is in a text, alone or on a line of its own, as it is shown.
+pub fn recovery_key_in(text: &str) -> Option<Secret> {
+    let key = |t: &str| crypto::recovery_from_text(&Secret::new(t)).ok().map(|k| crypto::recovery_to_text(&k));
+    key(text).or_else(|| text.lines().find_map(key))
 }
 
 fn good_master(master: &Secret) -> Result<(), Error> {

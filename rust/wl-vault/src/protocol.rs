@@ -8,8 +8,9 @@ use std::io::{self, Read, Write};
 use zeroize::Zeroizing;
 
 pub const VERSION: u8 = 1;
-/// The longest message, and the longest from somebody who hasn't unlocked yet.
-pub const LONGEST: usize = 32 * 1024 * 1024;
+/// The longest message (the largest vault file as text, and some more), and the longest from
+/// somebody who has a vault and hasn't unlocked it yet.
+pub const LONGEST: usize = 44 * 1024 * 1024;
 pub const LONGEST_LOCKED: usize = 64 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -32,6 +33,12 @@ pub enum Request {
     Delete { id: String },
     Import { logins: Vec<Login>, on_conflict: OnConflict },
     Export { master: Secret },
+    Recovery,
+    ShowRecoveryKey { master: Secret },
+    CheckRecoveryKey { key: Secret },
+    Copy,
+    CopyLost,
+    Restore { copy: Copy, key: Secret, new_master: Secret },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -47,6 +54,9 @@ pub enum Answer {
     Id(String),
     Imported(Imported),
     Export(Vec<Login>),
+    Recovery(Recovery),
+    Right(bool),
+    Copy(Copy),
 }
 
 pub fn send<T: Serialize>(mut to: impl Write, what: &T) -> io::Result<()> {

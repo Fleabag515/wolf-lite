@@ -310,6 +310,9 @@ fn talk(stream: UnixStream, mut session: Session, pid: i32) -> io::Result<()> {
     loop {
         let (limit, longest) = match session.unlocked() {
             true => (None, protocol::LONGEST),
+            // (Who has no vault yet, or a damaged one, may send a whole one, to restore it. That gives them nothing that
+            // making a vault wouldn't.)
+            false if session.may_restore() => (Some(SILENT), protocol::LONGEST),
             false => (Some(SILENT), protocol::LONGEST_LOCKED),
         };
         stream.set_read_timeout(limit)?;

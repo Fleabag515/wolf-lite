@@ -79,8 +79,7 @@ impl Vault {
         expect!(self.ask(Request::Status), Status)
     }
 
-    /// Makes the vault and unlocks it. The answer is the recovery key: show it once, it can't
-    /// be asked for again.
+    /// Makes the vault and unlocks it. The answer is the recovery key.
     pub fn create(&self, master: &Secret) -> Result<Secret, Error> {
         expect!(self.ask(Request::Create { master: master.clone() }), RecoveryKey)
     }
@@ -103,7 +102,7 @@ impl Vault {
         self.ask(Request::ChangeMaster { old: old.clone(), new: new.clone() }).map(drop)
     }
 
-    /// Another recovery key; the one before is worth nothing from then on.
+    /// Another recovery key; the one before only opens copies from before.
     pub fn new_recovery_key(&self, master: &Secret) -> Result<Secret, Error> {
         expect!(self.ask(Request::NewRecoveryKey { master: master.clone() }), RecoveryKey)
     }
@@ -156,6 +155,38 @@ impl Vault {
     pub fn export(&self, master: &Secret) -> Result<Vec<Login>, Error> {
         expect!(self.ask(Request::Export { master: master.clone() }), Export)
     }
+
+    /// Does the user have what brings the passwords back?
+    pub fn recovery(&self) -> Result<Recovery, Error> {
+        expect!(self.ask(Request::Recovery), Recovery)
+    }
+
+    pub fn show_recovery_key(&self, master: &Secret) -> Result<Secret, Error> {
+        expect!(self.ask(Request::ShowRecoveryKey { master: master.clone() }), RecoveryKey)
+    }
+
+    /// Is it the one of this vault? If so, that is remembered with the date.
+    pub fn check_recovery_key(&self, key: &Secret) -> Result<bool, Error> {
+        expect!(self.ask(Request::CheckRecoveryKey { key: key.clone() }), Right)
+    }
+
+    /// The vault file, encrypted as it is, to be kept elsewhere. It opens with the recovery key,
+    /// or with the master password on this computer.
+    pub fn copy(&self) -> Result<Vec<u8>, Error> {
+        expect!(self.ask(Request::Copy), Copy).map(|c| c.0)
+    }
+
+    /// The last copy couldn't be saved anywhere, so it doesn't count.
+    pub fn copy_lost(&self) -> Result<(), Error> {
+        self.ask(Request::CopyLost).map(drop)
+    }
+
+    /// Makes the vault from a copy, where there is none yet or a damaged one (which is
+    /// kept aside), and unlocks it. The recovery key
+    /// stays the same.
+    pub fn restore(&self, copy: Vec<u8>, key: &Secret, new_master: &Secret) -> Result<(), Error> {
+        self.ask(Request::Restore { copy: Copy(copy), key: key.clone(), new_master: new_master.clone() }).map(drop)
+    }
 }
 
 /// Keeps other programs of this user from reading the memory of this process (Linux; elsewhere
@@ -207,7 +238,7 @@ mod service {
                 }
             }
             match (&answer, request) {
-                (Ok(_), Request::Create { .. } | Request::Unlock { .. } | Request::UnlockWithRecovery { .. }) => {
+                (Ok(_), Request::Create { .. } | Request::Unlock { .. } | Request::UnlockWithRecovery { .. } | Request::Restore { .. }) => {
                     self.unlocked = true
                 }
                 (Ok(_), Request::Lock) | (Err(Error::Locked), _) => self.unlocked = false,
