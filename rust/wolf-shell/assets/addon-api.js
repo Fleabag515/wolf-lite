@@ -22,6 +22,14 @@
     return;
   }
 
+  // Other browsers have this, and add-ons put work off with it. (Only for them: a website goes on
+  // without, as its own world is another one.)
+  if (!W.requestIdleCallback) {
+    const idle = (f) => { const end = performance.now() + 10; f({ didTimeout: false, timeRemaining: () => Math.max(0, end - performance.now()) }); };
+    W.requestIdleCallback = (f) => setTimeout(idle, 1, f);
+    W.cancelIdleCallback = (n) => clearTimeout(n);
+  }
+
   // ---- the line to WolfLite: text there, and text back
   let post;
   if (I.role === "content") {

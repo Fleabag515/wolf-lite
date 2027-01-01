@@ -1260,7 +1260,7 @@ impl Components {
                 tab.going_to = None;
             }
         }
-        if !started && !url.starts_with("chrome-extension:") {
+        if !started && !url.strip_prefix(addons::SCHEME).is_some_and(|r| r.starts_with(':')) {
             self.record_visit(url, title.as_deref().unwrap_or(url));
         }
     }

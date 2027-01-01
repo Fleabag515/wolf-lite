@@ -853,7 +853,7 @@ function setAddress(url) {
   $('url').value = url;
   try {
     const x = new URL(url);
-    if (x.protocol === 'chrome-extension:') {   // an add-on's page: say whose it is
+    if (/^(chrome|moz)-extension:$/.test(x.protocol)) {   // an add-on's page: say whose it is
       const a = addons.find(a => a.engine_id === x.host), b = document.createElement('b');
       if (!a) loadAddons().then(() => { if (addons.some(a => a.engine_id === x.host)) shownUrl = null; });
       b.textContent = a ? a.name : 'Add-on';
@@ -876,7 +876,7 @@ function setSecurity(url, loading) {
   else if (!isInternal(url)) {
     if (url.startsWith('https://')) { cls = 'secure'; ic = 'lock'; tip = 'Connection is secure'; }
     else if (url.startsWith('http://')) { cls = 'insecure'; ic = 'alert'; tip = 'Connection is not secure'; }
-    else if (url.startsWith('chrome-extension://')) { cls = 'other'; ic = 'extensions'; tip = 'A page of an add-on'; }
+    else if (/^(chrome|moz)-extension:\/\//.test(url)) { cls = 'other'; ic = 'extensions'; tip = 'A page of an add-on'; }
     else { cls = 'other'; ic = 'info'; tip = 'Local or special page'; }
   }
   if (el.dataset.state === cls) return;
@@ -1525,7 +1525,7 @@ async function loadAddons() {
   if (!chips.length) {
     const none = document.createElement('span');
     none.className = 'none';
-    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : 'Only in WolfLite for Windows so far';
+    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : d.try === false ? 'Switched off. They are still being tried out on Linux' : 'Only in WolfLite for Windows so far';
     chips.push(none);
   }
   $('addons').replaceChildren(...chips);
