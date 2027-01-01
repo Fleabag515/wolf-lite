@@ -20,7 +20,7 @@
     if (done) done(d.text);
   });
   const send = (what) => {
-    if (linux) return linux.postMessage(JSON.stringify({ ...what, key }));
+    if (linux) return linux.postMessage(JSON.stringify({ ...what, pageKey: key }));
     if (!windows) return Promise.reject(new Error('Passwords are only there in WolfLite itself.'));
     return new Promise((done) => { waiting.set(++last, done); windows.postMessage('wlvault' + JSON.stringify({ ...what, i: last })); });
   };

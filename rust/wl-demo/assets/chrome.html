@@ -227,9 +227,9 @@
   .pw-text { color: var(--text-2); font-size: var(--fs-sm); line-height: var(--lh-base); overflow-wrap: anywhere; }
   .pw-warn { padding: 8px 10px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-sm); line-height: var(--lh-base); overflow-wrap: anywhere; }
   .pw-login { display: flex; align-items: center; gap: 4px; min-width: 0; }
-  .pw-who { flex: 1; min-width: 0; height: 44px; padding: 0 10px; display: grid; align-content: center; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text); font: var(--fs-base)/18px var(--font-sans); text-align: left; cursor: pointer; }
+  .pw-who { flex: 1; min-width: 0; height: 44px; padding: 0 10px; display: grid; align-content: center; justify-content: stretch; justify-items: start; gap: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text); font: var(--fs-base)/18px var(--font-sans); text-align: left; cursor: pointer; }
   .pw-who:hover, .pw-who:focus-visible { background: var(--hover); outline: 0; }
-  .pw-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pw-who span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pw-who .sub { color: var(--text-3); font-size: var(--fs-sm); }
   .pw-made { padding: 8px 10px; border-radius: var(--radius-md); background: var(--surface-3); font: var(--fs-base)/20px var(--font-mono); overflow-wrap: anywhere; }
   .pw-ends { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

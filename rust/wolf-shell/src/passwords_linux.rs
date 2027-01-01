@@ -81,6 +81,7 @@ unsafe extern "C" fn asked(
 
 #[derive(serde::Deserialize)]
 struct HasKey {
+    #[serde(rename = "pageKey")]
     key: String,
 }
 

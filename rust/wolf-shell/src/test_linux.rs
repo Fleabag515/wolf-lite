@@ -1,6 +1,7 @@
 //! FOR TESTS ONLY (packaging/linux/smoke-passwords.py): WOLFLITE_TEST_SCRIPT=FOLDER lets a test do
 //! what you would do in the toolbar and in WolfLite's own pages: it runs the scripts that are put
-//! into that folder as NUMBER.chrome or NUMBER.tab, and writes what came of it to NUMBER.answer.
+//! into that folder as NUMBER.chrome or NUMBER.tab, and writes what came of it to NUMBER.answer. (A
+//! private window has its own folder in there, `private`.)
 //! Never in a website, and only together with the other two settings for tests (port.rs). One
 //! that is started so never opens the vault you use (passwords.rs).
 
@@ -9,7 +10,8 @@ use webkit2gtk::WebViewExt;
 use wry::WebViewExtUnix;
 
 pub fn listen() {
-    let Some(folder) = std::env::var_os("WOLFLITE_TEST_SCRIPT").map(std::path::PathBuf::from).filter(|_| crate::port::is_tested() && !wl_demo::is_private()) else { return };
+    let Some(folder) = std::env::var_os("WOLFLITE_TEST_SCRIPT").map(std::path::PathBuf::from).filter(|_| crate::port::is_tested()) else { return };
+    let folder = if wl_demo::is_private() { folder.join("private") } else { folder };
     eprintln!("WolfLite: FOR TESTS: it does what is in {}", folder.display());
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(40));

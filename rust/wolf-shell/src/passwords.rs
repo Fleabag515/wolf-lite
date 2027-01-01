@@ -722,7 +722,8 @@ fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
         "offer" => offer(tab),
         "offer_save" => save(tab, &a),
         "offer_never" => {
-            if let Some(o) = kept().offers.remove(&tab) {
+            let o = kept().offers.remove(&tab);
+            if let Some(o) = o {
                 let (mut p, host) = (prefs(), host_of(&o.origin));
                 if !p.never.contains(&host) {
                     p.never.push(host);

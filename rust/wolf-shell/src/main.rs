@@ -1277,7 +1277,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         };
         tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), icon, move || settles.tab_settled(id));
         blocking::install(&webview, state.server.blocker());
-        passwords_windows::hear_logins(&webview, id);
+        passwords_windows::hear_logins(&webview, state.id, id);
     }
     #[cfg(target_os = "linux")]
     {
