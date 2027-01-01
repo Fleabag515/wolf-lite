@@ -885,7 +885,8 @@ function navigateActive(url) {
 const panels = { suggestions: '', menu: '', shelf: '', blocked: '', update: '' };
 let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
 function layOver(name, r) {
-  panels[name] = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : '';
+  const x = r && Math.floor(r.left), y = r && Math.floor(r.top);   // (all of it, also if it begins at half a pixel)
+  panels[name] = r ? `x=${x}&y=${y}&w=${Math.ceil(r.right) - x}&h=${Math.ceil(r.bottom) - y}` : '';
   const q = panels.suggestions || panels.menu || panels.shelf || panels.blocked || panels.update || 'h=0';
   if (q === overlayNow) return;
   overlayNow = q;
