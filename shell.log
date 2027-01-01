@@ -1,0 +1,3 @@
+LiteWolf: FOR TESTS: any program on this computer can control this LiteWolf over http://127.0.0.1:8090
+
+(wolf-shell:18086): dbind-WARNING **: 12:19:07.089: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files

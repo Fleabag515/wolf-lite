@@ -224,18 +224,23 @@ fn drop_what_was_shared() {
     let done = wl_demo::data_dir().join("cache-was-shared");
     // (a test run with its own data folder leaves the user's files alone)
     let not_ours = std::env::var_os("WOLFLITE_DATA_DIR").is_some() && ["XDG_CACHE_HOME", "XDG_DATA_HOME"].iter().any(|v| std::env::var_os(v).is_none());
-    let Some(name) = gtk::glib::prgname().filter(|n| !n.is_empty() && !not_ours && !done.exists()) else { return };
-    let cache = gtk::glib::user_cache_dir().join(name.as_str());
-    let sites = gtk::glib::user_data_dir().join(name.as_str());
-    for d in ["WebKitCache", "CacheStorage"] {
-        let _ = std::fs::remove_dir_all(cache.join(d));
+    if not_ours || done.exists() {
+        return;
     }
-    // (the last two are SQLite's)
-    let files = ["", "-wal", "-shm"].map(|end| sites.join(format!("hsts-storage.sqlite{end}")));
-    for f in &files {
-        let _ = std::fs::remove_file(f);
+    // (until 0.4.4 the folders had the name of the program's file, whatever that was)
+    let file = wl_update::running_binary().ok().and_then(|b| b.file_name()?.to_str().map(str::to_string)).filter(|f| f != PROGRAM && f != "litewolf");
+    let mut all = Vec::new();
+    for name in [Some(PROGRAM.to_string()), file].into_iter().flatten() {
+        let cache = gtk::glib::user_cache_dir().join(&name);
+        all.extend(["WebKitCache", "CacheStorage"].map(|d| cache.join(d)));
+        // (the last two are SQLite's)
+        let sites = gtk::glib::user_data_dir().join(name);
+        all.extend(["", "-wal", "-shm"].map(|end| sites.join(format!("hsts-storage.sqlite{end}"))));
     }
-    if !files.iter().chain(&[cache.join("WebKitCache"), cache.join("CacheStorage")]).any(|f| f.exists()) {
+    for f in &all {
+        let _ = if f.is_dir() { std::fs::remove_dir_all(f) } else { std::fs::remove_file(f) };
+    }
+    if !all.iter().any(|f| f.exists()) {
         let _ = wl_demo::write_atomic(&done, b"");
     }
 }

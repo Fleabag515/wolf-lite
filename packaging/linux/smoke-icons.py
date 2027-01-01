@@ -159,6 +159,7 @@ for name, address in HOSTILE.items():
 T = tempfile.mkdtemp(prefix="wl-icons-")
 NAME = f"wolf-icons-{os.getpid()}"
 BIN = f"{T}/{NAME}"
+ENGINE = "wolf-shell"  # what the web engine's own folders are called; up to 0.4.3 it was the name of the file
 shutil.copy(sys.argv[1], BIN)
 DATA = T + "/data"
 for d in ("home", "cache", "data", "tmp"):
@@ -292,7 +293,7 @@ try:
     open(hsts, "w").write(MARK)
     app = App()
     check("LiteWolf starts", app.up)
-    check("... and so is the list of sites they shared, and there is a new one", until(lambda: os.path.exists(hsts), 5) and not left_behind("home"), sites_list())
+    check("... and so is the list of sites they shared, and there is a new one", until(lambda: os.path.exists(f"{T}/home/share/{ENGINE}/hsts-storage.sqlite"), 5) and not left_behind("home"), sites_list())
     check("the cache that private windows once shared is removed", not any(map(os.path.exists, old)) and os.path.exists(kept))
 
     # ------------------------------------------------------------ the declared icon is shown
@@ -486,7 +487,7 @@ try:
 
     for f in (DATA + "/tabs.json", DATA + "/history.json"):
         if os.path.exists(f): os.remove(f)
-    for d in (f"{T}/cache/{NAME}", f"{T}/home/share/{NAME}", DATA + "/webview"):
+    for d in (*(f"{T}/{at}/{n}" for at in ("cache", "home/share") for n in (NAME, ENGINE)), DATA + "/webview"):
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(T + "/run/wolflite-private-4194999/cache")  # (of one that crashed: no process has that number)
     P["/declared-in-private"] = link("/green.png?/declared-in-private")
