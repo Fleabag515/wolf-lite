@@ -340,6 +340,7 @@ $own = [ordered]@{
     '/about'     = '>Principles</h2>', 'about'
     '/import'    = '>Import from another browser</h1>', 'import'
     '/addons'    = '>Add-ons</h1>', 'add-ons'
+    '/passwords' = '>Passwords</h1>', 'passwords'
 }
 
 try {
@@ -587,6 +588,90 @@ try {
         }
         $null = Get-Api $port '/api/window/close'
         Test-Closes $one
+    }
+
+    # The password vault: made, used for a login, and what a website gets of it. (All made up.)
+    Part 'passwords' {
+        Use-NewData 'passwords'
+        $login = @'
+<!doctype html><meta charset="utf-8"><title>Login page</title><form><input name=user autocomplete=username><input name=pass type=password autocomplete=current-password><button>Log in</button></form>
+<form style="opacity:0"><input name=pass2 type=password></form><script>
+window.before = []; window.answers = 0;
+setInterval(() => { const v = document.querySelector('[name=pass]'); if (v && v.value && !before.length) before.push(v.value); }, 5);
+chrome.webview.addEventListener('message', () => answers++); addEventListener('message', () => answers++);
+document.forms[0].onsubmit = (e) => { e.preventDefault(); document.forms[0].remove(); document.title = 'You are in'; };
+</script>
+'@
+        $bank = New-Site '127.0.0.1' 0 $login
+        $other = New-Site '127.0.0.1' 0 $login
+        $env:WOLFLITE_PORT = Get-FreePort
+        $env:WOLFLITE_DEVTOOLS_PORT = $tools = Get-FreePort
+        $one = Start-Wolf 'passwords'
+        $port = Wait-Runs $one 'a copy for passwords'
+        function Get-Value([scriptblock]$Is, [string]$Js) { (Get-Eval $tools $Is $Js | ConvertFrom-Json).result.result.value }
+        # What the toolbar or a page asks the vault; an error is its kind
+        function Ask-Vault([scriptblock]$Is, [string]$What, [string]$More = '{}') {
+            Get-Value $Is "wlVault('$What', $More).then((r) => JSON.stringify(r), (e) => 'error ' + (e.kind || e.message))"
+        }
+        $toolbar = { ([uri]$_.url).AbsolutePath -eq '/chrome' }
+        $mine = { $_.url -eq "http://127.0.0.1:$port/passwords" }
+        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$port/passwords"))
+        $shown = Wait-Until 40 { (Get-Value $mine 'document.body.innerText') -match 'Create the vault' }
+        Check 'the passwords page offers to make a vault' $shown "$(Get-Value $mine 'document.body.innerText')"
+        $said = Ask-Vault $mine 'create' "{ master: 'four made up words' }"
+        Check 'a vault is made, and gives its recovery key' ($said -match '"recovery":"[0-9A-Z-]{60,}"') ($said -replace '[0-9A-Z]{4}-', '****-')
+        $state = Ask-Vault $mine 'state'
+        Check 'it is kept for this Windows user' ($state -match '"protection":"in_process"' -and $state -match '"device_key":"dpapi"' -and (Test-Path "$data\vault\vault")) $state
+        $id = (Ask-Vault $mine 'add' "{ title: 'Bank', urls: ['http://localhost:$($bank.Port)/'], username: 'anna', password: 'Made-Up-One' }" | ConvertFrom-Json).id
+        Check 'a login is saved' ((Ask-Vault $mine 'list' "{ filter: 'bank' }") -match '"username":"anna"') "$id"
+
+        $there = { $_.url -eq "http://localhost:$($bank.Port)/login" }
+        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($bank.Port)/login"))
+        if (-not (Wait-Until 30 { (Get-Value $there 'document.title') -eq 'Login page' })) { throw 'the login page does not load' }
+        Start-Sleep 1
+        Check 'nothing is filled by itself' ((Get-Value $there 'JSON.stringify(before)') -eq '[]')
+        $null = Get-Value $toolbar 'openPasswords()'
+        $panel = Wait-Until 10 { (Get-Value $toolbar 'document.getElementById("menu").innerText') -match 'anna' }
+        Start-Sleep 1
+        Save-Screen 'smoke-windows-passwords.png'
+        Check 'the toolbar has the login for this site' $panel "$(Get-Value $toolbar 'document.getElementById("menu").innerText')"
+        $null = Get-Value $toolbar 'document.querySelector("#menu .pw-who").click()'
+        $values = 'JSON.stringify([...document.querySelectorAll("input")].map((e) => e.value))'
+        $filled = Wait-Until 10 { (Get-Value $there $values) -eq '["anna","Made-Up-One",""]' }
+        Check 'a click there fills it in, and not the field that can not be seen' $filled "$(Get-Value $there $values) $(Get-Value $toolbar 'document.getElementById("menu").innerText')"
+        $world = Get-Value $there '[typeof wlLogin, typeof wlLoginSaid, "wlWatches" in window, "wlVault" in window].join()'
+        Check 'the page sees nothing of what filled it' ($world -eq 'undefined,undefined,false,false') "$world"
+        $said = Get-Value $there 'chrome.webview.postMessage("wlvault" + JSON.stringify({ c: "list", filter: "", i: 1 })); new Promise((r) => setTimeout(() => r(answers), 2000))'
+        Check 'nor does the vault answer it' ("$said" -eq '0') "$said"
+
+        # Logging in with another password: it is offered, and saved after the click only
+        $null = Get-Value $there 'document.querySelector("[name=user]").value = "ben"; document.querySelector("[name=pass]").value = "Made-Up-Two"; document.forms[0].requestSubmit()'
+        $offer = Wait-Until 15 { (Get-Value $toolbar 'const o = document.getElementById("passoffer"); o.hidden ? "" : o.innerText') -match 'Save this password' }
+        Check 'after a login, saving is offered' $offer "$(Get-Value $there 'document.title')"
+        Check 'and nothing is saved yet' ((Ask-Vault $mine 'list' "{ filter: 'ben' }") -eq '{"logins":[]}')
+        $null = Get-Value $toolbar 'document.querySelector("#passoffer form").requestSubmit()'
+        Check 'with a click it is' (Wait-Until 10 { (Ask-Vault $mine 'list' "{ filter: 'ben' }") -match '"username":"ben"' })
+
+        $far = { $_.url -eq "http://localhost:$($other.Port)/login" }
+        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://localhost:$($other.Port)/login"))
+        if (-not (Wait-Until 30 { (Get-Value $far 'document.title') -eq 'Login page' })) { throw 'the other login page does not load' }
+        $said = Ask-Vault $toolbar 'fill' "{ id: '$id', other_host: true, other_target: true }"
+        Start-Sleep 1
+        Check 'another origin gets nothing' ($said -eq 'error wrong_site' -and (Get-Value $far $values) -eq '["","",""]') "$said $(Get-Value $far $values)"
+        $null = Get-Api $port '/api/window/close'
+        Test-Closes $one
+
+        $two = Start-Wolf 'passwords-again'
+        $port = Wait-Runs $two 'the same copy again'
+        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString("http://127.0.0.1:$port/passwords"))
+        $locked = Wait-Until 40 { (Get-Value $mine 'document.body.innerText') -match 'Your passwords are locked' }
+        Check 'started again, it is locked' ($locked -and (Ask-Vault $mine 'list' "{ filter: '' }") -eq 'error locked')
+        $said = Ask-Vault $mine 'unlock' "{ master: 'four made up words' }"
+        Check 'the master password opens it' ($said -match '"ok":true' -and (Ask-Vault $mine 'show' "{ id: '$id' }") -eq '{"password":"Made-Up-One"}') "$said"
+        $null = Get-Api $port '/api/window/close'
+        Test-Closes $two
+        $leak = @(Get-ChildItem $data -File | Select-String -SimpleMatch 'Made-Up-' -List)
+        Check 'no password is in its small files or in what it printed' (-not $leak.Count -and "$(Get-Printed $one)$(Get-Printed $two)" -notmatch 'Made-Up-') "$($leak.Path)"
     }
 
     # Websites are https, and on the internet: the engine has more rules for those than for a page
@@ -959,7 +1044,7 @@ try {
     $null = Wait-Until 15 { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue; -not (Test-Path $work) }
 }
 if ($script:fails) { Write-Host "SMOKE FAILED ($script:fails failed, $script:passes ok)"; exit 1 }
-# (all of them are some 251, or 231 without a second user: raise this along with them)
-if ($script:passes -lt $(if ($OtherUser) { 246 } else { 226 })) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
+# (all of them are some 271, or 251 without a second user: raise this along with them)
+if ($script:passes -lt $(if ($OtherUser) { 266 } else { 246 })) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
 Write-Host "SMOKE OK ($script:passes checks)"
 exit 0
