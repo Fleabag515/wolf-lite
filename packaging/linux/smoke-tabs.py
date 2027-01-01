@@ -579,7 +579,7 @@ try:
         return tuple(out[:3]) == (0x22, 0x88, 0x44)
 
     def click(at): x("mousemove", wx + at[0], wy + at[1], "click", 1)
-    OUTSIDE = (700, 180)  # next to a folder of the bar, below the shelves
+    OUTSIDE = (600, 180)  # next to a folder of the bar, below the shelves
     # (the button, a place that its panel covers)
     DROPS = {"a bookmark folder": ((40, 101), (60, 170)), "the dimming options": ((ww - 194, 62), (ww - 250, 148)), "the add-ons": ((ww - 58, 62), (ww - 120, 148)), "the star's panel": ((ww - 262, 62), (ww - 220, 130))}
     check("the page is there", green(OUTSIDE) and title() == tab(t)["title"], tab(t))
