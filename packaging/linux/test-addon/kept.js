@@ -1,0 +1,1 @@
+(async () => { const r = await browser.runtime.sendMessage({ ask: "sender" }), { server } = await browser.storage.local.get("server"); parent.postMessage({ lent: [r.url, r.frameId > 0, !!r.tab, server] }, "*"); })();

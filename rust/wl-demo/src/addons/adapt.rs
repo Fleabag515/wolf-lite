@@ -66,9 +66,14 @@ fn without_comments(s: &str) -> String {
     out
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+pub fn read_json(path: &Path) -> Option<Value> {
     let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
     serde_json::from_str(&without_comments(text.trim_start_matches('\u{feff}'))).ok()
+}
+
+/// What the add-on in this folder says about itself.
+pub fn manifest(dir: &Path) -> Option<Value> {
+    read_json(&dir.join("manifest.json")).filter(Value::is_object)
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -297,7 +302,16 @@ fn asks(m: &Value) -> Vec<String> {
 /// Reads the package unpacked in `dir`, changes what has to be changed, and says what it is.
 /// `Err` says why it can't work in WolfLite.
 pub fn adapt(dir: &Path) -> Result<About, String> {
-    let mut m = read_json(&dir.join("manifest.json")).filter(Value::is_object).ok_or("it isn't a browser add-on (no readable manifest.json)")?;
+    read(dir, true)
+}
+
+/// The same for Linux, where WolfLite runs add-ons itself: the package stays as it is.
+pub fn look(dir: &Path) -> Result<About, String> {
+    read(dir, false)
+}
+
+fn read(dir: &Path, change: bool) -> Result<About, String> {
+    let mut m = manifest(dir).ok_or("it isn't a browser add-on (no readable manifest.json)")?;
     for (key, what) in [("theme", "it is a theme, which only changes how Firefox itself looks"), ("dictionaries", "it is a dictionary for Firefox"), ("langpack_id", "it is a language for Firefox"), ("experiment_apis", "it changes Firefox itself")] {
         if m.get(key).is_some() {
             return Err(what.into());
@@ -343,6 +357,10 @@ pub fn adapt(dir: &Path) -> Result<About, String> {
     }
     if v3 && has("webRequestBlocking") {
         about.notes.push("It may not be able to block or change what pages load".into());
+    }
+
+    if !change {
+        return Ok(about);
     }
 
     // ---- what the engine would refuse

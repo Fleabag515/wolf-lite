@@ -69,6 +69,9 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
         } else if scheme_linux::is_scheme(&url) && !scheme_linux::may_go(page, &url, again) {
             // (refused below)
         } else {
+            if again && crate::addons_linux::is_scheme(&url) {
+                crate::addons_linux::again(page, &url);
+            }
             let mut said = said.borrow_mut();
             said.retain(|(t, ..)| t.elapsed() < Duration::from_secs(1));
             said.push((Instant::now(), url, again));

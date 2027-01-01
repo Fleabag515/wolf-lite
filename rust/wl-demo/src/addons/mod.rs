@@ -18,6 +18,10 @@ pub mod adapt;
 pub mod store;
 pub mod zip;
 
+/// What the address of an add-on's page starts with. Where WolfLite runs add-ons itself it is
+/// Firefox's: those are the add-ons it runs, and some look at it.
+pub const SCHEME: &str = if cfg!(target_os = "linux") { "moz-extension" } else { "chrome-extension" };
+
 /// Sent to the window, which owns the engine. The answer to Load is the engine's id for it.
 #[derive(Debug, Clone)]
 pub enum EngineOp {
@@ -72,6 +76,8 @@ pub struct Addons {
     pub list: Mutex<Vec<Addon>>,
     /// Got and unpacked, waiting for your yes.
     waiting: Mutex<HashMap<String, Waiting>>,
+    /// WolfLite runs them itself, from packages as they are (Linux).
+    as_is: bool,
 }
 
 /// A private window's engine folder is deleted when it closes. What the add-ons you allowed
@@ -151,7 +157,7 @@ impl Addons {
     /// Reads the list, and puts newer versions got meanwhile in place: the engine isn't
     /// running yet, so their files aren't in use.
     pub fn load() -> Self {
-        Self::load_from(&data_dir())
+        Addons { as_is: cfg!(target_os = "linux"), ..Self::load_from(&data_dir()) }
     }
 
     /// For a private window: the ones you allowed there, as they are.
@@ -160,7 +166,7 @@ impl Addons {
         let (root, list_path) = (data.join("addons"), data.join("addons.json"));
         let mut list: Vec<Addon> = load_json(&list_path);
         list.retain(|a| a.on && a.private && zip::safe_path(&a.key).is_some() && !a.key.contains('/'));
-        Addons { root, list_path, list: Mutex::new(list), waiting: Mutex::new(HashMap::new()) }
+        Addons { root, list_path, list: Mutex::new(list), waiting: Mutex::new(HashMap::new()), as_is: false }
     }
 
     /// Lets an add-on into private windows, or not (and then what it kept there goes).
@@ -206,7 +212,7 @@ impl Addons {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
-        let me = Addons { root, list_path, list: Mutex::new(list), waiting: Mutex::new(HashMap::new()) };
+        let me = Addons { root, list_path, list: Mutex::new(list), waiting: Mutex::new(HashMap::new()), as_is: false };
         if changed {
             let _ = me.save();
         }
@@ -219,10 +225,10 @@ impl Addons {
     }
 
     /// Unpacks and adapts a package into `dir`.
-    fn unpack(p: &store::Package, dir: &Path) -> Result<adapt::About, String> {
+    fn unpack(&self, p: &store::Package, dir: &Path) -> Result<adapt::About, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("could not make a folder for it: {e}"))?;
-        let about = zip::unpack(&p.zip, dir).and_then(|()| adapt::adapt(dir)).and_then(|about| {
-            if let Some(k) = &p.public_key {
+        let about = zip::unpack(&p.zip, dir).and_then(|()| if self.as_is { adapt::look(dir) } else { adapt::adapt(dir) }).and_then(|about| {
+            if let Some(k) = p.public_key.as_ref().filter(|_| !self.as_is) {
                 // Keeps the id it has in Chrome, which some depend on.
                 let path = dir.join("manifest.json");
                 let mut m: serde_json::Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("no manifest")?;
@@ -249,7 +255,7 @@ impl Addons {
         }
         let token = random_name();
         let dir = self.root.join(format!(".new-{token}"));
-        let about = Self::unpack(&package, &dir)?;
+        let about = self.unpack(&package, &dir)?;
         let addon = Addon { key: package.key, from: id.to_string(), guid: package.guid, on: true, about, ..Default::default() };
         let mut w = self.waiting.lock().unwrap();
         // What was looked at and never answered.
@@ -276,7 +282,10 @@ impl Addons {
         }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::rename(&w.dir, &dir).map_err(|e| format!("could not put it in place: {e}"))?;
-        let loaded = engine(EngineOp::Load(dir.clone())).or_else(|_| {
+        let loaded = engine(EngineOp::Load(dir.clone())).or_else(|e| {
+            if self.as_is {
+                return Err(e);
+            }
             adapt::simplify(&dir)?;
             engine(EngineOp::Load(dir.clone()))
         });
@@ -388,7 +397,7 @@ impl Addons {
     /// Lays a newer version of `a` ready next to it, unless it asks for more than you agreed to.
     fn stage(&self, a: &Addon, package: &store::Package) -> Result<(), String> {
         let (tmp, next) = (self.root.join(format!(".new-{}", random_name())), self.root.join(format!("{}.next", a.key)));
-        let about = Self::unpack(package, &tmp)?;
+        let about = self.unpack(package, &tmp)?;
         let more = about.asks.iter().any(|x| !a.about.asks.contains(x));
         if more {
             self.list.lock().unwrap().iter_mut().filter(|x| x.key == a.key).for_each(|x| x.wants_more = about.version.clone());

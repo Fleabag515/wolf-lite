@@ -21,6 +21,8 @@ use std::collections::HashMap;
 
 #[cfg(windows)]
 mod addons;
+#[cfg(target_os = "linux")]
+mod addons_linux;
 #[cfg(windows)]
 mod blocking;
 #[cfg(target_os = "linux")]
@@ -653,6 +655,8 @@ fn main() {
         _ => Place { maximized: true, ..Place::default() },
     });
     be_slow_for_a_test();
+    #[cfg(target_os = "linux")]
+    addons_linux::begin(&server);
     let mut wins: Vec<Win> = Vec::new();
     for (win, id, url, token) in server.first_tabs() {
         let place = match wins.last() {
@@ -672,7 +676,7 @@ fn main() {
     toolbar::keep_checking(event_loop.create_proxy());
     let mut instead: Option<u16> = after("--instead", 1).and_then(|p| p.parse().ok());
     let instead_channel = named("--instead-channel");
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let mut addons_due = true;
     // Those that are to close, and wait for what WolfLite has said it will open.
     let mut closing: Vec<u64> = Vec::new();
@@ -726,6 +730,10 @@ fn main() {
                     #[cfg(windows)]
                     if std::mem::take(&mut addons_due) {
                         addons::sync(&w.chrome, server.addons(), server.addon_renamer());
+                    }
+                    #[cfg(target_os = "linux")]
+                    if std::mem::take(&mut addons_due) {
+                        addons_linux::start(&w.chrome);
                     }
                     if let Some(old) = instead.take() {
                         let channel = instead_channel.clone();
@@ -828,6 +836,8 @@ fn main() {
                     w.place().remember();
                 }
                 server.closing();
+                #[cfg(target_os = "linux")]
+                addons_linux::end();
                 // Closed before the time was up, but it did not fail.
                 if probation.is_some() {
                     wl_update::take_back_start(&wl_demo::data_dir());
@@ -1101,9 +1111,9 @@ impl Win {
             find: None,
             #[cfg(windows)]
             edges: 0,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             addon: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             addon_closed: None,
         };
         let chrome = make_toolbar(&window, &mut state).map_err(|e| e.to_string())?;
@@ -1309,6 +1319,7 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
             }
         };
         install_bridge(&webview, id, state.proxy.clone(), guard.clone(), state.server.clone(), token, shown.clone());
+        addons_linux::install(&webview, id, url, shown.clone(), guard.clone());
         tab_events_linux::install(&webview, guard.clone(), shown, move |url| opens.open_in_new_tab(win, url), icon, |page| passwords::watcher(page, passwords_linux::SEND));
         passwords_linux::listen(&webview, win, false);
         passwords_linux::hear_logins(&webview, id);
@@ -1656,6 +1667,11 @@ struct ShellState {
     /// elsewhere) just before the press itself arrives, which must not open it again.
     #[cfg(windows)]
     addon_closed: Option<(String, std::time::Instant)>,
+    /// (Linux has the same.)
+    #[cfg(target_os = "linux")]
+    addon: Option<addons_linux::Window>,
+    #[cfg(target_os = "linux")]
+    addon_closed: Option<(String, std::time::Instant)>,
 }
 
 /// An add-on's little window under the toolbar.
@@ -1676,7 +1692,13 @@ fn close_addon(state: &mut ShellState) {
         state.addon_closed = Some((a.url, std::time::Instant::now()));
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn close_addon(state: &mut ShellState) {
+    if let Some(a) = state.addon.take() {
+        state.addon_closed = Some((a.url.clone(), std::time::Instant::now()));
+    }
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn close_addon(_state: &mut ShellState) {}
 
 fn handle_command(
@@ -1858,6 +1880,8 @@ fn handle_command(
                 // (by the engine, not a script in the page, whose process may be gone; on Linux
                 // it has to be known that this is WolfLite, and not the page)
                 #[cfg(target_os = "linux")]
+                addons_linux::sent(&entry.webview, &url);
+                #[cfg(target_os = "linux")]
                 let sent = scheme_linux::send_to(&entry.webview, &url);
                 #[cfg(not(target_os = "linux"))]
                 let sent = entry.webview.load_url(&url);
@@ -1953,9 +1977,32 @@ fn handle_command(
                 let _ = a.webview.focus();
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        C::Engine { op, reply } => addons_linux::run(op, reply),
+        #[cfg(target_os = "linux")]
+        C::AddonWindow { url: None, .. } => close_addon(state),
+        #[cfg(target_os = "linux")]
+        C::AddonWindow { url: Some(url), right } => {
+            close_addon(state);
+            if state.addon_closed.take().is_some_and(|(u, at)| u == url && at.elapsed().as_millis() < 400) {
+                return;
+            }
+            state.addon = addons_linux::Window::open(&url, right, &state.container, state.proxy.clone());
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+        }
+        #[cfg(target_os = "linux")]
+        C::AddonWindowSize { width, height } => {
+            use gtk::prelude::WidgetExt;
+            let Some(a) = &mut state.addon else { return };
+            let first = a.size.replace((width, height)).is_none();
+            apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+            if let (true, Some(a)) = (first, &state.addon) {
+                a.view.grab_focus();
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
@@ -2164,6 +2211,11 @@ fn apply_layout(
         let x = if a.size.is_some() { (right - w as i32).max(0) } else { size.width as i32 + 10 };
         place(&state.container, &a.webview, x, chrome_px as i32 + px(4), w, h, scale);
         overlay::round(&a.webview, w as i32, h as i32, px(10));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(a) = &state.addon {
+        let px = |v: u32| (v as f64 / scale) as i32;
+        a.place(&state.container, state.chrome_h as i32, px(size.width), px(height));
     }
     #[cfg(windows)]
     resize_edges::update(state.edges, false);
