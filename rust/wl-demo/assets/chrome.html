@@ -165,17 +165,17 @@
   .form .ends { display: flex; justify-content: space-between; gap: 8px; }
   .form [hidden] { display: none; }
 
-  /* ---------------------------------- shelves (extensions, dimming) */
-  .shelf { height: var(--shelf-h); display: none; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--chrome-line); background: var(--chrome-bar); }
+  /* ---------------------------------- shelves (extensions, dimming): laid over the page */
+  .shelf { position: fixed; z-index: 42; height: var(--shelf-h); width: max-content; max-width: calc(100vw - 16px); display: none; align-items: center; gap: 8px; padding: 0 12px;
+           border: 1px solid var(--border-strong); border-radius: 12px; background: var(--chrome-bar); }
   body.shelf-open #shelf, body.dim-open #dimshelf { display: flex; }
-  body.shelf-open #bar, body.dim-open #bar { border-bottom-color: transparent; }
   #dimshelf { gap: 22px; }
   .dim-opt { display: flex; align-items: center; gap: 10px; font-size: var(--fs-sm); color: var(--text); cursor: pointer; }
   .dim-opt input[type=range] { width: 200px; cursor: pointer; }
   #dimval { min-width: 3ch; color: var(--text-2); }
   #dimshelf .shelf-close { margin-left: auto; }
   #shelf .shelf-close { flex: 0 0 auto; }
-  .shelf-title { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--text-3); margin-right: 4px; }
+  .shelf-title { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--text-3); margin-right: 4px; flex: 0 0 auto; white-space: nowrap; }
   .chip { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 10px; border-radius: var(--radius-md);
           background: var(--surface); box-shadow: var(--shadow-1); color: var(--text); font-size: var(--fs-sm); cursor: pointer;
           transition: background-color var(--dur-fast) var(--ease); }
@@ -190,7 +190,6 @@
   #addons .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #addons img { width: 16px; height: 16px; object-fit: contain; flex: 0 0 auto; }
   #addons .none { color: var(--text-3); font-size: var(--fs-sm); white-space: nowrap; }
-  #shelf .fill { flex: 1 0 8px; }
   #shelf .chip { white-space: nowrap; }
   @media (max-width: 900px) { #shelf .built-in { display: none; } }
   /* update button: only there while a newer, verified version waits */
@@ -209,10 +208,7 @@
   #pop { z-index: 41; }
   #pop .upd-title { padding-right: 24px; overflow-wrap: anywhere; }
   #popclose { position: absolute; top: 10px; right: 10px; }
-  #pop.wide #popclose { position: static; order: 1; }
-  #pop.wide .upd-title { padding: 0; }
-  /* the pop-up that goes with it, laid over the page like the suggestions below. Where the
-     toolbar can't do that (Linux) it is a bar across the window, above the page. */
+  /* the pop-up that goes with it, laid over the page like the suggestions below */
   .upd { position: fixed; z-index: 40; width: 320px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-strong); }
   .upd[hidden], .upd [hidden] { display: none; }
   .upd-title { font-size: var(--fs-md); line-height: var(--lh-md); font-weight: var(--fw-semibold); color: var(--text); }
@@ -222,13 +218,6 @@
   .upd-bar { height: 4px; margin-top: 12px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
   .upd-bar i { display: block; width: 0; height: 100%; border-radius: 2px; background: var(--accent-solid); transition: width var(--dur) var(--ease); }
   .upd-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-  .upd.wide { left: 8px; right: 8px; width: auto; padding: 8px 8px 8px 14px; display: flex; align-items: center; gap: 12px; }
-  .upd.wide .upd-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
-  .upd.wide .upd-title { font-size: var(--fs-base); white-space: nowrap; }
-  .upd.wide .upd-text { margin: 0; -webkit-line-clamp: 1; }
-  .upd.wide .upd-hint { display: none; }
-  .upd.wide .upd-bar { flex: 1; margin: 0; }
-  .upd.wide .upd-btns { margin: 0; }
 
   /* ------------------------------- address bar suggestions (suggest.js) */
   /* Drawn over the page: the shell grows this webview and clips it to the toolbar plus
@@ -307,7 +296,6 @@
     <span class="shelf-title">Add-ons</span>
     <div id="addons"></div>
     <div class="chip" tabindex="0" role="button" data-open="/addons" id="getaddons"><svg class="icon"><use href="/icons.svg#plus"/></svg>Get add-ons</div>
-    <span class="fill"></span>
     <div class="chip quiet built-in" tabindex="0" role="button" data-open="/settings" title="Built in: blocks the biggest ad and tracking networks"><svg class="icon"><use href="/icons.svg#shield"/></svg>Content blocking<span class="state">On</span></div>
     <div class="chip quiet built-in" tabindex="0" role="button" data-open="/settings" title="Built in: skips sponsor segments on YouTube"><svg class="icon"><use href="/icons.svg#skip"/></svg>SponsorBlock<span class="state">On</span></div>
     <button class="btn-icon shelf-close" id="shelfclose" title="Close" aria-label="Close add-ons"><svg class="icon"><use href="/icons.svg#close-sm"/></svg></button>
@@ -433,7 +421,8 @@ async function loadFav(el, id, site, want) {
     if (pic) { slot.replaceChildren(pic); return; }
     if (resting(site)) return later(resting(site) + 100);
   }
-  slot.innerHTML = icon('globe');
+  // It has none. (One colour, and not WolfLite's: a tab with its own pages has the mark above.)
+  slot.innerHTML = icon('wolf');
 }
 /* A website's picture, drawn once at the size of a tab's icon; null if there is none. The
    address is the website's choice: it is the src of an <img>, never part of any HTML. That is
@@ -664,13 +653,14 @@ function endTabDrag() {
 
 /* ---------------------------------------------------- what is going on */
 // The server answers as soon as something the toolbar shows is different from what it has.
-let state = null;
+let state = null, inFront = null;
 function show(d) {
   state = d;
   tabs = d.tabs || [];
   renderTabs();
   if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
+  if (a && a.id !== inFront) { closeDrops(); inFront = a.id; }
   // The address and the lock are those of the page that is there. What was asked for may be
   // shown while it loads, but without a lock: the page that is there can keep it from coming.
   // (Not WolfLite's own pages: they come at once, and a website would look like one of them.)
@@ -802,6 +792,7 @@ function showPop(p) {
   $('popopen').hidden = !p.opens;
   openPop(news && popClosed !== p.page || popOpen);
 }
+let popAsked = false;   // (you opened it: then a click on the page closes it)
 function openPop(on) {
   popOpen = on;
   $('popbtn').classList.toggle('show', !!popNow);
@@ -811,7 +802,7 @@ function openPop(on) {
   if (on) popTimer = setTimeout(() => $('pop').matches(':hover, :focus-within') ? openPop(true) : openPop(false), 12000);
   placeUpd();
 }
-$('popbtn').onclick = () => openPop(!popOpen);
+$('popbtn').onclick = () => { openPop(!popOpen); popAsked = popOpen; };
 $('popclose').onclick = () => { popClosed = popNow ? popNow.page : 0; openPop(false); };
 $('popopen').onclick = () => { openPop(false); api('/api/popups/open'); };
 $('popallow').onclick = () => { openPop(false); api('/api/popups/allow'); };
@@ -889,29 +880,28 @@ function navigateActive(url) {
   shownUrl = null;
   $('url').blur();
 }
-// Panels laid over the page: the suggestions, a menu, what was blocked, or else the pop-up about an update. Each time
+// Panels laid over the page: the suggestions, a menu, a shelf, what was blocked, or else the pop-up about an update. Each time
 // the one on top opens, changes size or closes, the shell is told where it is (in order).
-const panels = { suggestions: '', menu: '', blocked: '', update: '' };
+const panels = { suggestions: '', menu: '', shelf: '', blocked: '', update: '' };
 let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
 function layOver(name, r) {
   panels[name] = r ? `x=${Math.floor(r.left)}&y=${Math.floor(r.top)}&w=${Math.ceil(r.width)}&h=${Math.ceil(r.height)}` : '';
-  const q = panels.suggestions || panels.menu || panels.blocked || panels.update || 'h=0';
+  const q = panels.suggestions || panels.menu || panels.shelf || panels.blocked || panels.update || 'h=0';
   if (q === overlayNow) return;
   overlayNow = q;
   overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).then(r => fitMenu(r.height)).catch(() => {});
 }
-// These two pop-ups hang under their buttons.
+// These hang under their buttons.
 function placeUpd() {
+  hang('shelf', shelf === 'dim' ? $('dimshelf') : $('shelf'), shelf === 'dim' ? $('dimmore') : $('extbtn'), !shelf);
   hang('blocked', $('pop'), $('popbtn'));
   hang('update', $('upd'), $('updbtn'));
 }
-function hang(name, el, button) {
-  const over = /Windows/.test(navigator.userAgent);
-  if (el.hidden) return layOver(name, null);
+function hang(name, el, button, hidden = el.hidden) {
+  if (hidden) return layOver(name, null);
   const b = button.getBoundingClientRect(), right = Math.min(b.right || innerWidth, innerWidth - 8);
-  el.classList.toggle('wide', !over);
   el.style.top = chromeH() + 4 + 'px';
-  el.style.left = over ? Math.max(8, Math.round(right) - el.offsetWidth) + 'px' : '';
+  el.style.left = Math.max(8, Math.round(right) - Math.ceil(el.getBoundingClientRect().width)) + 'px';
   layOver(name, el.getBoundingClientRect());
 }
 window.addEventListener('resize', placeUpd);
@@ -937,7 +927,8 @@ $('url').addEventListener('keydown', (e) => {
 });
 $('url').addEventListener('focus', () => { placeSuggestions(); $('url').select(); });
 $('url').addEventListener('blur', () => { shownUrl = null; setTimeout(again); });
-window.addEventListener('blur', () => { closeMenu(); setTimeout(again); });
+// (You clicked on the page, or went to another window.)
+window.addEventListener('blur', () => { closeDrops(); setTimeout(again); });
 // Copying a YouTube video's whole address copies just the video (and its start time):
 // not the playlist or Watch Later list it's playing from, or YouTube's share tracking.
 function videoOnly(url, withTime = true) {
@@ -1043,6 +1034,7 @@ const openMark = (b, elsewhere) => elsewhere ? api('/api/tabs/new?url=' + encode
 let menuOf = null, menuDone = null;
 function openMenu(anchor, kids, { width = 240, at, done } = {}) {
   closeMenu();
+  setShelf(null);
   const m = $('menu'), r = at || anchor.getBoundingClientRect();
   menuOf = anchor;
   menuDone = done || null;
@@ -1075,6 +1067,15 @@ function closeMenu(keep = true) {
 const row = (text, pic, act, cls = '') => el('button', { className: 'menu-row ' + cls, onclick: act }, typeof pic === 'string' ? svg(pic) : pic, el('span', { textContent: text }));
 const line = () => el('div', { className: 'menu-line' });
 document.addEventListener('mousedown', (e) => { if (menuOf && !$('menu').contains(e.target) && !menuOf.contains(e.target)) closeMenu(); }, true);
+document.addEventListener('mousedown', (e) => { if (shelf && !e.target.closest('.shelf, #extbtn, #dimmore')) setShelf(null); }, true);
+// Whatever of these is open. Was there any?
+function closeDrops(keep) {
+  const any = menuOf || shelf || popOpen && popAsked;
+  closeMenu(keep);
+  setShelf(null);
+  if (popOpen && popAsked) openPop(false);
+  return !!any;
+}
 window.addEventListener('resize', () => { if (menuOf && $('menu').style.left) placeMenu(); });
 
 function folderRows(list, depth = 0) {
@@ -1373,8 +1374,7 @@ async function starTab(t, anchor) {
   } finally { starBusy = false; }
 }
 
-/* shelves (extensions, dimming): one at a time, under the toolbar. They grow the
-   chrome webview, since dropdowns cannot paint outside it. */
+/* shelves (extensions, dimming): one at a time, under their button, over the page. */
 // Your add-ons. A click opens the add-on's window below its button, or its settings if it
 // has no window.
 let addons = [], addonsJson = '';
@@ -1404,25 +1404,27 @@ async function loadAddons() {
     chips.push(none);
   }
   $('addons').replaceChildren(...chips);
+  placeUpd();
 }
 $('addons').addEventListener('click', (e) => {
   const c = e.target.closest('[data-key]');
-  if (c) api(`/api/addons/open?key=${encodeURIComponent(c.dataset.key)}&right=${Math.round(Math.max(c.getBoundingClientRect().right, 400))}`);
+  if (!c) return;
+  api(`/api/addons/open?key=${encodeURIComponent(c.dataset.key)}&right=${Math.round(Math.max(c.getBoundingClientRect().right, 400))}`);
+  setShelf(null);   // (the add-on's window comes in its place)
 });
 $('addons').addEventListener('wheel', (e) => { $('addons').scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
 setInterval(() => { if (shelf === 'ext') loadAddons(); }, 1000);
 if (window.WL_PRIVATE) loadAddons();
 
-const BASE_H = 84, MARKS_H = 34, SHELF_H = 48;
+const BASE_H = 84, MARKS_H = 34;
 let shelf = null;   // 'ext' | 'dim' | null
-const chromeH = () => BASE_H + (marksOn ? MARKS_H : 0) + (shelf ? SHELF_H : 0);
+const chromeH = () => BASE_H + (marksOn ? MARKS_H : 0);
 function sizeChrome() {
   api('/api/window/chrome?h=' + chromeH());
   placeUpd();
 }
 function setShelf(which) {
   if (shelf === which) return;
-  const resize = !shelf !== !which;
   shelf = which;
   document.body.classList.toggle('shelf-open', which === 'ext');
   document.body.classList.toggle('dim-open', which === 'dim');
@@ -1430,7 +1432,7 @@ function setShelf(which) {
   $('extbtn').setAttribute('aria-expanded', which === 'ext');
   $('dimmore').classList.toggle('is-on', which === 'dim');
   $('dimmore').setAttribute('aria-expanded', which === 'dim');
-  if (resize) sizeChrome();
+  placeUpd();
   if (which === 'ext') loadAddons();
 }
 $('extbtn').onclick = () => setShelf(shelf === 'ext' ? null : 'ext');
@@ -1488,7 +1490,8 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
-  if (k === 'escape') menuOf ? closeMenu(false) : setShelf(null);
+  // (and the keys go back to the page)
+  if (k === 'escape' && closeDrops(false) && activeTab()) api('/api/tabs/activate?id=' + activeTab().id);
 });
 </script>
 </body>

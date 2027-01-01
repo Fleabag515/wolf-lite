@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless test of the tabs and the toolbar: that tabs load whatever the others do, that one whose
 page's process has died can be used again, that a tab has the address of the page that is in it,
-that nothing dropped on the toolbar or on one of WolfLite's own pages takes its place, that a tab
+that what drops down from the toolbar lies over the page, that nothing dropped on the toolbar or on one of WolfLite's own pages takes its place, that a tab
 fills the window again after split view, and that closed tabs and windows leave nothing open.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
@@ -78,6 +78,12 @@ class Site(http.server.BaseHTTPRequestHandler):
             out += f"<style>html {{ background: {path[1:]} }}</style>"
         elif path == "/busy":  # (its process gets to anything else once a second)
             out += "<script>setInterval(() => { const t = performance.now(); while (performance.now() - t < 900); }, 950)</script>"
+        elif path == "/size":  # says in its title how big it is, how often that changed, and what you did in it
+            out = """<title>size</title><body style="margin:0;height:100vh;background:#284"><input id=i style="position:fixed;left:20px;bottom:40px"><script>
+              let changed = 0, clicks = 0;
+              const say = () => document.title = `${innerWidth}x${innerHeight} changed ${changed} clicks ${clicks} typed ${i.value}`;
+              onresize = () => { changed++; say(); }; onclick = () => { clicks++; say(); }; oninput = say; onload = say; say();
+              if (location.search) setTimeout(() => open('/unasked'), 500);</script>"""
         elif path == "/moves":
             out += "<script>if (!history.state) history.pushState(1, '', '/moved')</script>"
         elif path == "/no-scripts":
@@ -552,6 +558,86 @@ try:
     api(f"/api/tabs/activate?id={a}")
     check("a tab fills one that has grown in the meantime", until(lambda: colors() == ("red", "red")), (window(), colors()))
     close_tab(a), close_tab(b)
+
+    # ------------------------------------------------------------ what drops down from the toolbar
+    for m in api("/api/bookmarks").get("bookmarks", []):
+        api(f"/api/bookmarks/remove?id={m['id']}")
+    folder = api("/api/bookmarks/folder?title=Folder").get("id")
+    for n in range(6):
+        api(f"/api/bookmarks/add?title=Page%20{n}&in={folder}&before=0&url=" + quote(f"{W}/in-folder-{n}", safe=""))
+    t = open_tab(W + "/size")
+    until(lambda: "changed" in tab(t).get("title", ""))
+    time.sleep(1)
+    wx, wy, ww, wh, _ = window()
+    size, clicks, text = tab(t)["title"].split()[0], 0, ""
+
+    def title(): return f"{size} changed 0 clicks {clicks} typed {text}".strip()
+
+    def green(at):
+        """Is the page to be seen there?"""
+        out = subprocess.run(f"import -window root png:- | convert png:- -crop 1x1+{wx + at[0]}+{wy + at[1]} +repage -depth 8 rgb:-", shell=True, capture_output=True).stdout
+        return tuple(out[:3]) == (0x22, 0x88, 0x44)
+
+    def click(at): x("mousemove", wx + at[0], wy + at[1], "click", 1)
+    OUTSIDE = (700, 180)  # next to a folder of the bar, below the shelves
+    # (the button, a place that its panel covers)
+    DROPS = {"a bookmark folder": ((40, 101), (60, 170)), "the dimming options": ((ww - 194, 62), (ww - 250, 148)), "the add-ons": ((ww - 58, 62), (ww - 120, 148)), "the star's panel": ((ww - 262, 62), (ww - 220, 130))}
+    check("the page is there", green(OUTSIDE) and title() == tab(t)["title"], tab(t))
+    for what, (button, inside) in DROPS.items():
+        def opens():
+            click(button)
+            return until(lambda: not green(inside), 6)
+        name = what.split()[-1].split("'")[0]
+        opened = opens()
+        time.sleep(0.5)
+        shot("over-" + name)
+        check(f"{what} lies over the page, which keeps its size", opened and green(OUTSIDE) and tab(t)["title"] == title(), (opened, green(OUTSIDE), tab(t)["title"], title()))
+        click(OUTSIDE)
+        clicks += 1
+        check("... a click on the page closes it, and gets there", until(lambda: green(inside) and tab(t)["title"] == title(), 6), (green(inside), tab(t)["title"], title()))
+        click((170, wh - 50))
+        clicks += 1
+        x("type", "a")
+        text += "a"
+        check("... and you can type in the page", until(lambda: tab(t)["title"] == title(), 6), (tab(t)["title"], title()))
+        opened = opens()
+        x("key", "Escape")
+        check("... Escape closes it too", opened and until(lambda: green(inside), 6) and tab(t)["title"] == title(), (opened, tab(t)["title"]))
+        time.sleep(0.5)
+        x("type", "b")
+        text += "b"
+        check("... and the keys go to the page again", until(lambda: tab(t)["title"] == title(), 6), (tab(t)["title"], title()))
+    for m in api("/api/bookmarks").get("bookmarks", []):  # (the one the star has made)
+        if m["id"] != folder: api(f"/api/bookmarks/remove?id={m['id']}")
+    p = open_tab(W + "/size?pops")  # (it opens a window nobody clicked for, and that is told by itself)
+    told = until(lambda: not green((ww - 300, 150)) and green(OUTSIDE) and "changed" in tab(p)["title"] and api("/api/state").get("popup"))
+    time.sleep(0.5)
+    shot("over-blocked")
+    check("what was blocked is told over the page, which keeps its size", told and tab(p)["title"].startswith(f"{size} changed 0 "), (told, tab(p)["title"]))
+    close_tab(p)
+    other = open_tab(W + "/red")
+    until(lambda: colors() == ("red", "red"))
+    api(f"/api/tabs/activate?id={t}")
+    until(lambda: green(OUTSIDE))
+    click(DROPS["a bookmark folder"][0])
+    opened = until(lambda: not green((60, 170)), 6)
+    api(f"/api/tabs/activate?id={other}")
+    check("another tab: the folder closes", opened and until(lambda: colors() == ("red", "red")) and until(lambda: subprocess.run(
+        f"import -window root png:- | convert png:- -crop 1x1+{wx + 60}+{wy + 170} +repage -depth 8 rgb:-", shell=True, capture_output=True).stdout[:3] == b"\xff\0\0", 6), opened)
+    api(f"/api/tabs/activate?id={t}")
+    # (split view: the page has half the window, and its size changes once)
+    api(f"/api/tabs/split?id={other}")
+    until(lambda: colors()[1] == "red")
+    time.sleep(1)
+    halves = tab(t)["title"]
+    click(DROPS["a bookmark folder"][0])
+    opened = until(lambda: not green((60, 170)), 6)
+    time.sleep(0.5)
+    shot("over-split")
+    check("split view: both halves keep their size under a folder", opened and colors()[1] == "red" and tab(t)["title"] == halves, (opened, colors(), halves, tab(t)["title"]))
+    x("key", "Escape")
+    api(f"/api/tabs/split?id={other}")
+    close_tab(other), close_tab(t)
 
     # ------------------------------------------------------------ what is closed is gone
     limits = next(l.split()[3:5] for l in open(f"/proc/{app.pid}/limits") if l.startswith("Max open files"))

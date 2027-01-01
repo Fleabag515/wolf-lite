@@ -553,6 +553,42 @@ try {
         Check 'with WOLFLITE_HIDDEN it ends without a window, exit code 1' ($ended -and $two.ExitCode -eq 1) $(if ($ended) { "exit code $($two.ExitCode)" } else { "still there; windows: $([SmokeWindows]::Titles($two.Id) -join ' | ')" })
     }
 
+    # What drops down from the toolbar lies over the page, which keeps its size
+    Part 'drop-downs over the page' {
+        Use-NewData 'drops'
+        $site = New-Site '127.0.0.1' 0 $html
+        $env:WOLFLITE_PORT = Get-FreePort
+        $env:WOLFLITE_DEVTOOLS_PORT = $tools = Get-FreePort
+        $one = Start-Wolf 'drops'
+        $port = Wait-Runs $one 'a copy to open folders in'
+        $folder = (Get-Api $port '/api/bookmarks/folder?title=Folder').id
+        foreach ($n in 1..6) { $null = Get-Api $port "/api/bookmarks/add?title=Page$n&in=$folder&before=0&url=https%3A%2F%2Fpage$n.invalid%2F" }
+        $page = "http://127.0.0.1:$($site.Port)/page?size"
+        $null = Get-Api $port ('/api/tabs/new?url=' + [uri]::EscapeDataString($page))
+        if (-not (Wait-Until 60 { (Get-Tabs $port).title -contains 'Smoke page' })) { throw 'the page does not load' }
+        function Get-Value([scriptblock]$Is, [string]$Js) { (Get-Eval $tools $Is $Js | ConvertFrom-Json).result.result.value }
+        $toolbar = { ([uri]$_.url).AbsolutePath -eq '/chrome' }
+        $inPage = { $_.url -eq $page }
+        if (-not (Wait-Until 20 { Get-Value $toolbar '!!document.querySelector(".mk[data-id]") && innerHeight === 118' })) { throw "no folder in the bar: $(Get-Eval $tools $toolbar 'innerHeight')" }
+        $size = Get-Value $inPage 'window.changed = 0; onresize = () => changed++; innerWidth + "x" + innerHeight + " changed " + changed'
+        Check 'the page has a size' ($size -match '^\d{3,}x\d{3,} changed 0$') "$size"
+        foreach ($d in @('a folder', '.mk[data-id]', '#menu'), @('the dimming options', '#dimmore', '#dimshelf'), @('the add-ons', '#extbtn', '#shelf')) {
+            $null = Get-Value $toolbar "document.querySelector('$($d[1])').click()"
+            # (the toolbar's own page has to be tall enough to show all of it)
+            $open = Wait-Until 10 { Get-Value $toolbar "(() => { const r = document.querySelector('$($d[2])').getBoundingClientRect(); return r.height > 30 && r.bottom <= innerHeight; })()" }
+            Start-Sleep -Milliseconds 700
+            Save-Screen "smoke-windows-over-$($d[2].Trim('#')).png"
+            $now = Get-Value $inPage 'innerWidth + "x" + innerHeight + " changed " + changed'
+            Check "$($d[0]): open over the page, which keeps its size" ($open -and $now -eq $size) "open: $open; $size, then $now"
+            $null = Get-Value $toolbar 'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))'
+            $shut = Wait-Until 10 { Get-Value $toolbar 'innerHeight === 118' }
+            $now = Get-Value $inPage 'innerWidth + "x" + innerHeight + " changed " + changed'
+            Check "$($d[0]): Escape closes it, and the page still has that size" ($shut -and $now -eq $size) "closed: $shut; $size, then $now"
+        }
+        $null = Get-Api $port '/api/window/close'
+        Test-Closes $one
+    }
+
     # Websites are https, and on the internet: the engine has more rules for those than for a page
     # from this computer. Looked at with developer tools, as the page isn't ours.
     Part 'page scripts on a website' {
@@ -923,7 +959,7 @@ try {
     $null = Wait-Until 15 { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue; -not (Test-Path $work) }
 }
 if ($script:fails) { Write-Host "SMOKE FAILED ($script:fails failed, $script:passes ok)"; exit 1 }
-# (all of them are some 242, or 222 without a second user: raise this along with them)
-if ($script:passes -lt $(if ($OtherUser) { 237 } else { 217 })) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
+# (all of them are some 251, or 231 without a second user: raise this along with them)
+if ($script:passes -lt $(if ($OtherUser) { 246 } else { 226 })) { Write-Host "SMOKE FAILED (only $script:passes checks ran)"; exit 1 }
 Write-Host "SMOKE OK ($script:passes checks)"
 exit 0

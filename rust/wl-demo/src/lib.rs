@@ -86,6 +86,9 @@ pub struct Settings {
     /// SponsorBlock categories that auto-skip (wire names).
     #[serde(default = "default_sb_categories")]
     pub sb_skip_categories: Vec<String>,
+    /// That list was looked at since only sponsors are skipped by default: see [`Settings::load`].
+    #[serde(default)]
+    pub sb_sponsor_default: bool,
     /// Dim bright pages (light backgrounds only, unless `dim_media`).
     #[serde(default)]
     pub dim_on: bool,
@@ -229,18 +232,18 @@ fn default_dim_strength() -> u8 {
 }
 
 fn default_sb_categories() -> Vec<String> {
-    wl_sponsorblock::SkipConfig::default()
-        .enabled
-        .iter()
-        .map(|c| c.as_str().to_string())
-        .collect()
+    vec!["sponsor".to_string()]
 }
+
+/// The default up to 0.4.3: all there were. (Saved in any order.)
+const OLD_SB_CATEGORIES: [&str; 7] = ["sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "music_offtopic"];
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             exceptions: Vec::new(),
             sb_skip_categories: default_sb_categories(),
+            sb_sponsor_default: true,
             dim_on: false,
             dim_strength: default_dim_strength(),
             dim_media: false,
@@ -266,7 +269,17 @@ impl Settings {
     pub fn load() -> Self {
         let mut s: Self = load_json(&Self::path());
         s.youtube = s.youtube.sanitized();
+        s.new_sb_default();
         s
+    }
+
+    /// Who never changed what SponsorBlock skips gets the new default. Once: the mark is saved
+    /// along with the next change, so all of them turned on after this stays as it is.
+    fn new_sb_default(&mut self) {
+        let list = &self.sb_skip_categories;
+        if !std::mem::replace(&mut self.sb_sponsor_default, true) && list.len() == OLD_SB_CATEGORIES.len() && OLD_SB_CATEGORIES.iter().all(|c| list.iter().any(|l| l == c)) {
+            self.sb_skip_categories = default_sb_categories();
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -4304,6 +4317,34 @@ pub(crate) mod tests {
         request(port, &format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{local}Content-Length: {}\r\n\r\n{form}", form.len()));
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/youtube", ""))).unwrap();
         assert_eq!(v["hide_shorts"], false);
+    }
+
+    #[test]
+    fn only_sponsors_are_skipped_unless_you_chose() {
+        let _turn = tabs::tests::turn();
+        let from = |json: &str| {
+            write_atomic(&Settings::path(), json.as_bytes()).unwrap();
+            Settings::load().sb_skip_categories
+        };
+        assert_eq!(Settings::default().sb_skip_categories, ["sponsor"]);
+        assert_eq!(from("{}"), ["sponsor"]);
+        // the old default, in any order
+        let all = r#"["outro","sponsor","selfpromo","music_offtopic","interaction","preview","intro"]"#;
+        assert_eq!(from(&format!(r#"{{"sb_skip_categories":{all}}}"#)), ["sponsor"]);
+        // a list of your own
+        assert_eq!(from(r#"{"sb_skip_categories":["sponsor","intro"]}"#), ["sponsor", "intro"]);
+        assert!(from(r#"{"sb_skip_categories":[]}"#).is_empty());
+        let six = r#"["sponsor","sponsor","selfpromo","interaction","intro","outro","preview"]"#;
+        assert_eq!(from(&format!(r#"{{"sb_skip_categories":{six}}}"#)).len(), 7);
+        // all of them turned on afterwards, in Settings
+        from(&format!(r#"{{"sb_skip_categories":{all}}}"#));
+        let server = no_port(None);
+        let now = || serde_json::from_slice::<Settings>(&server.answer(&Request::new("/api/settings")).body).unwrap().sb_skip_categories;
+        assert_eq!(now(), ["sponsor"]);
+        let form = Request { body: format!(r#"{{"exceptions":[],"sb_skip_categories":{all}}}"#), ..Request::new("/api/settings") };
+        assert_eq!(server.answer(&form).status, 200);
+        assert_eq!((now().len(), Settings::load().sb_skip_categories.len()), (7, 7));
+        let _ = std::fs::remove_file(Settings::path());
     }
 
     #[test]
