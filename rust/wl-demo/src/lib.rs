@@ -20,6 +20,7 @@ pub mod addons;
 pub mod blocking;
 pub mod bookmarks;
 pub mod own;
+mod place;
 pub mod popups;
 pub mod suggest;
 pub mod tab_icon;
@@ -1661,27 +1662,17 @@ fn is_openable_url(u: &str) -> bool {
         && !u.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// The per-user folder that holds WolfLite's data: settings, bookmarks, imported
+pub use place::{carry_over, usual_data_dirs};
+
+/// The per-user folder that holds LiteWolf's data: settings, bookmarks, imported
 /// history, caches and the web engine's profile (cookies, site storage).
-///   Windows  %APPDATA%\WolfLite
-///   macOS    ~/Library/Application Support/WolfLite
-///   Linux    $XDG_DATA_HOME/wolflite  (default ~/.local/share/wolflite)
+///   Windows  %APPDATA%\LiteWolf
+///   macOS    ~/Library/Application Support/LiteWolf
+///   Linux    $XDG_DATA_HOME/litewolf  (default ~/.local/share/litewolf)
+/// (WolfLite in there, until it is renamed; see place.rs.)
 /// `WOLFLITE_DATA_DIR` overrides it (tests, portable installs). The first call
 /// creates the folder (owner-only on Unix) and copies over data that earlier
 /// builds kept in the temp folder.
-/// Where it is if WOLFLITE_DATA_DIR says nothing else.
-pub fn usual_data_dir() -> std::path::PathBuf {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    if cfg!(windows) {
-        env("APPDATA").map(|p| p.join("WolfLite"))
-    } else if cfg!(target_os = "macos") {
-        env("HOME").map(|p| p.join("Library/Application Support/WolfLite"))
-    } else {
-        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|p| p.join("wolflite"))
-    }
-    .unwrap_or_else(|| std::env::temp_dir().join("wolflite"))
-}
-
 pub fn data_dir() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     #[cfg(test)]
@@ -1689,9 +1680,7 @@ pub fn data_dir() -> std::path::PathBuf {
     DIR.get_or_init(|| {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         let overridden = env("WOLFLITE_DATA_DIR");
-        let dir = overridden.clone().unwrap_or_else(|| {
-            usual_data_dir()
-        });
+        let dir = overridden.clone().unwrap_or_else(place::usual);
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]
         {
@@ -3313,7 +3302,7 @@ impl ServerHandle {
     /// The add-ons the engine should have: its id for each, its folder, and whether it is on.
     pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool, bool)> {
         let a = &self.comps.addons;
-        a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on, x.stale())).collect()
+        a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), place::engine_folder(a.dir(&x.key), &x.engine_id), x.on, x.stale())).collect()
     }
 
     /// Do add-ons work in this WolfLite?

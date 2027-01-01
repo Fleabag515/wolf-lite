@@ -90,7 +90,7 @@ pub fn serve(_: Served, private: bool, tell: Tell, after_update: bool) -> io::Re
 pub fn is_tested() -> bool {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
     let real = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
-    set("WOLFLITE_TEST_HTTP").is_some() && set("WOLFLITE_DATA_DIR").is_some_and(|d| real(d.into()) != real(wl_demo::usual_data_dir()))
+    set("WOLFLITE_TEST_HTTP").is_some() && set("WOLFLITE_DATA_DIR").is_some_and(|d| !wl_demo::usual_data_dirs().map(real).contains(&real(d.into())))
 }
 #[cfg(not(target_os = "linux"))]
 pub fn is_tested() -> bool {

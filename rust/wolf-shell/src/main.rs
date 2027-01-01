@@ -503,6 +503,13 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 /// its command line, which every user of the computer can read for as long as it runs.
 const OPEN: &str = "WOLFLITE_OPEN";
 
+/// Linux: what the program is called for the web engine and the desktop, whatever its file is
+/// called. WebKit puts a few things into folders of that name (~/.local/share/wolf-shell and
+/// ~/.cache/wolf-shell), which so stay where they always were; "litewolf" there is the data folder.
+/// Windows have it as their class (StartupWMClass in litewolf.desktop).
+#[cfg(target_os = "linux")]
+const PROGRAM: &str = "wolf-shell";
+
 fn main() {
     let to_open = std::env::var(OPEN).ok();
     std::env::remove_var(OPEN); // (not for the programs that this one starts)
@@ -512,6 +519,8 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
+    #[cfg(target_os = "linux")]
+    gtk::glib::set_prgname(Some(PROGRAM));
     // `--private PORT`: opened from the WolfLite on PORT, to show the address in OPEN. (A version
     // that still runs after an update puts it here: `--private PORT URL`.) With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
@@ -526,6 +535,8 @@ fn main() {
     let mut opener_channel = named("--opener-channel");
     let mut mine = None;
     if !private {
+        // (An update from WolfLite: the one that it replaces is about to end.)
+        wl_demo::carry_over(Duration::from_secs(if after_update { 15 } else { 0 }));
         begin_start(&asked);
     }
     let start_is_over = || wl_update::start_is_over(&wl_demo::data_dir());
