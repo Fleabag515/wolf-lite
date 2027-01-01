@@ -13,7 +13,7 @@
 //! wrong master password.
 
 use crate::crypto::{self, Kdf, Key, NONCE};
-use crate::types::{Error, OldPassword, Secret};
+use crate::types::{Error, Login, OldPassword, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -173,6 +173,18 @@ pub struct Entry {
     pub changed: u64,
     #[serde(default)]
     pub history: Vec<OldPassword>,
+}
+
+impl Login {
+    /// Is all of it in there?
+    pub(crate) fn is_in(&self, e: &Entry) -> bool {
+        self.username == e.username
+            && self.password == e.password
+            && self.urls.iter().all(|u| e.urls.contains(u))
+            && self.totp.as_ref().is_none_or(|t| t.is_empty() || e.totp.as_ref() == Some(t))
+            && e.notes.expose().contains(self.notes.expose())
+            && self.history.iter().all(|h| e.history.contains(h))
+    }
 }
 
 /// A file whose outside is fine. Whether its inside is, only the vault key tells.

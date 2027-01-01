@@ -65,7 +65,13 @@ impl Service {
             std::os::unix::fs::chown(&device, Some(KEEPER), Some(KEEPER)).unwrap();
             command.uid(KEEPER).gid(KEEPER);
         }
-        self.child = Some(command.spawn().unwrap());
+        // (Another test that starts a program just now may still hold the copy open for writing.)
+        let mut child = command.spawn();
+        while matches!(&child, Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            std::thread::sleep(Duration::from_millis(20));
+            child = command.spawn();
+        }
+        self.child = Some(child.unwrap());
         let start = Instant::now();
         while UnixStream::connect(&socket).is_err() {
             assert!(start.elapsed() < Duration::from_secs(20), "the service doesn't start");

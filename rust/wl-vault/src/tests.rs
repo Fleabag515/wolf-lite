@@ -429,3 +429,48 @@ fn without_the_service() {
     let vault = crate::Vault::in_process(&at.0).unwrap();
     assert_eq!(vault.unlock(&master()), Err(Error::OtherDevice));
 }
+
+#[test]
+fn an_import_loses_nothing_but_says_so() {
+    let at = Temp::new("lossless");
+    let mut s = session(&at.0, &device());
+    s.create(&master()).unwrap();
+    let id = add(&mut s, login("https://a.test", "me", "x"));
+    let with = |password: &str, totp: &str, notes: &str| Login { totp: Some(Secret::new(totp)), notes: Secret::new(notes), ..login("https://a.test", "me", password) };
+    let import = |s: &mut Session, new: Login, on_conflict| match s.answer(Request::Import { logins: vec![new], on_conflict }) {
+        Ok(Answer::Imported(done)) => (done.added, done.same, done.conflicts.len()),
+        other => panic!("{other:?}"),
+    };
+    // The same password, but with codes and notes: they are taken over.
+    assert_eq!(import(&mut s, with("x", "CODES", "a note"), OnConflict::Keep), (0, 1, 0));
+    let all = s.export(&master()).unwrap();
+    assert_eq!((all.len(), all[0].totp.as_ref().unwrap().expose(), all[0].notes.expose()), (1, "CODES", "a note"));
+    // Other codes are a conflict, and not "there already".
+    assert_eq!(import(&mut s, with("x", "OTHER", ""), OnConflict::Keep), (0, 0, 1));
+    assert_eq!(import(&mut s, with("x", "OTHER", ""), OnConflict::Both), (1, 0, 0));
+    assert_eq!(import(&mut s, with("x", "OTHER", ""), OnConflict::Both), (0, 1, 0));
+    // Old passwords go along when a vault is moved.
+    s.answer(Request::Update { id, change: Change { password: Some(Secret::new("y")), ..Change::default() } }).unwrap();
+    let all = s.export(&master()).unwrap();
+    let to = Temp::new("lossless-to");
+    let mut other = session(&to.0, &device());
+    other.create(&master()).unwrap();
+    other.answer(Request::Import { logins: all.clone(), on_conflict: OnConflict::Both }).unwrap();
+    assert_eq!(other.export(&master()).unwrap(), all);
+    assert!(all.iter().any(|l| l.history.iter().any(|h| h.password.expose() == "x")));
+}
+
+/// A new recovery key that can't be written everywhere isn't written anywhere.
+#[test]
+#[cfg(unix)]
+fn a_new_key_is_written_as_a_whole_or_not_at_all() {
+    let at = Temp::new("both");
+    let mut s = session(&at.0, &device());
+    let key = s.create(&master()).unwrap();
+    let before = fs::read(at.0.join("vault")).unwrap();
+    fs::create_dir(at.0.join("vault.bak.new")).unwrap(); // (in the way of the second file)
+    assert!(matches!(s.new_recovery_key(&master()), Err(Error::Io(_))));
+    assert_eq!(fs::read(at.0.join("vault")).unwrap(), before);
+    fs::remove_dir(at.0.join("vault.bak.new")).unwrap();
+    s.answer(Request::UnlockWithRecovery { key, new_master: master() }).unwrap();
+}

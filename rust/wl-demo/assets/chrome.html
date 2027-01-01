@@ -1060,7 +1060,7 @@ function openMenu(anchor, kids, { width = 240, at, done } = {}) {
   const m = $('menu'), r = at || anchor.getBoundingClientRect();
   menuOf = anchor;
   menuDone = done || null;
-  if (anchor.classList.contains('mk')) anchor.classList.add('open');
+  if (anchor.classList.contains('mk')) { anchor.classList.add('open'); anchor.removeAttribute('title'); }   // (the tip would lie on the first entry)
   m.replaceChildren(...kids);
   m.hidden = false;
   m.style.maxHeight = '';
@@ -1081,6 +1081,7 @@ function closeMenu(keep = true) {
   if (!menuOf) return;
   const done = menuDone;
   menuOf.classList.remove('open');
+  if (menuOf.classList.contains('mk')) menuOf.title = menuOf.textContent;
   menuOf = menuDone = null;
   $('passbtn').setAttribute('aria-expanded', false);
   $('menu').hidden = true;
@@ -1456,8 +1457,8 @@ async function pwFill(what, c = 'fill') {
     if (r.name_only) pwSay('Username filled in', 'This page asks for the password in a second step. Press the key again there.');
   } catch (e) {
     const again = (more) => pwButton('Fill it in all the same', () => pwFill({ ...what, ...more }, c), 'btn secondary'), no = pwButton("Don't", () => closeMenu());
-    if (e.kind === 'ask_first') pwSay('Another address of this site', `This login was saved for ${e.more.saved}, and you are on ${e.more.here}.`, again({ other_host: true }), no);
-    else if (e.kind === 'ask_target') pwSay('It goes to another site', `What is filled in here is sent to ${e.more.target}. That can be right, but make sure.`, again({ other_target: true }), no);
+    if (e.kind === 'ask_first') pwSay('Another address of this site', `This login was saved for ${e.more.saved}, and you are on ${e.more.here}.`, again({ other_host: e.more.here }), no);
+    else if (e.kind === 'ask_target') pwSay('It goes to another site', `What is filled in here is sent to ${e.more.target}. That can be right, but make sure.`, again({ other_target: e.more.target }), no);
     else if (e.kind === 'locked') { closeMenu(); openPasswords(); }
     else pwSay('Nothing was filled in', e.message);
   }

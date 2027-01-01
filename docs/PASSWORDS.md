@@ -10,7 +10,7 @@ service and nothing to pay. The code is in `rust/wl-vault`.
 | Where | Linux, installed from the .deb | Windows, macOS, and Linux from the .tar.gz |
 | Who has the file | a system account of its own, `wolflite-vault` | your account |
 | Other programs of yours can copy the file | no | yes, but it is encrypted |
-| Other programs of yours can read the memory of who opens it | no | on many systems yes, while it is unlocked |
+| Other programs of yours can read the memory of who opens it | no | Linux: no. Windows and macOS: yes, while it is unlocked |
 
 The passwords page says which one you have. Without the service everything else is the same, but
 the protection is **weaker**: a program that runs as you can take the vault file and the secret of
@@ -50,9 +50,11 @@ a stolen disk and not against programs that run as you.
   Mint's usual desktop) every program can record all keys, your master password too. And a program
   that runs as you can put a changed WolfLite in the place of the real one in your menu, which then
   asks for your master password. No password manager on such a system can prevent this.
-- **A program that reads WolfLite's own memory.** The master password goes through it when you
-  type it, and so does each password you use. Ubuntu and Linux Mint don't let programs of the same
-  user read each other's memory (`kernel.yama.ptrace_scope` is 1); Debian and others do.
+- **A program that reads the web engine's memory.** The master password goes through the process
+  of the toolbar or of the passwords page when you type it, and each password you fill in through
+  that of its page. On Linux, WolfLite hides the memory of its main process from your other programs,
+  but not that of the engine's. Ubuntu and Linux Mint don't let programs of the same user read each
+  other's memory (`kernel.yama.ptrace_scope` is 1); Debian and others do.
 - **The page that a password was filled into**, and every script on it. Once it is there, it is theirs.
 - **Somebody at your computer while the vault is unlocked.** They can use it as you can.
 - **A weak master password**, if somebody has the whole disk and no security chip was used, or
@@ -66,7 +68,8 @@ a stolen disk and not against programs that run as you.
 - **Nothing is filled in by itself.** You press the key in the toolbar and choose a login. The
   web engine says which site the page is from, the vault checks that the login is for it, and the
   page is asked once more, in the same step that fills it, that it is still the same page. If it
-  went elsewhere in between, nothing is filled in.
+  went elsewhere in between, nothing is filled in. Nor is it on a page that its server put in a
+  sandbox (somebody's upload, say), though that has the address of the site.
 - **Only fields that can be seen**, in the page itself or in a frame of the same origin. If the form
   says that it sends to another site, you are asked; if it would send without encryption, it is
   refused. Where a page's script sends it can't be known.

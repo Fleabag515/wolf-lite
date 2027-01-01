@@ -129,11 +129,17 @@ fn runs() -> Option<u16> {
     tor.port.filter(|_| matches!(tor.program.try_wait(), Ok(None)))
 }
 
+/// The number of this user. (Not by whose /proc/self is: that is root's while the memory of this
+/// process is hidden.)
+#[cfg(target_os = "linux")]
+pub fn user() -> Option<u32> {
+    std::fs::read_to_string("/proc/self/status").ok()?.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// Is it a program of this user that listens there?
 #[cfg(target_os = "linux")]
 fn is_ours(port: u16) -> bool {
-    let me = std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m));
-    me.is_ok_and(|me| std::fs::read_to_string("/proc/net/tcp").is_ok_and(|all| listener(&all, port) == Some(me)))
+    user().is_some_and(|me| std::fs::read_to_string("/proc/net/tcp").is_ok_and(|all| listener(&all, port) == Some(me)))
 }
 /// (Tor doesn't share its port there, and one that has ended is noticed by `runs`.)
 #[cfg(not(target_os = "linux"))]

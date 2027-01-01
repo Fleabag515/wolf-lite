@@ -607,6 +607,8 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     allow_more_files();
+    // (The passwords that are used go through here. The engine's processes are others.)
+    wl_vault::hide_memory();
     let event_loop = EventLoopBuilder::<wl_demo::ShellCommand>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     passwords::begin(event_loop.create_proxy());

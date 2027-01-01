@@ -160,8 +160,7 @@ impl Vault {
 
 /// Keeps other programs of this user from reading the memory of this process (Linux; elsewhere
 /// it does nothing). Many systems don't do that by themselves. It also means no crash dumps, and
-/// /proc/self belongs to root then, which may be in the way of sandboxes that this process
-/// starts: try those before using it in the browser.
+/// that /proc/self belongs to root. What this process starts isn't hidden.
 pub fn hide_memory() {
     #[cfg(target_os = "linux")]
     unsafe {

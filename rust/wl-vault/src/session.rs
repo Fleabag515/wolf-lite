@@ -214,8 +214,7 @@ impl Session {
         let (mut sealed, logins) = self.logins()?;
         let vault = self.key.as_ref().ok_or(Error::Locked)?;
         change(&mut sealed.header, &self.device.secrets[0], self.kdf, vault)?;
-        self.folder.write(&locked, &format::file(&sealed.header, vault, &logins)?)?;
-        self.folder.renew_backup(&locked)
+        self.folder.write_both(&locked, &format::file(&sealed.header, vault, &logins)?)
     }
 
     fn use_backup(&mut self) -> Result<Answer, Error> {
@@ -322,6 +321,7 @@ impl Session {
                 notes: e.notes,
                 created: Some(e.created),
                 changed: Some(e.changed),
+                history: e.history,
             })
             .collect())
     }
@@ -368,7 +368,7 @@ fn entry(login: Login) -> Result<Entry, Error> {
         notes: login.notes,
         created,
         changed: login.changed.unwrap_or(created),
-        history: Vec::new(),
+        history: login.history,
     })
 }
 
@@ -399,6 +399,23 @@ fn update(entry: &mut Entry, change: Change) {
     entry.changed = now;
 }
 
+/// What `login` has and this doesn't yet is added to it. Nothing that was there goes.
+fn complete(entry: &mut Entry, login: &Login) {
+    if entry.totp.is_none() {
+        entry.totp = login.totp.clone().filter(|t| !t.is_empty());
+    }
+    let (old, new) = (entry.notes.expose(), login.notes.expose());
+    if !old.contains(new) {
+        entry.notes = Secret::new(if old.is_empty() { new.to_owned() } else { format!("{old}\n\n{new}") });
+    }
+    for url in &login.urls {
+        let site = Site::saved(url);
+        if !entry.urls.iter().any(|u| u == url || site.is_some() && Site::saved(u) == site) {
+            entry.urls.push(url.clone());
+        }
+    }
+}
+
 fn import(logins: &mut Vec<Entry>, new: Vec<Login>, on_conflict: OnConflict) -> Result<Imported, Error> {
     /// What makes two logins one: an address of the same site, and the username.
     fn keys(urls: &[String], username: &str) -> Vec<(String, String)> {
@@ -425,9 +442,19 @@ fn import(logins: &mut Vec<Entry>, new: Vec<Login>, on_conflict: OnConflict) -> 
         // (Two without any address are only the same if their titles are, too.)
         let there: Vec<usize> =
             there.into_iter().filter(|i| !login.urls.is_empty() || logins[*i].title == login.title).collect();
-        if there.iter().any(|i| logins[*i].password == login.password) {
+        let codes = login.totp.as_ref().filter(|t| !t.is_empty());
+        let same = there.iter().copied().find(|i| {
+            let e = &logins[*i];
+            e.password == login.password
+                && match on_conflict {
+                    OnConflict::Both => login.is_in(e),
+                    _ => codes.is_none() || e.totp.is_none() || e.totp.as_ref() == codes,
+                }
+        });
+        if let Some(i) = same {
+            complete(&mut logins[i], &login);
             done.same += 1;
-        } else if let Some(&i) = there.first() {
+        } else if let (Some(&i), true) = (there.first(), on_conflict != OnConflict::Both) {
             let old = &mut logins[i];
             done.conflicts.push(Conflict {
                 id: old.id.clone(),
@@ -436,7 +463,9 @@ fn import(logins: &mut Vec<Entry>, new: Vec<Login>, on_conflict: OnConflict) -> 
                 username: old.username.clone(),
             });
             if on_conflict == OnConflict::Replace {
-                update(old, Change { password: Some(login.password.clone()), ..Change::default() });
+                let totp = codes.cloned();
+                update(old, Change { password: Some(login.password.clone()), totp, ..Change::default() });
+                complete(old, &login);
             }
         } else {
             for key in keys {

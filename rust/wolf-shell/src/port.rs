@@ -88,7 +88,9 @@ pub fn serve(_: Served, private: bool, tell: Tell, after_update: bool) -> io::Re
 /// Was it started for a test? (As below: it takes two settings, and only a throwaway data folder.)
 #[cfg(target_os = "linux")]
 pub fn is_tested() -> bool {
-    ["WOLFLITE_TEST_HTTP", "WOLFLITE_DATA_DIR"].iter().all(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let real = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    set("WOLFLITE_TEST_HTTP").is_some() && set("WOLFLITE_DATA_DIR").is_some_and(|d| real(d.into()) != real(wl_demo::usual_data_dir()))
 }
 #[cfg(not(target_os = "linux"))]
 pub fn is_tested() -> bool {
@@ -104,9 +106,9 @@ fn test_http(server: &wl_demo::ServerHandle, private: bool) {
     let set = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
     let Some(asked) = set("WOLFLITE_TEST_HTTP") else { return };
     let port = match asked.parse::<u16>() {
-        Ok(p @ 1024..) if set("WOLFLITE_DATA_DIR").is_some() => if private { 0 } else { p },
+        Ok(p @ 1024..) if is_tested() => if private { 0 } else { p },
         _ => {
-            eprintln!("WolfLite: WOLFLITE_TEST_HTTP is ignored: it takes a port above 1023, and WOLFLITE_DATA_DIR has to be set too");
+            eprintln!("WolfLite: WOLFLITE_TEST_HTTP is ignored: it takes a port above 1023, and WOLFLITE_DATA_DIR has to be set too, to a folder that isn't the one you use");
             return;
         }
     };
@@ -159,13 +161,12 @@ pub mod older {
 
     /// Does this user run any other WolfLite, by the name of the program?
     fn may_run() -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let (Ok(all), Ok(me)) = (std::fs::read_dir("/proc"), std::fs::metadata("/proc/self")) else { return true };
+        let (Ok(all), Some(me)) = (std::fs::read_dir("/proc"), wl_demo::tor::user()) else { return true };
         let name = std::fs::read_to_string("/proc/self/comm").unwrap_or_default();
         all.flatten()
             .filter(|d| d.file_name().as_encoded_bytes()[0].is_ascii_digit())
             .filter_map(|d| std::fs::read_to_string(d.path().join("status")).ok()) // (it may have just ended)
-            .any(|status| is_another(&status, name.trim_end(), std::process::id(), me.uid()))
+            .any(|status| is_another(&status, name.trim_end(), std::process::id(), me))
     }
     /// `status`: /proc/PID/status. Is that a WolfLite of this user, but neither this process
     /// (`pid`, called `name`) nor one that it started?
@@ -187,9 +188,7 @@ pub mod older {
     }
     /// The number of its socket.
     fn listener(port: u16) -> Option<String> {
-        use std::os::unix::fs::MetadataExt;
-        let me = std::fs::metadata("/proc/self").ok()?.uid();
-        listens(&std::fs::read_to_string("/proc/net/tcp").ok()?, port, me).map(str::to_string)
+        listens(&std::fs::read_to_string("/proc/net/tcp").ok()?, port, wl_demo::tor::user()?).map(str::to_string)
     }
     pub(super) fn listens(all: &str, port: u16, user: u32) -> Option<&str> {
         // "  0: 0100007F:1F9A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 ..."

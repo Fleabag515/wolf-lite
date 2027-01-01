@@ -15,6 +15,10 @@
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
   const all = (root, what) => [...(root instanceof Document || root.nodeType === 9 ? Document : DocumentFragment).prototype.querySelectorAll.call(root, what)];
 
+  // Who the page is. A page that its server put in a sandbox (somebody's upload, on the site's own
+  // host) has the address of the site, but isn't the site: then these two differ.
+  const origin = (w = window) => w.origin === w.location.origin ? w.origin : "null";
+
   // The page, and the frames in it that are of the same origin. Others are left alone.
   function docs(from = window, out = []) {
     const doc = from.document;
@@ -22,7 +26,7 @@
     for (const f of all(doc, "iframe, frame")) {
       try {
         const w = f.contentWindow;
-        if (out.length < 30 && w.location.origin === location.origin && w.document && visible(f)) docs(w, out);
+        if (out.length < 30 && origin(w) === location.origin && w.document && visible(f)) docs(w, out);
       } catch {}
     }
     return out;
@@ -129,11 +133,11 @@
     look(as) {
       const f = found();
       mark = as;
-      return { origin: location.origin, user: !!(f && f.user), pass: !!(f && f.pass), fresh: f ? f.fresh.length : 0, targets: f ? targets(f) : [] };
+      return { origin: origin(), user: !!(f && f.user), pass: !!(f && f.pass), fresh: f ? f.fresh.length : 0, targets: f ? targets(f) : [] };
     },
     // `kind`: "login", or "new" for a password that is made up just now.
-    fill(as, origin, allowed, kind, user, password) {
-      if (!as || as !== mark || location.origin !== origin || document.visibilityState !== "visible") return "moved";
+    fill(as, site, allowed, kind, user, password) {
+      if (!as || as !== mark || origin() !== site || document.visibilityState !== "visible") return "moved";
       mark = "";
       const f = found();
       if (!f || (kind === "new" && !f.fresh.length && !f.pass)) return "none";
@@ -155,7 +159,7 @@
     // Tells the shell of a login that was sent, and when the page has moved on from it.
     watch(send) {
       let last = "", timer = 0;
-      const say = (what) => send(JSON.stringify({ origin: location.origin, ...what }));
+      const say = (what) => send(JSON.stringify({ origin: origin(), ...what }));
       const open = () => docs().some((d) => find(d).pass);
       const note = (doc) => {
         const f = find(doc);

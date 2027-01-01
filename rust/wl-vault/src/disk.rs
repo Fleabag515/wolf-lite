@@ -96,12 +96,15 @@ impl Folder {
         Ok(())
     }
 
-    /// Makes the backup the same as the vault: an old one could still be opened with the
-    /// master password from before.
-    pub fn renew_backup(&self, _locked: &Locked) -> Result<(), Error> {
-        let new = self.0.join("vault.bak.new");
-        self.put(&new, &read(&self.vault())?.ok_or(Error::Damaged)?)?;
-        fs::rename(&new, self.backup())?;
+    /// Like `write`, but the backup gets the new file too: an old one could still be opened with
+    /// the master password from before. Both are on the disk before either is put in its place,
+    /// so a full disk can't leave a new password or recovery key behind that nobody was told of.
+    pub fn write_both(&self, _locked: &Locked, file: &[u8]) -> Result<(), Error> {
+        let (new, old) = (self.0.join("vault.new"), self.0.join("vault.bak.new"));
+        self.put(&new, file)?;
+        self.put(&old, file)?;
+        fs::rename(&new, self.vault())?;
+        fs::rename(&old, self.backup())?;
         self.sync();
         Ok(())
     }
@@ -123,8 +126,10 @@ impl Folder {
     fn put(&self, at: &Path, bytes: &[u8]) -> Result<(), Error> {
         let _ = fs::remove_file(at); // (left by one that was interrupted)
         let mut file = private(&mut OpenOptions::new()).create_new(true).open(at)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            let _ = fs::remove_file(at); // (half of one only takes room on a disk that is full)
+            return Err(e.into());
+        }
         Ok(())
     }
 

@@ -147,7 +147,10 @@ fn open() -> Result<Vault, Error> {
     if !crate::port::is_tested() {
         return Vault::open(&own_folder());
     }
+    use std::os::unix::fs::MetadataExt;
+    let file = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
     match std::env::var_os("WOLFLITE_TEST_VAULT") {
+        Some(socket) if file(std::path::Path::new(&socket)).is_some_and(|s| Some(s) == file(std::path::Path::new(wl_vault::SOCKET))) => Err(Error::NoService),
         Some(socket) => Vault::connect(std::path::Path::new(&socket)),
         None => Vault::in_process(&own_folder()),
     }
@@ -427,7 +430,10 @@ fn page(what: &str, a: Asked) -> Answer {
     }
     let v = vault()?;
     let id = a.text("id");
-    used();
+    // (An open login asks for its next code by itself: that is no use of it.)
+    if what != "code" {
+        used();
+    }
     match what {
         "create" => {
             let key = v.create(&a.secret("master"))?;
@@ -575,21 +581,24 @@ fn move_here(v: &Vault, a: &Asked) -> Answer {
         }
     };
     let count = all.len();
-    let done = v.import(all.clone(), OnConflict::Keep)?;
-    // What the new one has under the same name with another password stays as well.
-    for c in &done.conflicts {
-        v.add(all[c.index].clone())?;
-    }
-    let there = v.export(&new_master)?;
-    let has = |l: &Login| there.iter().any(|t| t.username == l.username && t.password == l.password);
-    if !all.iter().all(has) {
-        return Err(Failure::new("io", "Not everything arrived in the new vault, so the old one was kept as it is."));
-    }
-    drop(old);
-    std::fs::remove_dir_all(own_folder()).map_err(Error::from)?;
+    let moved = (|| {
+        // What the new one has under the same name with something else in it stays as well.
+        v.import(all.clone(), OnConflict::Both)?;
+        // (All of them are the same only if nothing is missing.)
+        if v.import(all, OnConflict::Both)?.same != count {
+            return Err(Failure::new("io", "Not everything arrived in the new vault, so the old one was kept as it is."));
+        }
+        drop(old);
+        std::fs::remove_dir_all(own_folder()).map_err(|e| Failure::from(Error::from(e)))
+    })();
     used();
     changed();
-    Ok(json!({ "moved": count, "recovery": recovery.as_ref().map(|r| r.expose()) }))
+    // (The recovery key of a vault that was made just now is never shown again.)
+    let recovery = json!({ "moved": count, "recovery": recovery.as_ref().map(|r| r.expose()) });
+    match moved {
+        Ok(()) => Ok(recovery),
+        Err(f) => Err(f.with(recovery)),
+    }
 }
 
 // ---- import
@@ -605,6 +614,7 @@ fn login(l: wl_import::SavedLogin) -> Login {
         notes: Secret::new(&l.notes[..]),
         created: l.created,
         changed: l.changed,
+        history: vec![],
     }
 }
 
@@ -669,11 +679,7 @@ fn import(what: &str, a: &Asked) -> Answer {
             };
             let n = conflicts.len();
             match a.text("how") {
-                "both" => {
-                    for l in logins {
-                        v.add(l)?;
-                    }
-                }
+                "both" => drop(v.import(logins, OnConflict::Both)?),
                 "replace" => drop(v.import(logins, OnConflict::Replace)?),
                 _ => return Err(Failure::new("refused", "WolfLite doesn't know this.")),
             }
@@ -802,13 +808,15 @@ fn filled(a: &Asked, win: u64, tab: u64, origin: String, mark: String, look: Val
     if !any("pass") && (new || !any("user")) && look["fresh"].as_u64().unwrap_or(0) == 0 {
         return Err(Failure::new("none", if new { "There is no field for a password on this page that can be seen." } else { "There is no login field on this page that can be seen. Open the page where you log in, or copy the password." }));
     }
+    // (A yes is for the name that was shown, and not for what the page has made of it since.)
+    let other_host_ok = a.text("other_host") == named(&origin);
     let targets = strings(&look["targets"]);
     let here = |o: &str| url::Url::parse(o).is_ok_and(|u| u.host_str().is_some_and(|h| h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1" || h == "[::1]"));
     for t in &targets {
         if !t.starts_with("https://") && !(t.starts_with("http://") && here(t) && here(&origin)) {
             return Err(Failure::new("target_http", format!("This form would send your password without encryption ({t}), so WolfLite doesn't fill it in.")));
         }
-        if !wl_vault::same_site(t, &origin) && !a.yes("other_target") {
+        if !wl_vault::same_site(t, &origin) && a.text("other_target") != named(t) {
             return Err(Failure::new("ask_target", format!("This form sends what is in it to another site: {}.", named(t))).with(json!({ "target": named(t) })));
         }
     }
@@ -819,11 +827,11 @@ fn filled(a: &Asked, win: u64, tab: u64, origin: String, mark: String, look: Val
         used();
         let all = v.for_site(&origin)?;
         let l = all.iter().find(|l| l.login.id == id).ok_or(Error::WrongSite)?;
-        if l.fits == Match::OtherHost && !a.yes("other_host") {
+        if l.fits == Match::OtherHost && !other_host_ok {
             let saved = l.login.urls.iter().map(|u| named(&origin_of(u))).find(|h| !h.is_empty()).unwrap_or_else(|| l.login.title.clone());
             return Err(Failure::from(Error::AskFirst).with(json!({ "saved": saved, "here": named(&origin) })));
         }
-        ("login", l.login.username.clone(), v.reveal(id, Purpose::Fill { origin: origin.clone(), other_host_ok: a.yes("other_host") })?)
+        ("login", l.login.username.clone(), v.reveal(id, Purpose::Fill { origin: origin.clone(), other_host_ok })?)
     };
     wait_for_a_test();
     on_ui(move |wins| {

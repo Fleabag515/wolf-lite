@@ -88,6 +88,9 @@ pub struct Login {
     /// Seconds since 1970. `None` when adding means now.
     pub created: Option<u64>,
     pub changed: Option<u64>,
+    /// The passwords before this one, newest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<OldPassword>,
 }
 
 /// What a list shows of a login. No secrets in it.
@@ -169,6 +172,8 @@ pub enum OnConflict {
     Keep,
     /// Take the imported one; the old password goes to the history. It is reported too.
     Replace,
+    /// Add the imported one as another login, unless there is one with all that is in it.
+    Both,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
