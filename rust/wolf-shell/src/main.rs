@@ -37,6 +37,8 @@ mod resize_edges_linux;
 mod overlay;
 #[cfg(target_os = "linux")]
 mod overlay_linux;
+#[cfg(target_os = "linux")]
+mod video_linux;
 #[cfg(windows)]
 mod start_menu;
 #[cfg(windows)]
@@ -526,6 +528,8 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
+    #[cfg(target_os = "linux")]
+    video_linux::choose_decoders();
     #[cfg(target_os = "linux")]
     gtk::glib::set_prgname(Some(PROGRAM));
     // `--private PORT`: opened from the LiteWolf on PORT, to show the address in OPEN. (A version
