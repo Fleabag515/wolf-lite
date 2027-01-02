@@ -99,6 +99,10 @@ class Site(http.server.BaseHTTPRequestHandler):
             "/signup-login": '<form method=post action=/login><input name=user autocomplete=username><input name=pass type=password autocomplete=new-password><button>Sign up</button></form>',
             "/field": "<script>for (const k of ['keydown', 'keyup', 'keypress']) addEventListener(k, (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: k + ' ' + e.key })), true); addEventListener('focusout', (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: 'focusout' })), true)</script><div style='height:150px'></div>"
                       + FORM.replace("{to}", "/welcome").replace(" autofocus", "") + "<div style='height:3000px'></div>",
+            "/playing": """<style>html { background: #206040 } video { position: absolute; left: 300px; top: 100px; width: 640px; height: 360px } #light { position: absolute; left: 260px; top: 60px; width: 720px; height: 440px; filter: blur(40px); opacity: .5 }</style><canvas id=light width=72 height=44></canvas><video muted autoplay></video>
+                <script>const c = document.createElement('canvas'), g = c.getContext('2d'), v = document.querySelector('video'), l = light.getContext('2d'); let n = 0; c.width = 640; c.height = 360;
+                const draw = () => { n += 9; g.fillStyle = '#f0f'; g.fillRect(0, 0, 640, 360); g.fillStyle = '#fff'; g.fillRect(n % 200, 20, 60, 320); l.drawImage(v, 0, 0, 72, 44); requestAnimationFrame(draw); }; draw();
+                v.srcObject = c.captureStream(30); v.play(); setInterval(() => navigator.sendBeacon('/told', JSON.stringify({ page: '/playing', played: v.currentTime })), 300);</script>""",
             "/green": "<style>html { background: #206040 }</style><div style='height:200px'></div>" + FORM.replace("{to}", "/welcome").replace(" autofocus", ""),
             "/low": "<div style='height:560px'></div>" + form(),
             "/step1": '<form method=post action=/step2><input name=user autocomplete=username autofocus><button>Next</button></form>',
@@ -867,9 +871,10 @@ def wrong_then_right(w, how):
         check(f"{how}: the page is in sight around it: {what}", seen == {"1 206040"}, seen)
 
     def window():
-        wid = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], capture_output=True, text=True).stdout.split()[-1]
-        said = subprocess.run(["xdotool", "getwindowgeometry", "--shell", wid], capture_output=True, text=True).stdout
-        return [int(said.split(f"{k}=")[1].split()[0]) for k in ("WINDOW", "WIDTH", "HEIGHT")]
+        """The largest there is (a tip at the mouse is one too)."""
+        ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], capture_output=True, text=True).stdout.split()
+        said = [subprocess.run(["xdotool", "getwindowgeometry", "--shell", i], capture_output=True, text=True).stdout for i in ids]
+        return max(([int(t.split(f"{k}=")[1].split()[0]) for k in ("WINDOW", "WIDTH", "HEIGHT")] for t in said if "HEIGHT=" in t), key=lambda g: g[1] * g[2])
 
     def opened():
         w.toolbar("fieldRows()[0].click()")
@@ -939,10 +944,43 @@ def wrong_then_right(w, how):
     w.close()
 
 
+def playing(w, how):
+    """A video with a blurred light behind it, while the toolbar has things to draw."""
+    w.go(BANK + "/playing", wait=False)
+    top = int(float(w.toolbar("return chromeH()")))
+    played = lambda: [t["played"] for t in told if "played" in t][-1:] or [0]
+    check(f"{how}: a video plays", until(lambda: played()[0] > 1, 20), told[-3:])
+    me = next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["active"])
+
+    def look(what, seconds=4):
+        """A strip through the video, from above its upper edge to below its lower one."""
+        seen, begun, end = {}, played()[0], time.time() + seconds
+        while time.time() < end:
+            subprocess.run(["xdotool", "mousemove", str(100 + int(time.time() * 900) % 900), str(20 + int(time.time() * 7) % 2 * 42)])
+            raw = subprocess.run(["import", "-window", "root", "-crop", f"1x380+800+{top + 90}", "+repage", "-depth", "8", "rgb:-"], capture_output=True).stdout
+            video = [raw[i] > 200 and raw[i + 1] < 60 and raw[i + 2] > 200 for i in range(0, len(raw), 3)]
+            at = (video.index(True) if True in video else -1, sum(video))
+            seen[at] = seen.get(at, 0) + 1
+        check(f"{how}: the video is whole and in its place: {what}", all(abs(a - 10) < 3 and abs(h - 360) < 3 for a, h in seen) and played()[0] > begun + 1, seen)
+
+    look("the mouse goes over the toolbar")
+    w.api("/api/tabs/new?url=" + quote("http://192.0.2.1/", safe=""))  # (never answers)
+    w.api(f"/api/tabs/activate?id={me}")
+    time.sleep(0.5)
+    look("another tab is loading")
+    w.toolbar("$('dimmore').click()")
+    time.sleep(0.5)
+    look("a panel is open")
+    w.toolbar("$('dimmore').click()")
+    subprocess.run(["xdotool", "mousemove", "900", "700"], check=True)
+
+
 def unlocking():
     w = LiteWolf(drawn=True)
     try:
         first_use(w, "unlock")
+        playing(w, "playing")
+        w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["url"].endswith("/passwords"))))
         wrong_then_right(w, "unlock")
     finally:
         w.end()

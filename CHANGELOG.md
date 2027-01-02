@@ -25,6 +25,7 @@ versions are phase-based until the first release train starts.
 - SponsorBlock skips only sponsors unless you choose more.
 - Dimming costs less time on pages that load a lot.
 - YouTube: a hover preview grows a little over its card while it plays, has a button for the queue, and is silent once the video you chose starts.
+- After a wrong master password the seconds until you can try again are counted down, and the button is off until then.
 - A site without an icon shows the wolf.
 - The light and dark looks are called BriteWolf and NiteWolf. On Linux, "System" now follows a dark desktop, also when it changes.
 
