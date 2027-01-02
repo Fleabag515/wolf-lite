@@ -140,6 +140,11 @@ Check 'the downloaded copy closes' (Close-Wolf $other)
 
 $null = Start-Process $installed -PassThru
 Check 'LiteWolf is open before it is uninstalled' (Wait-Until { Test-Open })
+# The button in Settings. Windows leaves the last click to the user, so it isn't the default then.
+$said = try { Invoke-RestMethod "http://127.0.0.1:$(Get-Port (Get-Running))/api/default-browser/set" -TimeoutSec 20 } catch { "$($_.Exception.Message)" }
+$asBrowser = { (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue).LiteWolf }
+$command = (Get-ItemProperty 'HKCU:\Software\Classes\LiteWolfHTML\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+Check "Windows can offer it as a browser ($said)" ((& $asBrowser) -and (Test-Path "HKCU:\$(& $asBrowser)\URLAssociations") -and $command -eq "`"$installed`" --link `"%1`"" -and $said.is -eq $false)
 cmd /c $entry.QuietUninstallString
 Check 'uninstalling closed LiteWolf' ((Get-Running).Count -eq 0)
 $engine = @(1)
@@ -152,6 +157,7 @@ Check 'and its web engine' ($engine.Count -eq 0)
 Check 'uninstalling removed the folder' (-not (Test-Path $dir))
 foreach ($lnk in $lnks) { Check "uninstalling removed $lnk" (-not (Test-Path $lnk)) }
 Check 'uninstalling removed it from Settings > Apps' (-not (Test-Path $key))
+Check 'and from the browsers Windows knows' (-not (& $asBrowser) -and -not (Test-Path 'HKCU:\Software\Clients\StartMenuInternet\LiteWolf') -and -not (Test-Path 'HKCU:\Software\Classes\LiteWolfHTML'))
 Check 'the bookmarks, history and settings are kept' (Test-Path (Join-Path $env:APPDATA 'LiteWolf'))
 
 $servers | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }

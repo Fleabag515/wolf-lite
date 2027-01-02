@@ -3,6 +3,7 @@
 //! window or tab, and this one ends.
 //!
 //!     litewolf [--new-window | --private-window] [ADDRESS]
+//!     litewolf --link ADDRESS
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,31 @@ pub fn asked(args: &[String]) -> Asked {
         let l = a.to_ascii_lowercase();
         (l.starts_with("http://") || l.starts_with("https://")) && !a.chars().any(|c| c.is_whitespace() || c.is_control())
     };
-    Asked { private: args.iter().any(|a| a == "--private-window"), url: args.iter().find(web).cloned() }
+    let url = args.iter().skip(1).find_map(|a| Some(a).filter(web).cloned().or_else(|| file_page(a)));
+    Asked { private: args.iter().any(|a| a == "--private-window"), url }
+}
+
+/// The address of a page that is a file on this computer, given as its address or its path.
+fn file_page(arg: &str) -> Option<String> {
+    let as_address = arg.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
+    let url = if as_address { url::Url::parse(arg).ok()? } else { url::Url::from_file_path(arg).ok()? };
+    Some(url.to_string()).filter(|u| wl_demo::is_file_page(u))
+}
+
+/// What comes before an address that another program had Windows open (default_browser.rs).
+pub const LINK: &str = "--link";
+
+/// Windows puts such an address into the command line as it is. One with a quotation mark in it ends
+/// there, and the rest would be options of its choice. So after this flag only an address counts.
+pub fn only_the_link(mut args: Vec<String>) -> Vec<String> {
+    if args.get(1).is_some_and(|a| a == LINK) {
+        args.remove(1);
+        args.truncate(2);
+        let url = asked(&args).url;
+        args.truncate(1);
+        args.extend(url);
+    }
+    args
 }
 
 /// The LiteWolf of this data folder, or of the port that was asked for.
@@ -290,6 +315,30 @@ mod tests {
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "http://a.test/ --tor", "chrome-extension://abc/x.html"] {
             assert_eq!(ask(&["w", bad]).url, None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_page_on_this_computer_is_opened_and_no_other_file() {
+        let ask = |a: &str| asked(&["w".to_string(), a.to_string()]).url;
+        let (path, url) = if cfg!(windows) { (r"C:\my files\a.html", "file:///C:/my%20files/a.html") } else { ("/my files/a.html", "file:///my%20files/a.html") };
+        assert_eq!((ask(path).as_deref(), ask(url).as_deref()), (Some(url), Some(url)));
+        // (it stays on this computer)
+        assert_eq!(ask("file:////evil.test/a.html").as_deref(), Some("file:///evil.test/a.html"));
+        for no in ["a.html", "/etc/passwd", "file:///etc/passwd", "file://evil.test/a.html", r"\\evil.test\a\a.html", "file:///a.html.sh", "--private"] {
+            assert_eq!(ask(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_link_brings_no_options_along() {
+        let only = |a: &[&str]| only_the_link(a.iter().map(|s| s.to_string()).collect());
+        assert_eq!(only(&["w", "--link", "https://a.test/?b"]), ["w", "https://a.test/?b"]);
+        assert_eq!(only(&["w", "--link", "https://a.test/", "--forget", "0", "https://b.test/"]), ["w", "https://a.test/"]);
+        for no in ["--forget", "javascript:alert(1)", ""] {
+            assert_eq!(only(&["w", "--link", no, "https://b.test/"]), ["w"], "{no}");
+        }
+        assert_eq!(only(&["w", "--new-window"]), ["w", "--new-window"]);
+        assert_eq!(only(&["w"]), ["w"]);
     }
 
     #[test]

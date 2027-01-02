@@ -429,6 +429,8 @@ pub enum ShellCommand {
     YouTube { json: String },
     /// Add (true) or remove (false) the Windows Start menu shortcut.
     StartMenu { on: bool },
+    /// Is LiteWolf the default browser? `make`: it is to be, as far as the system lets a program do that.
+    DefaultBrowser { make: bool, reply: Sender<DefaultBrowser> },
     /// Look light, dark or like the system from now on.
     Theme { theme: Theme },
     /// The address bar's suggestions panel, in logical px of the chrome page
@@ -458,6 +460,14 @@ pub enum ShellCommand {
     /// There is something to do about passwords (wolf-shell/src/passwords.rs). Sent by the shell
     /// itself; what it is about isn't in here, and never goes through the server.
     Passwords,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DefaultBrowser {
+    pub is: bool,
+    /// It can't be made so from here: what to do instead.
+    pub instead: Option<&'static str>,
+    pub error: Option<String>,
 }
 
 /// With `--after-update`: it is no update, but the same LiteWolf that was started again for the
@@ -939,7 +949,7 @@ impl Components {
     /// LiteWolf was started once more: with an address, that opens in a tab of the window
     /// you used last; without one it gets another window.
     fn started_again(&self, win: u64, url: Option<&str>, private: bool) -> serde_json::Value {
-        let url = url.filter(|u| is_openable_url(u));
+        let url = url.filter(|u| is_openable_url(u) || is_file_page(u));
         match url {
             _ if private => {
                 self.tell(win, ShellCommand::PrivateWindow { url: url.unwrap_or("").to_string(), tor: false, instead: false });
@@ -1768,6 +1778,14 @@ fn is_openable_url(u: &str) -> bool {
         && !u.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The address of a page that is a file on this computer (file:///...html). Only what LiteWolf is
+/// started with may be one: no website and no add-on opens files.
+pub fn is_file_page(u: &str) -> bool {
+    let Some(path) = url::Url::parse(u).ok().filter(|u| u.scheme() == "file" && u.host().is_none()).map(|u| u.path().to_ascii_lowercase()) else { return false };
+    // (two slashes: on Windows, another computer's)
+    !path.starts_with("//") && [".html", ".htm"].iter().any(|end| path.ends_with(end)) && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 pub use place::{carry_over, usual_data_dirs};
 
 /// The per-user folder that holds LiteWolf's data: settings, bookmarks, imported
@@ -2163,7 +2181,7 @@ fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
 }
 
 /// Requests that change nothing the toolbar shows. After any other, it looks again.
-const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon", "/api/tabs/icon", "/api/tor"];
+const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon", "/api/tabs/icon", "/api/tor", "/api/default-browser"];
 
 struct News<'a>(&'a Components);
 impl Drop for News<'_> {
@@ -2264,7 +2282,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
         return json_err("add-ons are chosen in a normal window");
     }
-    if is_private() && matches!(route, "/api/import/run" | "/api/update/apply" | "/api/start-menu/set") {
+    if is_private() && matches!(route, "/api/import/run" | "/api/update/apply" | "/api/start-menu/set" | "/api/default-browser/set") {
         return json_err("this is done in a normal window");
     }
 
@@ -2997,6 +3015,17 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "on": on, "supported": cfg!(windows), "error": save_error }))
         }
 
+        // GET whether LiteWolf is the default browser, /set to make it that.
+        "/api/default-browser" | "/api/default-browser/set" => {
+            let (reply, answer) = mpsc::channel();
+            let make = route == "/api/default-browser/set";
+            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::DefaultBrowser { make, reply }).is_ok());
+            match answer.recv_timeout(Duration::from_secs(10)) {
+                Ok(state) if sent => json_ok(serde_json::json!(state)),
+                _ => json_err("LiteWolf could not ask the system."),
+            }
+        }
+
         // Page dimming: GET state, or ?on=0|1, ?strength=5..40 and/or ?media=0|1 to change.
         // Light, dark or like the system: /set?to=system|light|dark
         "/api/theme" | "/api/theme/set" => {
@@ -3398,7 +3427,7 @@ impl ServerHandle {
 
     /// The first tab shows this page instead (before there is a window).
     pub fn open_first(&mut self, url: &str) {
-        if !is_openable_url(url) {
+        if !is_openable_url(url) && !is_file_page(url) {
         } else if self.first[0].2 != self.comps.start_url {
             self.comps.open_tab(self.first[0].0, url.to_string()); // the tabs from last time stay
         } else {
@@ -5037,6 +5066,34 @@ Sec-Fetch-Site: cross-site
         assert_eq!(v["on"], false);
         let v: serde_json::Value = serde_json::from_str(body_of(&get("/api/start-menu", ""))).unwrap();
         assert_eq!(v["on"], false);
+    }
+
+    #[test]
+    fn no_website_makes_it_the_default_browser() {
+        let _turn = tabs::tests::turn();
+        let (tx, rx) = mpsc::channel();
+        let port = serve(TcpListener::bind(("127.0.0.1", 0)).unwrap(), Some(tx), false).unwrap().port;
+        let made = std::thread::spawn(move || {
+            let mut made = vec![];
+            while let Ok(c) = rx.recv_timeout(Duration::from_secs(5)) {
+                if let ShellCommand::DefaultBrowser { make, reply } = c {
+                    made.push(make);
+                    let _ = reply.send(DefaultBrowser { is: make, ..Default::default() });
+                    if make { break; }
+                }
+            }
+            made
+        });
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
+        for path in ["/api/default-browser", "/api/default-browser/set"] {
+            assert!(get(path, page).starts_with("HTTP/1.1 403"), "{path}");
+        }
+        let local = format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n");
+        let json = |p| serde_json::from_str::<serde_json::Value>(body_of(&get(p, &local))).unwrap();
+        assert_eq!(json("/api/default-browser")["is"], false);
+        assert_eq!(json("/api/default-browser/set")["is"], true);
+        assert_eq!(made.join().unwrap(), [false, true]);
     }
 
     #[test]
