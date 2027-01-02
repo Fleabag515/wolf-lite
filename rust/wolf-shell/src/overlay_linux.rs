@@ -6,6 +6,7 @@
 use gtk::cairo::{RectangleInt, Region};
 use gtk::glib::{translate::ToGlibPtr, Propagation};
 use gtk::prelude::*;
+use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::WebViewExtUnix;
 
 /// The part that is there, in logical px of the webview. None: all of it.
@@ -18,6 +19,11 @@ const RADIUS: i32 = 12;
 /// widget inside a window draws.)
 pub fn install(chrome: &wry::WebView, shape: &Shape) {
     shape.replace(None);
+    // Two webviews that the graphics card draws don't lie over each other rightly: the page, or a
+    // black bar, came through the panel (seen with NVIDIA). So the toolbar draws without it.
+    if let Some(settings) = WebViewExt::settings(&chrome.webview()) {
+        settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
+    }
     let shape = shape.clone();
     chrome.webview().connect_draw(move |view, cr| {
         let shape = shape.borrow();
