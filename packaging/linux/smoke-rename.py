@@ -113,12 +113,16 @@ try:
     p = start(port=18431, data=first)
     until(lambda: api(18431, "/api/tabs").get("tabs"), 60)
     api(18431, "/api/bookmarks/add?title=Kept&url=" + quote("https://kept.invalid/", safe=""))
-    api(18431, "/api/tabs/new?url=" + quote(SITE + "/login", safe=""))
-    until(lambda: asked("/login"))
-    until(lambda: os.path.exists(first + "/webview/cookies") and "fleet-wolf" in open(first + "/webview/cookies").read())
+    # (0.4.3 itself doesn't always load a tab that is opened right after its start: once more then.)
+    for _ in range(5):
+        api(18431, "/api/tabs/new?url=" + quote(SITE + "/login", safe=""))
+        if until(lambda: asked("/login"), 12):
+            break
+    known = until(lambda: os.path.exists(first + "/webview/cookies") and "fleet-wolf" in open(first + "/webview/cookies").read())
     time.sleep(1)
     api(18431, "/api/window/close")
     p.wait(30)
+    check("0.4.3 has a history and a login to carry over", known and os.path.exists(first + "/history.json") and "/login" in open(first + "/history.json").read(), Site.seen)
     settings = json.load(open(first + "/settings.json")) if os.path.exists(first + "/settings.json") else {}
     json.dump(settings | {"theme": "dark"}, open(first + "/settings.json", "w"))
     os.rename(first, SHARE + "/wolflite")
