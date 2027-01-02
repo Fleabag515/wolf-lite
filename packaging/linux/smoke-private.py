@@ -413,7 +413,7 @@ def harms_nothing():
     for path in ("/api/tabs/setting", "/api/tabs/setting/set?remember=0", "/api/history/clear", "/api/dim/set?on=0", "/api/theme/set?to=dark", "/api/popups/set?on=0"):
         w.api(path)
         check(f"{path} neither", not differ(), differ())
-    for path in ("/api/import/run?id=none", "/api/update/apply", "/api/start-menu/set?on=0"):
+    for path in ("/api/import/run?id=none", "/api/update/apply", "/api/start-menu/set?on=0", "/api/default-browser/set"):
         check(f"{path} is not for a private window", "normal window" in (w.api(path).get("error") or ""))
     w.close()
     quiet()

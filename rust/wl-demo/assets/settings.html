@@ -110,6 +110,17 @@
   </header>
   <p class="page-note" id="private-note" role="status" hidden><b>This is a private window. Settings are changed in a normal window.</b> What you change here is not kept: it holds until you close this window.</p>
 
+  <h2 class="overline">Default browser</h2>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title" id="def-title">LiteWolf</div>
+        <div class="list-row-meta" id="def-meta" role="status">Checking status</div>
+      </div>
+      <button class="btn btn-sm" id="def-make" hidden>Make LiteWolf my default browser</button>
+    </div>
+  </div>
+
   <h2 class="overline">Updates</h2>
   <p class="page-note">Checking fetches one small signed file from GitHub, at most once a day. Nothing about you or your browsing is sent. Updates are verified against a built-in key before they are installed.</p>
   <div class="list">
@@ -504,6 +515,23 @@ $('save').onclick = async () => {
   $('upd-check').onclick = async () => { $('upd-check').disabled = true; $('upd-meta').textContent = 'Checking'; show(await api('/api/update/check')); $('upd-check').disabled = false; };
   $('upd-install').onclick = async () => { $('upd-install').disabled = true; $('upd-meta').textContent = 'Downloading and verifying'; const r = await api('/api/update/apply'); if (r.error) { $('upd-meta').textContent = r.error; $('upd-install').disabled = false; } };
   $('upd-auto').onchange = async () => show(await api('/api/update/set?enabled=' + ($('upd-auto').checked ? 1 : 0)));
+})();
+
+// Default browser
+(async () => {
+  const title = $('def-title'), meta = $('def-meta'), make = $('def-make'), windows = navigator.userAgent.includes('Windows');
+  const show = (d, clicked) => {
+    title.textContent = d.is ? 'LiteWolf is your default browser' : 'LiteWolf is not your default browser';
+    make.hidden = d.is || !!d.instead;
+    meta.textContent = d.error || (d.is ? 'Links in other programs open in it' : d.instead
+      || (!windows ? 'Links in other programs open in another browser' : clicked ? 'Now choose LiteWolf on the page of Windows that has opened' : 'Windows asks you for the last click, on a page that opens'));
+    meta.style.color = d.error ? 'var(--danger)' : '';
+  };
+  const ask = (p) => api(p).catch(() => ({ error: 'LiteWolf did not respond.' }));
+  make.onclick = async () => { make.disabled = true; show(await ask('/api/default-browser/set'), true); make.disabled = false; };
+  // Back from the settings of the system: perhaps it was chosen there.
+  window.addEventListener('focus', async () => { const d = await ask('/api/default-browser'); if (d.is) show(d); });
+  show(await ask('/api/default-browser'));
 })();
 
 (async () => {

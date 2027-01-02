@@ -196,6 +196,12 @@ foreach ($name in 'LiteWolf', 'WolfLite') {
     $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
     if ((Get-ItemProperty $key -ErrorAction SilentlyContinue).InstallLocation -eq $dir) { Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue }
 }
+# What the button "Make LiteWolf my default browser" told Windows, unless it was another copy's.
+$command = (Get-ItemProperty 'HKCU:\Software\Classes\LiteWolfHTML\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+if ($command -and $command.StartsWith("`"$dir\", [StringComparison]::OrdinalIgnoreCase)) {
+    Remove-ItemProperty 'HKCU:\Software\RegisteredApplications' -Name LiteWolf -ErrorAction SilentlyContinue
+    Remove-Item 'HKCU:\Software\Clients\StartMenuInternet\LiteWolf', 'HKCU:\Software\Classes\LiteWolfHTML' -Recurse -Force -ErrorAction SilentlyContinue
+}
 foreach ($i in 1..20) {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
     if (-not (Test-Path $dir)) { break }

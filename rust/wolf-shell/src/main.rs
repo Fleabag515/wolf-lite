@@ -39,6 +39,7 @@ mod overlay;
 mod overlay_linux;
 #[cfg(windows)]
 mod start_menu;
+mod default_browser;
 #[cfg(windows)]
 mod tab_events;
 #[cfg(target_os = "linux")]
@@ -522,7 +523,7 @@ fn main() {
     std::env::remove_var(OPEN); // (not for the programs that this one starts)
     // (asked now, because later there may be another file, or none, in the program's place)
     let _ = wl_update::running_binary();
-    let args: Vec<String> = std::env::args().collect();
+    let args = launch::only_the_link(std::env::args().collect());
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
@@ -1620,6 +1621,9 @@ fn sync_start_menu(on: bool) {
         if let Err(e) = start_menu::rename_what_was_installed() {
             eprintln!("LiteWolf: what install.ps1 made: {e}");
         }
+        if let Err(e) = default_browser::refresh() {
+            eprintln!("LiteWolf: what Windows knows of it as a browser: {e}");
+        }
         if let Err(e) = jump_list::sync() {
             eprintln!("LiteWolf: the taskbar icon's menu: {e}");
         }
@@ -1987,6 +1991,7 @@ fn handle_command(
         }
 
         wl_demo::ShellCommand::StartMenu { on } => sync_start_menu(on),
+        wl_demo::ShellCommand::DefaultBrowser { make, reply } => default_browser::answer(make, reply),
         wl_demo::ShellCommand::Theme { theme } => {
             set_theme(theme, window, chrome);
             state.backdrop = Backdrop::of(theme, window);

@@ -122,6 +122,11 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" \
             python3 packaging/linux/smoke-look.py "$PWD/rust/target/release/wolf-shell" "$PWD/out/look"
 
+      - name: Default browser test (the button in Settings, in a home folder of its own)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-default.py "$PWD/rust/target/release/wolf-shell" "$PWD/out/default"
+
       - name: Passwords test (the vault, filling, what no website gets, the offer to save, the import)
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
