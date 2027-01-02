@@ -23,7 +23,7 @@ versions are phase-based until the first release train starts.
 - What drops down from the toolbar lies over the page, which keeps its size.
 - SponsorBlock skips only sponsors unless you choose more.
 - Dimming costs less time on pages that load a lot.
-- YouTube: a hover preview grows a little over its card while it plays, and is silent once the video you chose starts.
+- YouTube: a hover preview grows a little over its card while it plays, has a button for the queue, and is silent once the video you chose starts.
 - A site without an icon shows the wolf.
 - The light and dark looks are called BriteWolf and NiteWolf. On Linux, "System" now follows a dark desktop, also when it changes.
 

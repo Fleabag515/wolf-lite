@@ -642,3 +642,35 @@ test("a grown preview is small again when the mouse leaves it and before it goes
   p.over(p.box);
   assert.ok(!p.grown(), "nothing plays");
 });
+
+test("the queue button in a hover preview chooses \"Add to queue\" in the card's menu, and nothing else happens", async () => {
+  const make = (own, lang) => {
+    const did = [], added = [], waits = [];
+    const made = () => ({ style: {}, kids: [], setAttribute() {}, append(...k) { this.kids.push(...k); } });
+    const p = page("https://www.youtube.com/", null, 0, { CSS: { escape: (s) => s }, KeyboardEvent: function () {}, setTimeout: (fn) => { waits.push(fn); return 0; } });
+    const d = p.ctx.document, menu = { click: () => did.push("menu") };
+    const item = { offsetParent: {}, textContent: " Add to queue ", querySelector: () => ({ click: () => did.push("queued") }) };
+    const list = { querySelector: () => (own || added.length ? {} : null), append: (e) => added.push(e) };
+    const preview = { closest: (q) => (q === "ytd-video-preview" ? { querySelector: () => list } : null), getVideoData: () => ({ video_id: "abc" }) };
+    d.documentElement.lang = lang || "en";
+    d.createElement = d.createElementNS = made;
+    d.getElementById = (id) => (id === "inline-preview-player" ? preview : null);
+    d.querySelector = (q) => (/v=abc/.test(q) ? { querySelector: () => menu } : null);
+    d.querySelectorAll = (q) => (/ytd-popup-container/.test(q) ? [item] : []);
+    p.fire("playing", { target: { closest: (q) => (q === "#inline-preview-player" ? preview : null) } });
+    waits.splice(0).forEach((fn) => fn());
+    return { p, did, added };
+  };
+  const { p, did, added } = make();
+  assert.strictEqual(added.length, 1, "one button, however often it looks");
+  const btn = added[0].kids[0].kids[0];
+  assert.strictEqual(btn.title, "Add to queue");
+  let stopped = 0;
+  p.fire("click", { target: { closest: (q) => (q === ".ytx-queue-button" ? btn : null) }, preventDefault: () => stopped++, stopImmediatePropagation: () => stopped++ });
+  await tick();
+  assert.strictEqual(stopped, 2, "the click doesn't open the video");
+  assert.deepStrictEqual(did, ["menu", "queued"]);
+  assert.ok(!p.attrs.has("data-ytx-queueing"), "menus show again");
+  assert.strictEqual(make(true).added.length, 0, "not beside YouTube's own");
+  assert.strictEqual(make(false, "de").added.length, 0, "only where the menu's label is known");
+});

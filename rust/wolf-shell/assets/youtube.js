@@ -658,6 +658,13 @@
     })();
   }
 
+  function cardOf(id) {
+    return id && document.querySelector(":is(" + CARDS + '):has(a[href*="v=' + CSS.escape(id) + '"])');
+  }
+  function menuOf(card) {
+    return card && card.querySelector('button[aria-label="More actions"], button[aria-label="Action menu"]');
+  }
+
   var root = function () { return document.documentElement; };
   var pending = false, bypass = false, restoreY = null;
   function startPending() {
@@ -671,22 +678,26 @@
     root().removeAttribute("data-ytx-mini-pending");
   }
 
+  // Chooses "Add to queue" in a card's menu. False if it isn't there: it goes by the English
+  // label.
+  async function addToQueue(menuButton) {
+    menuButton.click();
+    var item = await waitFor(function () {
+      return [].slice.call(document.querySelectorAll("ytd-popup-container yt-list-item-view-model, ytd-popup-container ytd-menu-service-item-renderer"))
+        .find(function (e) { return e.offsetParent && /Add to queue/i.test(e.textContent); });
+    }, 2000);
+    if (item) (item.querySelector("[role=menuitem], button, a") || item).click();
+    else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true }));
+    return !!item;
+  }
   async function queueInMini(menuButton, id, link, resumeAt) {
     root().setAttribute("data-ytx-queueing", "");
     try {
-      menuButton.click();
-      // Matches the English label; other UI languages take the fallback below.
-      var item = await waitFor(function () {
-        return [].slice.call(document.querySelectorAll("ytd-popup-container yt-list-item-view-model, ytd-popup-container ytd-menu-service-item-renderer"))
-          .find(function (e) { return e.offsetParent && /Add to queue/i.test(e.textContent); });
-      }, 2000);
-      if (!item) {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true }));
+      if (!await addToQueue(menuButton)) {
         bypass = true;
         link.click();
         return;
       }
-      (item.querySelector("[role=menuitem], button, a") || item).click();
       var p = await waitFor(function () { var q = player(); return q && q.getVideoData && q.getVideoData().video_id === id && q; }, 5000);
       if (p && resumeAt) p.seekTo(resumeAt, true);
       if (p) p.playVideo();
@@ -728,6 +739,11 @@
   window.addEventListener("click", function (e) {
     blockNextUntil = 0; // any click means you're choosing what plays
     var t = e.target;
+    if (t.closest && t.closest(".ytx-queue-button")) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      return queuePreview();
+    }
     if (t.closest && t.closest(".ytp-player-minimized .ytp-fullscreen-button")) {
       e.stopImmediatePropagation();
       e.preventDefault();
@@ -742,9 +758,7 @@
     if (bypass) { bypass = false; return startPending(); }
     var id = new URL(link.href).searchParams.get("v");
     // A hover preview floats outside its card, so find the card by video id.
-    var card = link.closest(CARDS) ||
-      (id && document.querySelector(":is(" + CARDS + '):has(a[href*="v=' + CSS.escape(id) + '"])'));
-    var menu = card && card.querySelector('button[aria-label="More actions"], button[aria-label="Action menu"]');
+    var menu = menuOf(link.closest(CARDS) || cardOf(id));
     if (!id || !menu) return startPending();
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -775,6 +789,39 @@
     return svg;
   }
 
+  // "Add to queue" in a hover preview, below YouTube's buttons for sound and captions, as it
+  // once was. It chooses that in the card's menu, so YouTube does what it always does: the
+  // video goes to the end of the queue, or opens the miniplayer if nothing is in it.
+  function previewMenu() {
+    var preview = document.getElementById("inline-preview-player"), data = preview && preview.getVideoData && preview.getVideoData();
+    return data && menuOf(cardOf(data.video_id));
+  }
+  function addQueueButton(preview) {
+    var box = preview.closest("ytd-video-preview"), list = box && box.querySelector(".ytInlinePlayerControlsTopRightControls");
+    // (YouTube's own buttons for the queue or Watch later, where it has them, are of this kind)
+    if (!list || list.querySelector(".ytx-queue-button, button-view-model, toggle-button-view-model")) return;
+    if (!/^en/i.test(root().lang) || !previewMenu()) return; // (see addToQueue)
+    var round = el("div", "ytInlinePlayerControlsTopRightControlsCircleButton"), middle = el("div", "ytInlinePlayerControlsButtonIcon");
+    var btn = el("button", "ytx-queue-button");
+    btn.type = "button";
+    btn.title = btn.ariaLabel = "Add to queue";
+    btn.append(makeIcon("M14 10H3v2h11v-2zm0-4H3v2h11V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM3 16h7v-2H3v2z", "0 0 24 24", "24"));
+    middle.append(btn);
+    round.append(middle);
+    list.append(round);
+  }
+  async function queuePreview() {
+    var menu = previewMenu();
+    if (!menu) return;
+    root().setAttribute("data-ytx-queueing", "");
+    try { await addToQueue(menu); } finally { root().removeAttribute("data-ytx-queueing"); }
+  }
+  window.addEventListener("playing", function (e) {
+    var preview = e.target.closest && e.target.closest("#inline-preview-player");
+    // (YouTube puts its buttons there about when the video starts)
+    if (preview) [0, 300, 1000].forEach(function (ms) { setTimeout(function () { addQueueButton(preview); }, ms); });
+  }, true);
+
   // Miniplayer button in the watch page's control bar, next to fullscreen.
   function addMiniButton() {
     var p = player(), fs = p && p.querySelector(".ytp-fullscreen-button");
@@ -798,6 +845,7 @@
   // Watch later pop-out: a top-bar button listing your Watch later videos; click one to queue it.
   var wlStyle = el("style");
   wlStyle.textContent =
+    ".ytx-queue-button { display: block; width: 48px; height: 48px; padding: 12px; border: 0; background: none; color: inherit; cursor: pointer; }\n" +
     "html:not([data-ytx-wlpanel]) .ytx-wl-button { display: none !important; }\n" +
     ".ytx-wl-button { width: 40px; height: 40px; padding: 8px; margin-right: 8px; border: 0; border-radius: 50%; background: none; color: var(--yt-spec-text-primary); cursor: pointer; }\n" +
     ".ytx-wl-button:hover { background: var(--yt-spec-10-percent-layer); }\n" +
