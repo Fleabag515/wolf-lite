@@ -51,6 +51,10 @@ pub fn install(chrome: &wry::WebView, shape: &Shape) {
 pub fn clip(chrome: &wry::WebView, shape: &Shape, open: Option<(u32, [u32; 4])>) {
     let view = chrome.webview();
     let region = open.map(|(bar, panel)| region(bar as i32, panel.map(|v| v as i32)));
+    if let Some(window) = view.toplevel().and_then(|t| t.window()) {
+        // SAFETY: a function that is always there, or none; it is called on this thread only.
+        unsafe { gtk::gdk::ffi::gdk_window_set_invalidate_handler(window.to_glib_none().0, region.is_some().then_some(all_of_it)) };
+    }
     if *shape.borrow() == region {
         // (a tab that was shown meanwhile is on top)
         if let (Some(_), Some(w)) = (region, view.window()) {
@@ -63,7 +67,20 @@ pub fn clip(chrome: &wry::WebView, shape: &Shape, open: Option<(u32, [u32; 4])>)
         w.raise();
     }
     shape.replace(region);
-    view.queue_draw();
+    // (all of the window: when a panel closes, this is for the last time)
+    view.toplevel().unwrap_or(view.upcast()).queue_draw();
+}
+
+/// While a panel is open, the window is always drawn anew as a whole. Where the page is drawn by the
+/// graphics card, GTK puts it in the wrong place if only a part of the window is drawn: too low by
+/// what is missing under that part. The bare window showed around the panel then, until all was drawn
+/// again. That happened when only the toolbar's webview was drawn, like after a wrong master password.
+unsafe extern "C" fn all_of_it(window: *mut gtk::gdk::ffi::GdkWindow, part: *mut gtk::cairo::ffi::cairo_region_t) {
+    // SAFETY: GDK hands over its window and a region that may be changed in place.
+    unsafe {
+        let (width, height) = (gtk::gdk::ffi::gdk_window_get_width(window), gtk::gdk::ffi::gdk_window_get_height(window));
+        gtk::cairo::ffi::cairo_region_union_rectangle(part, &mut gtk::cairo::ffi::cairo_rectangle_int_t { x: 0, y: 0, width, height });
+    }
 }
 
 fn region(bar: i32, [x, y, w, h]: [i32; 4]) -> Region {

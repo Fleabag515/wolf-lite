@@ -517,7 +517,12 @@ impl From<Error> for Failure {
             Error::Protocol => ("protocol", "The password service gave an answer that makes no sense. Close LiteWolf and start it again.".into()),
             Error::Io(what) => ("io", format!("The vault can't be read or written: {what}")),
         };
-        Failure::new(kind, text)
+        let failure = Failure::new(kind, text);
+        match e {
+            // (the page counts down, see wlWait in api.js)
+            Error::WrongPassword { wait_seconds: s } | Error::Wait { seconds: s } => failure.with(json!({ "seconds": s })),
+            _ => failure,
+        }
     }
 }
 

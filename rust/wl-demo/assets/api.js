@@ -29,6 +29,19 @@
     if (r.error) throw Object.assign(new Error(r.error.text), r.error);
     return r;
   };
+  // Says in a form (`say`) what went wrong. After a wrong master password its field has the cursor
+  // again, and this lasts until the next try counts: the seconds are counted down meanwhile.
+  window.wlWait = async (e, form, say) => {
+    const seconds = e.more && e.more.seconds, end = performance.now() + seconds * 1000, field = form.querySelector('input[type=password]');
+    if (!seconds) return say(e.message);
+    if (field) { field.focus(); field.select(); }
+    for (let s = seconds; s > 0; s = Math.ceil((end - performance.now()) / 1000)) {
+      if (!form.isConnected) return;
+      say(e.message.replace(/\d+ seconds?/, s === 1 ? '1 second' : s + ' seconds'));
+      await new Promise((r) => setTimeout(r, Math.max(10, end - performance.now() - (s - 1) * 1000)));
+    }
+    if (form.isConnected) say(e.kind === 'wrong' ? 'That is not the master password.' : 'You can try again now.');
+  };
   // The recovery key that is in a file: the text file it was saved in, or a picture of its QR code.
   window.wlKeyFrom = async (file) => {
     if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(file.name)) return (await wlVault('find_key', { text: file.size > 100000 ? '' : await file.text() })).key;

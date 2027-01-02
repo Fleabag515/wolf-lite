@@ -99,6 +99,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             "/signup-login": '<form method=post action=/login><input name=user autocomplete=username><input name=pass type=password autocomplete=new-password><button>Sign up</button></form>',
             "/field": "<script>for (const k of ['keydown', 'keyup', 'keypress']) addEventListener(k, (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: k + ' ' + e.key })), true); addEventListener('focusout', (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: 'focusout' })), true)</script><div style='height:150px'></div>"
                       + FORM.replace("{to}", "/welcome").replace(" autofocus", "") + "<div style='height:3000px'></div>",
+            "/green": "<style>html { background: #206040 }</style><div style='height:200px'></div>" + FORM.replace("{to}", "/welcome").replace(" autofocus", ""),
             "/low": "<div style='height:560px'></div>" + form(),
             "/step1": '<form method=post action=/step2><input name=user autocomplete=username autofocus><button>Next</button></form>',
             "/step2": '<form method=post action=/welcome><input name=pass type=password autofocus><button>Log in</button></form>',
@@ -128,7 +129,7 @@ BANK, OTHER = site("localhost"), site("localhost")  # (another port is another o
 
 # ---------------------------------------------------------------- LiteWolf
 class LiteWolf:
-    def __init__(self, socket=None, file="export.csv"):
+    def __init__(self, socket=None, file="export.csv", drawn=False):
         self.dir = tempfile.mkdtemp(prefix="wl-pass-")
         for d in ("run", "data", "scripts/private", "home/Downloads"):
             os.makedirs(f"{self.dir}/{d}", 0o700)
@@ -140,6 +141,8 @@ class LiteWolf:
         self.env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_DATA_DIR": self.dir + "/data", "XDG_RUNTIME_DIR": self.dir + "/run", "HOME": self.dir + "/home", "XDG_CONFIG_HOME": self.dir + "/home/.config",
                      "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts", "WOLFLITE_TEST_FILL_WAIT": "700", "WOLFLITE_TEST_FILE": self.dir + "/" + file, "WOLFLITE_TEST_FOLDER": self.dir + "/folder", "WOLFLITE_TEST_BACKUP_WAIT": "1500", "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
                      "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"}
+        if drawn:  # (by the graphics card, or what stands in for it)
+            del self.env["WEBKIT_DISABLE_DMABUF_RENDERER"]
         if socket:
             self.env["WOLFLITE_TEST_VAULT"] = socket
         self.start()
@@ -848,6 +851,103 @@ def at_the_field(w, how):
     w.ask("delete", id=w.ask("list", filter="bella")["logins"][0]["id"])
 
 
+def wrong_then_right(w, how):
+    """A wrong master password at the field, in the key's menu and on LiteWolf's own pages. Here the page is
+    drawn as it usually is (the other parts switch that off), and has to stay in sight around the panel."""
+    box = "document.getElementById('fieldlist')"
+    front = lambda path: w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["url"].endswith(path))))
+    look = lambda at=box + ".querySelector('form')": json.loads(w.toolbar(f"const f = {at}; return JSON.stringify(f ? {{ says: f.querySelector('.pw-warn').textContent, off: f.querySelector('[type=submit]').disabled, text: f.querySelector('input').value, cursor: f.querySelector('input') === document.activeElement }} : {{}})"))
+
+    def around(what, seconds=0.5):
+        """Right of the panel, from the toolbar down, and at the very bottom there is nothing but the page; for so long."""
+        seen, end = set(), time.time() + seconds
+        while not seen or time.time() < end:
+            seen.add(subprocess.run(["import", "-window", "root", "-crop", f"500x400+700+{top + 8}", "+repage", "-depth", "8", "-format", "%k %[hex:p{0,0}]", "info:"], capture_output=True, text=True).stdout.strip()[:8])
+            seen.add(subprocess.run(["import", "-window", "root", "-crop", f"{width}x3+0+{height - 3}", "+repage", "-depth", "8", "-format", "%k %[hex:p{0,0}]", "info:"], capture_output=True, text=True).stdout.strip()[:8])
+        check(f"{how}: the page is in sight around it: {what}", seen == {"1 206040"}, seen)
+
+    def window():
+        wid = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], capture_output=True, text=True).stdout.split()[-1]
+        said = subprocess.run(["xdotool", "getwindowgeometry", "--shell", wid], capture_output=True, text=True).stdout
+        return [int(said.split(f"{k}=")[1].split()[0]) for k in ("WINDOW", "WIDTH", "HEIGHT")]
+
+    def opened():
+        w.toolbar("fieldRows()[0].click()")
+        return until(lambda: w.toolbar(f"return String({box}.querySelector('input') === document.activeElement && document.hasFocus())") == "true", 5)
+
+    w.ask("lock")
+    w.go(BANK + "/green")
+    top = int(float(w.toolbar("return chromeH()")))
+    wid, width, height = window()
+    front("/green")
+    time.sleep(0.5)
+    click(w, "user")
+    until(lambda: "Unlock to fill" in w.toolbar(f"return {box}.innerText"))
+    around("the row to unlock")
+    opened()
+    around("the panel to unlock")
+    for n, wait in ((1, 1), (2, 2), (3, 4)):
+        typed("not that one"), key("Return")
+        first = until(lambda: (lambda l: l.get("off") and "try again in" in l["says"] and l)(look()), 10) or look()
+        check(f"{how}: wrong password {n}: it says how long to wait, the button is off, the field is empty and has the cursor", first.get("off") and first["text"] == "" and first["cursor"], first)
+        if n == 3:
+            w.shot("unlock-wrong")
+            typed("x"), key("Return")
+            less = until(lambda: "in 2 seconds" in look()["says"], 4)
+            check(f"{how}: it counts down, and Enter does nothing meanwhile", less and look()["text"] == "x", look())
+            key("BackSpace")
+        around(f"after wrong password {n}", wait + 1.5)
+        last = until(lambda: (lambda l: not l["off"] and l)(look()), 8) or look()
+        check(f"{how}: then the message is plain and the button works", last["says"] == "That is not the master password." and not last["off"], last)
+    for (width, height), what in (((width + 60, height - 90), "the window has another size"), ((width, height), "and the one before")):
+        subprocess.run(["xdotool", "windowsize", str(wid), str(width), str(height)], check=True)
+        time.sleep(0.8)
+        around(what)
+    w.toolbar(f"{box}.querySelector('input').focus()")
+    typed(MASTER), key("Return")
+    check(f"{how}: the right password opens it", until(lambda: "anna" in w.toolbar(f"return {box}.innerText"), 20))
+    around("the list of logins")
+    key("Escape")
+    until(lambda: w.toolbar(f"return {box}.hidden") == "true", 5)
+    around("closed with Escape")
+
+    front("/passwords")
+    w.ask("lock")
+    w.go(BANK + "/green")
+    front("/green")
+    time.sleep(0.5)
+    click(w, "user")
+    until(lambda: "Unlock to fill" in w.toolbar(f"return {box}.innerText"))
+    opened()
+    subprocess.run(["xdotool", "mousemove", "900", "700", "click", "1"], check=True)
+    check(f"{how}: a click on the page closes the panel", until(lambda: w.toolbar(f"return {box}.hidden") == "true", 5))
+    around("closed with a click")
+
+    # The same in the other places
+    for where, form, run, ready in (("the key's menu", "document.querySelector('#menu form')", w.toolbar, lambda: w.panel()),
+                                    ("the passwords page", "document.querySelector('#view form')", w.page, lambda: (front("/passwords"), w.see("Your passwords are locked"))),
+                                    ("the import page", "document.querySelector('#pw form')", w.page, lambda: (w.own("/import"), w.see("Unlock your vault first")))):
+        ready()
+        said = json.loads(run(f"""const f = {form}, go = f.querySelector('[type=submit]'), seen = [], all = () => f.innerText;
+          f.querySelector('input').value = 'not that one'; f.requestSubmit();
+          for (let i = 0; i < 100 && !(seen.length && !go.disabled); i++) {{ await new Promise((r) => setTimeout(r, 50)); const t = (all().match(/in [0-9]+ second/) || [])[0]; if (t && go.disabled && !seen.includes(t)) seen.push(t); }}
+          const after = all(); f.querySelector('input').value = {json.dumps(MASTER)}; f.requestSubmit(); return JSON.stringify([seen, after])"""))
+        front("/passwords") if "page" not in where else None
+        open_ = until(lambda: w.ask("state").get("state") == "unlocked", 20)
+        check(f"{how}: {where}: it counts down there too, and the right password opens it", said[0] == ["in 1 second"] and "not the master password." in said[1] and "try again" not in said[1] and open_, said)
+        w.ask("lock")
+    w.close()
+
+
+def unlocking():
+    w = LiteWolf(drawn=True)
+    try:
+        first_use(w, "unlock")
+        wrong_then_right(w, "unlock")
+    finally:
+        w.end()
+
+
 def private(w, how):
     w.api("/api/window/private?url=" + quote(BANK + "/login", safe=""))
     told.clear()
@@ -1160,7 +1260,7 @@ def with_the_service():
         shutil.rmtree(d, ignore_errors=True)
 
 
-for part in (in_process, with_the_service)["--service" in sys.argv:]:
+for part in (unlocking,) if "--unlock" in sys.argv else (in_process, unlocking, with_the_service)[2 * ("--service" in sys.argv):]:
     try:
         part()
     except Exception as e:

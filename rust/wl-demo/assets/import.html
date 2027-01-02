@@ -117,7 +117,7 @@ function asking(kids, main, act) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     go.disabled = true;
-    try { await act(); } catch (e) { why.textContent = e.message; why.hidden = false; }
+    try { await act(); } catch (e) { await wlWait(e, f, (text) => { why.textContent = text; why.hidden = false; }); }
     go.disabled = false;
   };
   return f;

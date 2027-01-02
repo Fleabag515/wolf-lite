@@ -1456,7 +1456,7 @@ function pwForm(kids, main, act, others = []) {
     e.preventDefault();
     if (go.disabled) return;
     go.disabled = true;
-    try { await act(); } catch (e) { why.textContent = e.message; why.hidden = false; placeMenu(); placeUpd(); }
+    try { await act(); } catch (e) { await wlWait(e, f, (text) => { why.textContent = text; why.hidden = false; placeMenu(); placeUpd(); }); }
     go.disabled = false;
   };
   return f;
