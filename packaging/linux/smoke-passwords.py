@@ -1017,7 +1017,14 @@ def the_rest(w, how, recovery):
     w.shot(f"{how}-12-list")
     shop = w.ask("list", filter="shop")["logins"][0]["id"]
     w.ask("copy", id=shop)
-    clip = lambda: subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True, timeout=10).stdout if shutil.which("xclip") else None
+    def clip():
+        if not shutil.which("xclip"):
+            return None
+        try:
+            return subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True, timeout=3).stdout
+        except subprocess.TimeoutExpired:
+            return "no answer"  # (xclip waits for ever if the clipboard is cleared just while it asks)
+
     if clip() is not None:
         check(f"{how}: copied to the clipboard", clip() == "Made-Up-One")
         check(f"{how}: and off it after half a minute", until(lambda: clip() == "", 36))
