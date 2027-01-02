@@ -384,7 +384,12 @@
   // Not #player-ads itself: YouTube looks whether that box is hidden. What it holds is.
   var AD_RULES = [
     "ytd-ad-slot-renderer", "ytd-rich-item-renderer:has(ytd-ad-slot-renderer)",
-    "ytd-rich-section-renderer:has(ytd-ad-slot-renderer)", "ytd-in-feed-ad-layout-renderer",
+    "ytd-rich-section-renderer:has(ytd-ad-slot-renderer)",
+    // The same kinds of card outside such a slot (YouTube's own "Featured" promotions): no
+    // video has an advertiser's line or button.
+    "ytd-rich-item-renderer:has(feed-ad-metadata-view-model, ad-button-view-model, ad-button-group-view-model)",
+    "ytd-rich-section-renderer:has(feed-ad-metadata-view-model, ad-button-view-model, ad-button-group-view-model)",
+    "ytd-in-feed-ad-layout-renderer",
     "#masthead-ad", "ytd-banner-promo-renderer", "ytd-video-masthead-ad-v3-renderer", "ytd-statement-banner-renderer",
     "ytd-primetime-promo-renderer", "ytd-brand-video-singleton-renderer", "ytd-brand-video-shelf-renderer",
     "ytd-promoted-sparkles-web-renderer", "ytd-promoted-sparkles-text-search-renderer", "ytd-promoted-video-renderer",
@@ -410,6 +415,16 @@
     ".ytp-player-minimized .ytp-progress-bar-padding { height: 16px !important; }\n" +
     ".ytp-player-minimized .ytx-mini-button { display: none !important; }\n";
 
+  // Linux (WebKitGTK): what makes scrolling smoother there. The bar at the top blurs what is
+  // under it, 48 px wide, again in every frame: it is plain instead (it was 90 % opaque). And a
+  // card far out of view isn't drawn or laid out. Measured with js-tests/live/speed/compare.js
+  // without a graphics card: 63 ms a frame before, 39 ms with both.
+  var WEBKIT = WWW && !!window.WL_IPC;
+  var LIGHTER =
+    "#frosted-glass { backdrop-filter: none !important; background: var(--yt-sys-color-baseline--base-background, var(--yt-spec-base-background)) !important; }\n" +
+    // (Not for the card under the mouse or with the focus: its highlight reaches out of it.)
+    "ytd-rich-grid-renderer ytd-rich-item-renderer:not(:hover, :focus-within) { content-visibility: auto; contain-intrinsic-size: auto 320px auto 280px; }\n";
+
   var style = document.createElement("style");
   style.id = "wl-youtube";
 
@@ -430,6 +445,7 @@
         // One continuous grid instead of YouTube's fixed rows; fitGrid() sets the count.
         css += "ytd-rich-grid-row, ytd-rich-grid-row > #contents { display: contents !important; }\n";
       }
+      if (WEBKIT) css += LIGHTER;
       // While a click is being turned into a pop-out, hide the watch page / menu flashing by.
       css += "html[data-ytx-mini-pending] ytd-watch-flexy, html[data-ytx-queueing] ytd-popup-container { opacity: 0 !important; }\n";
       css += S.mini_controls ? MINI_CONTROLS : ".ytx-mini-button { display: none !important; }\n";
@@ -495,7 +511,10 @@
       "ytd-rich-grid-renderer { --ytd-rich-grid-items-per-row: " + n + " !important; }\n" +
       "ytd-rich-grid-renderer > #contents { box-sizing: border-box !important; width: " + n * (t + GAP) + "px !important;" +
       " max-width: none !important; margin-left: auto !important; margin-right: auto !important; }\n" +
-      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n" +
+      ITEMS + " { max-width: " + t + "px !important; " +
+      // (WEBKIT: the gap is inside the card, or the ring around a live channel's picture would be cut off)
+      (WEBKIT ? "box-sizing: content-box !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: " + GAP / 2 + "px !important; padding-right: " + GAP / 2 + "px !important; }\n"
+        : "margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n") +
       (z < 1 ? CARD_PARTS + " { zoom: " + z.toFixed(3) + " !important; }\n" : "");
     if (gridStyle.textContent !== css) gridStyle.textContent = css;
     if (!gridStyle.isConnected) document.documentElement.appendChild(gridStyle);

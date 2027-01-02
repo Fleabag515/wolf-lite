@@ -524,3 +524,18 @@ test("the volume curve is only applied on YouTube Music", () => {
   v.volume = 0.5;
   assert.strictEqual(v._v, 0.5);
 });
+
+test("promotions that look like ads are hidden outside an ad's place too", () => {
+  const css = page("https://www.youtube.com/").css();
+  assert.match(css, /ytd-rich-item-renderer:has\(feed-ad-metadata-view-model, ad-button-view-model/);
+});
+
+test("Linux only: no blur under the top bar, cards out of view aren't drawn, and the gap is inside the card", () => {
+  const linux = page("https://www.youtube.com/", null, 1300, { WL_IPC: true }), other = page("https://www.youtube.com/", null, 1300);
+  assert.match(linux.css(), /#frosted-glass \{ backdrop-filter: none/);
+  assert.match(linux.css(), /:not\(:hover, :focus-within\) \{ content-visibility: auto/);
+  assert.match(linux.gridCss(), /max-width: 320px !important; box-sizing: content-box !important; margin-left: 0 .*padding-left: 8px/);
+  assert.ok(!/content-visibility|frosted/.test(other.css()));
+  assert.match(other.gridCss(), /margin-left: 8px/);
+  assert.ok(!/frosted/.test(page("https://music.youtube.com/", null, 0, { WL_IPC: true }).css()));
+});
