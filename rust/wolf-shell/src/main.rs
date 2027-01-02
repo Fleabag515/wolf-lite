@@ -537,6 +537,7 @@ fn main() {
     let mut private = args.iter().any(|a| a == "--private");
     let asked = launch::asked(&args);
     let after_update = args.iter().any(|a| a == "--after-update");
+    let to_addons = args.iter().any(|a| a == wl_demo::TO_ADDONS);
     let named = |flag: &str| after(flag, 1).and_then(|n| wl_channel::Name::parse(n));
     let mut opened_from: u16 = after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(0);
     let mut opener_channel = named("--opener-channel");
@@ -571,7 +572,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         private_linux::keep_in_memory();
     }
-    if after_update && !private && !launch::the_replaced_one_ends() {
+    if after_update && !private && !launch::the_replaced_one_ends(to_addons) {
         could_not_start(&asked, &port::OLD_STAYS.into());
     }
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
@@ -624,6 +625,9 @@ fn main() {
 
     if let Some(url) = &asked.url {
         server.open_first(url);
+    }
+    if to_addons {
+        server.addons_first();
     }
 
     #[cfg(target_os = "linux")]

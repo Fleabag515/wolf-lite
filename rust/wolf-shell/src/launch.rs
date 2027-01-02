@@ -117,7 +117,8 @@ pub fn get_the_lock_later(server: wl_demo::ServerHandle, has_channel: bool) {
 
 /// After an update: waits until the LiteWolf that it replaced has ended. False if it doesn't.
 /// It may still answer, but nothing is to be handed over to it: that would end with it.
-pub fn the_replaced_one_ends() -> bool {
+/// `same`: it is no update, so the one that ends says that it is the same version.
+pub fn the_replaced_one_ends(same: bool) -> bool {
     // (another program on that port is nothing to wait for)
     #[cfg(target_os = "linux")]
     let its_port = port::older::port_in_use(is_litewolf);
@@ -141,7 +142,7 @@ pub fn the_replaced_one_ends() -> bool {
             return true;
         }
         // Somebody started the new version in the meantime. That one is not about to end.
-        if !ended && old.ask(&Command::Ping, Duration::from_secs(1)).is_ok_and(|a| a["wolflite"] == wl_demo::APP_VERSION) {
+        if !ended && !(same && since.elapsed() < Duration::from_secs(20)) && old.ask(&Command::Ping, Duration::from_secs(1)).is_ok_and(|a| a["wolflite"] == wl_demo::APP_VERSION) {
             return true;
         }
         if since.elapsed() >= Duration::from_secs(45) {

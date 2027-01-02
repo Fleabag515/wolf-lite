@@ -460,6 +460,10 @@ pub enum ShellCommand {
     Passwords,
 }
 
+/// With `--after-update`: it is no update, but the same LiteWolf that was started again for the
+/// add-ons, and shows their page.
+pub const TO_ADDONS: &str = "--to-addons";
+
 /// For so long the address a tab was sent to is shown, if nothing comes of it.
 const GOING_FOR: Duration = Duration::from_secs(20);
 
@@ -2405,6 +2409,17 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             }
         }
 
+        // Starts LiteWolf again, with the tabs that are open, and the Add-ons page in front.
+        "/api/addons/restart" => {
+            let Some(tx) = comps.shell_tx.clone() else { return json_err("this is done by the desktop app") };
+            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached(&exe, &["--after-update", TO_ADDONS])) {
+                return json_err(&format!("LiteWolf could not start itself again ({e}). Close it and open it again"));
+            }
+            comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
+            // (whoever asked hears of it before LiteWolf is gone)
+            json_ok(serde_json::json!({ "ok": true })).then(move || drop(tx.send(ShellCommand::Quit)))
+        }
+
         // Mozilla's catalogue: ?q=words, or without them some well-known ones.
         "/api/addons/search" => {
             let q = clean_text(query_get(&params, "q").unwrap_or(""), 100);
@@ -3390,6 +3405,18 @@ impl ServerHandle {
             let first = &mut self.first[0];
             first.2 = url.to_string();
             self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == first.1).for_each(|t| t.url = url.to_string());
+        }
+    }
+
+    /// The Add-ons page in front, in the place of a start page (see [`TO_ADDONS`]).
+    pub fn addons_first(&mut self) {
+        let url = self.comps.start_url.trim_end_matches("start").to_string() + "addons";
+        if self.first[0].2 != self.comps.start_url {
+            self.comps.open_tab(self.first[0].0, url);
+        } else {
+            let first = &mut self.first[0];
+            first.2 = url.clone();
+            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == first.1).for_each(|t| t.url = url.clone());
         }
     }
 

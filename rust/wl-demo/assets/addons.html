@@ -34,6 +34,10 @@
   .addon.off .pic, .addon.off .list-row-main { opacity: .55; }
   .addon .have { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); font-size: var(--fs-sm); color: var(--success); }
 
+  #try { margin-top: var(--space-6); }
+  .again { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-3); padding: var(--space-4); border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--text); }
+  .again .btn { flex: 0 0 auto; }
+
   .stores { margin-top: var(--space-4); font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-3); }
   .problem { padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-base); }
 
@@ -74,6 +78,10 @@
         </div>
         <label class="switch"><input type="checkbox" id="try-on" aria-label="Add-ons (experimental)"><span class="slider"></span></label>
       </div>
+    </div>
+    <div class="again" id="again" role="status" hidden>
+      <div><b>LiteWolf has to start again for that</b><div class="list-row-meta" id="again-text"></div></div>
+      <button class="btn" id="again-now">Start again now</button>
     </div>
   </section>
 
@@ -120,8 +128,16 @@ const people = (n) => n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0'
 let mine = [];
 $('try-on').onchange = async (e) => {
   const r = await api('/api/addons/try?on=' + (e.target.checked ? 1 : 0));
-  if (r.error) say(r.error);
-  else $('try-meta').textContent = r.restart ? 'This counts once LiteWolf is closed and started again.' : 'As it was.';
+  if (r.error) $('try-meta').textContent = r.error;
+  await loadMine();
+};
+$('again-now').onclick = async () => {
+  $('again-now').disabled = true;
+  $('again-text').textContent = 'One moment. Your tabs come back.';
+  const r = await api('/api/addons/restart');
+  if (!r.error) return;
+  $('again-text').textContent = r.error + '.';
+  $('again-now').disabled = false;
 };
 /* ------------------------------------------------------------ the ones you have */
 async function loadMine() {
@@ -131,6 +147,8 @@ async function loadMine() {
   $('unsupported').hidden = d.supported !== false || choice;
   $('try').hidden = !choice;
   if (choice) $('try-on').checked = d.try;
+  $('again').hidden = !choice || d.try === d.supported;
+  if (!$('again-now').disabled) $('again-text').textContent = d.try ? 'Your tabs come back, and then you can add some here.' : 'Until then, those you have go on working. Your tabs come back.';
   for (const id of ['lead', 'find', 'shop']) $(id).hidden = d.supported === false;
   $('mine').hidden = !mine.length;
   $('mine-list').replaceChildren(...mine.map((a) => {

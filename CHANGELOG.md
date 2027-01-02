@@ -15,7 +15,7 @@ versions are phase-based until the first release train starts.
 - Encrypted copies of your passwords: with the recovery key, one brings them back on any computer.
 - Backup sync: an encrypted copy saves itself to a folder you choose (a cloud drive, a USB stick, another disk), with a second folder for when the first isn't there.
 - Linux, from the .deb: a service with a system account of its own keeps the vault from your other programs.
-- Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part.
+- Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part. LiteWolf starts itself again for that, with your tabs.
 
 ### Changed
 - Split view: one click puts the tab you used before next to this one, or a new one. The half you click is in front, and a line over it says so.

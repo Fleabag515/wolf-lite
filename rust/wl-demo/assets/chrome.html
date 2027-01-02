@@ -1544,9 +1544,12 @@ async function loadAddons() {
   if (!d || JSON.stringify(d) === addonsJson) return;
   addonsJson = JSON.stringify(d);
   addons = d.addons;
-  $('getaddons').hidden = !d.supported;
+  // (Linux: they are a choice, which counts from the next start on)
+  const off = !d.supported && typeof d.try === 'boolean';
+  $('getaddons').hidden = !d.supported && !off;
+  $('getaddons').lastChild.textContent = !off ? 'Get add-ons' : d.try ? 'Start again\u2026' : 'Switch them on\u2026';
   document.body.classList.toggle('with-addons', addons.length > 0);
-  const chips = addons.filter(a => a.on).map(a => {
+  const chips = addons.filter(a => a.on && !off).map(a => {
     const c = document.createElement('div'), name = document.createElement('span');
     c.className = 'chip'; c.tabIndex = 0; c.setAttribute('role', 'button'); c.dataset.key = a.key; c.title = a.name;
     name.textContent = a.name;
@@ -1561,7 +1564,7 @@ async function loadAddons() {
   if (!chips.length) {
     const none = document.createElement('span');
     none.className = 'none';
-    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : d.try === false ? 'Switched off. They are still being tried out on Linux' : 'Only in LiteWolf for Windows so far';
+    none.textContent = d.supported ? 'None yet. The ones made for Firefox work here' : off ? d.try ? 'LiteWolf has to start again for them' : 'Switched off' : 'Only in LiteWolf for Windows so far';
     chips.push(none);
   }
   $('addons').replaceChildren(...chips);
