@@ -145,7 +145,7 @@ On Windows it also looks up the names of sites over an encrypted connection, so 
 
 <img src="docs/media/split.jpg" width="900" alt="Split view: the Rust website on the left and a Wikipedia article on the right">
 
-Two tabs side by side, from the split button in the toolbar. Click it again to go back to one page.
+Two tabs side by side, from the split button in the toolbar: this one, and the one you used before it, or a new one if there is no other. The half you click is the one in front: the address bar is for it, and a line over it says so. Click the button again to go back to one page.
 
 ### YouTube without ads
 

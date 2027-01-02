@@ -30,7 +30,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, FocusChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
     FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler,
 };
@@ -271,6 +271,17 @@ pub fn install(
         if let Err(e) = core.add_SourceChanged(&source, &mut token) {
             eprintln!("LiteWolf: address changes: {e}");
         }
+    }
+}
+
+/// Calls this when the page gets the keyboard, as with a click into it.
+pub fn when_entered(webview: &wry::WebView, entered: impl Fn() + 'static) {
+    let got = FocusChangedEventHandler::create(Box::new(move |_, _| {
+        entered();
+        Ok(())
+    }));
+    if let Err(e) = unsafe { webview.controller().add_GotFocus(&got, &mut EventRegistrationToken::default()) } {
+        eprintln!("LiteWolf: clicks in split view: {e}");
     }
 }
 

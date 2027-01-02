@@ -376,9 +376,9 @@ pub enum ShellCommand {
     CloseTab { tab_id: u64 },
     /// Navigate `tab_id`'s webview to `url`.
     NavigateTab { tab_id: u64, url: String },
-    /// Split view: show `left` and `right` side-by-side; `right: None`
-    /// returns to a single visible tab (SearchBrowser-parity feature).
-    SplitLayout { left: u64, right: Option<u64> },
+    /// Split view: `left` and `right` next to each other, one of them in front (the toolbar and the
+    /// keys are for that one). `right: None`: only `left`, which is in front.
+    SplitLayout { left: u64, right: Option<u64>, front: u64 },
     /// The tab goes from one of LiteWolf's pages to a website, or back. Sent by the shell itself.
     Backdrop { tab_id: u64, url: String },
     /// Again, after it has stopped.
@@ -463,6 +463,35 @@ pub enum ShellCommand {
 /// For so long the address a tab was sent to is shown, if nothing comes of it.
 const GOING_FOR: Duration = Duration::from_secs(20);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Half {
+    Left,
+    Right,
+}
+
+/// Two tabs next to each other in a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Halves {
+    left: u64,
+    right: u64,
+    /// The one of them that was in front last.
+    front: u64,
+}
+impl Halves {
+    fn of(&self, tab: u64) -> Option<Half> {
+        match tab {
+            t if t == self.left => Some(Half::Left),
+            t if t == self.right => Some(Half::Right),
+            _ => None,
+        }
+    }
+    /// The one next to this one.
+    fn beside(&self, tab: u64) -> u64 {
+        if tab == self.left { self.right } else { self.left }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TabInfo {
     pub id: u64,
@@ -471,9 +500,8 @@ pub struct TabInfo {
     pub url: String,
     pub title: String,
     pub active: bool,
-    /// True while this tab occupies the right split pane.
-    #[serde(default)]
-    pub split: bool,
+    /// The half of the window it has in split view.
+    pub split: Option<Half>,
     /// Brought back from last time and not looked at yet: it has no page loaded, and the
     /// shell has no webview for it, until you switch to it.
     pub asleep: bool,
@@ -500,7 +528,7 @@ pub struct TabInfo {
 
 impl TabInfo {
     fn start_page(id: u64, win: u64, start_url: &str) -> TabInfo {
-        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
+        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: None, asleep: false, title_url: String::new(), playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
     }
     /// The address to show, copy, bookmark and come back to: the video in YouTube's small
     /// player, or else the page.
@@ -640,8 +668,10 @@ pub struct Components {
     /// Per-tab secrets handed only to that tab's own page scripts. A web page
     /// cannot guess another tab's token, so it cannot act on another tab.
     pub tab_tokens: Mutex<std::collections::HashMap<u64, String>>,
-    /// For each window in split view, the tab in its right pane.
-    split_with: Mutex<std::collections::HashMap<u64, u64>>,
+    /// For each window in split view, the two tabs in it. (Locked after `tabs`, never before.)
+    split_with: Mutex<std::collections::HashMap<u64, Halves>>,
+    /// The tabs that were in front, the last one at the end.
+    recent: Mutex<Vec<u64>>,
     /// Names this run on the tabs that are dragged, so that a window of another one (a
     /// private window) leaves them alone. Any page a tab is dragged over can see it.
     run: String,
@@ -773,7 +803,7 @@ impl Components {
             // (a file from before there were several windows only says which one was in front)
             let front = (t.front || again.active == Some(i)) && !open.iter().any(|o| o.win == win && o.active);
             let site_icon = tab_icon::TabIcon::remembered(&t.url, &t.icon);
-            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
+            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: None, asleep: !front, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
         }
         for win in 1..=windows.len().max(1) as u64 {
             if !open.iter().any(|t| t.win == win && t.active) {
@@ -794,6 +824,7 @@ impl Components {
             tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
             split_with: Default::default(),
+            recent: Default::default(),
             run: random_name(),
             windows: Mutex::new((1..=windows.len().max(1) as u64).map(|w| (w, 0)).collect()),
             next_window: std::sync::atomic::AtomicU64::new(windows.len().max(1) as u64 + 1),
@@ -953,7 +984,7 @@ impl Components {
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None, there: ready.is_some(), going_to: None, going_since: None, icon: None, site_icon: Default::default() });
+            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: None, asleep: ready.is_none(), title_url: String::new(), playing: None, there: ready.is_some(), going_to: None, going_since: None, icon: None, site_icon: Default::default() });
         }
         self.show_tab(id);
         id
@@ -1013,17 +1044,96 @@ impl Components {
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
             (t.win, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
         };
-        let Some(url) = asleep else {
-            self.tell(win, ShellCommand::ActivateTab { tab_id: id });
-            return;
-        };
-        self.tell(win, ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
-        // In split view a tab that is made now takes the left pane; re-assert the layout
-        // so the right pane stays visible (FIFO after NewTab).
-        let right = self.split_with.lock().unwrap().get(&win).copied();
-        if let Some(right) = right.filter(|r| *r != id) {
-            self.tell(win, ShellCommand::SplitLayout { left: id, right: Some(right) });
+        let (halves, others) = self.halves_now(win);
+        let made = asleep.is_some();
+        self.tell(win, match asleep {
+            Some(url) => ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) },
+            None => ShellCommand::ActivateTab { tab_id: id },
+        });
+        // (One that is made now fills the window at first.)
+        if let Some(h) = halves.filter(|_| made || others) {
+            self.tell(win, ShellCommand::SplitLayout { left: h.left, right: Some(h.right), front: h.front });
         }
+    }
+
+    /// The two halves of a window in split view, now that maybe another tab is in front: that one
+    /// takes the half that was in front before it. And whether they are other tabs than before.
+    fn halves_now(&self, win: u64) -> (Option<Halves>, bool) {
+        let mut tabs = self.tabs.lock().unwrap();
+        let mut split = self.split_with.lock().unwrap();
+        let before = split.get(&win).copied();
+        if let Some(front) = tabs.iter().find(|t| t.win == win && t.active).map(|t| t.id) {
+            let mut recent = self.recent.lock().unwrap();
+            recent.retain(|r| *r != front && tabs.iter().any(|t| t.id == *r));
+            recent.push(front);
+            if let Some(h) = split.get_mut(&win) {
+                match h.of(front) {
+                    Some(_) => {}
+                    None if h.front == h.right => h.right = front,
+                    None => h.left = front,
+                }
+                h.front = front;
+            }
+        }
+        let now = split.get(&win).copied();
+        tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.split = now.and_then(|h| h.of(t.id)));
+        (now, now.map(|h| (h.left, h.right)) != before.map(|h| (h.left, h.right)))
+    }
+
+    /// Puts a tab in front of its window. Gives that window.
+    fn activate(&self, id: u64) -> Option<u64> {
+        let win = {
+            let mut tabs = self.tabs.lock().unwrap();
+            // An unknown id (a tab that just closed, say) would leave no tab active and the window blank.
+            let win = tabs.iter().find(|t| t.id == id)?.win;
+            tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = t.id == id);
+            win
+        };
+        self.show_tab(id);
+        Some(win)
+    }
+
+    /// Split view on or off. `beside`: the tab that comes next to the one in front (or that leaves
+    /// it). None: the one that was in front before it, or a new one if there is no other.
+    fn split(&self, win: u64, beside: Option<u64>) -> Option<Option<u64>> {
+        let front = self.active_in(win)?;
+        let now = self.split_with.lock().unwrap().get(&win).copied();
+        if let Some(h) = now {
+            if beside.is_none_or(|b| h.of(b).is_some()) {
+                self.split_with.lock().unwrap().remove(&win);
+                self.halves_now(win);
+                self.tell(win, ShellCommand::SplitLayout { left: front, right: None, front });
+                return Some(None);
+            }
+        }
+        let other = beside.or_else(|| {
+            let tabs = self.tabs.lock().unwrap();
+            let here: Vec<u64> = tabs.iter().filter(|t| t.win == win).map(|t| t.id).collect();
+            let at = here.iter().position(|t| *t == front)?;
+            self.recent.lock().unwrap().iter().rev().chain(here.get(at + 1)).chain(here[..at].last()).copied().find(|t| *t != front && here.contains(t))
+        });
+        let Some(other) = other else {
+            // (the new one takes the right half, which nobody has yet)
+            self.split_with.lock().unwrap().insert(win, Halves { left: front, right: 0, front: 0 });
+            return Some(Some(self.open_tab(win, self.start_url.clone())));
+        };
+        if other == front || !self.tabs.lock().unwrap().iter().any(|t| t.id == other && t.win == win) {
+            return None;
+        }
+        let h = match now {
+            Some(h) if h.front == h.right => Halves { left: other, ..h },
+            Some(h) => Halves { right: other, ..h },
+            None => Halves { left: front, right: other, front },
+        };
+        self.split_with.lock().unwrap().insert(win, h);
+        self.halves_now(win);
+        // A tab that is still asleep has to be loaded before it can be shown.
+        if self.tabs.lock().unwrap().iter().any(|t| t.id == other && t.asleep) {
+            self.show_tab(other);
+        } else {
+            self.tell(win, ShellCommand::SplitLayout { left: h.left, right: Some(h.right), front });
+        }
+        Some(Some(other))
     }
 
     /// Opens saved tabs again in a window, one of them in front. The others wait, not loaded,
@@ -1043,7 +1153,7 @@ impl Components {
                 let old_place = (n == 1).then(|| tabs.iter().enumerate().filter(|(_, x)| x.win == win).nth(t.at).map(|(i, _)| i)).flatten();
                 let at = old_place.unwrap_or(tabs.len());
                 let site_icon = tab_icon::TabIcon::remembered(&t.url, &t.icon);
-                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
+                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: None, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
             }
         }
         if let Some(id) = show {
@@ -1057,6 +1167,8 @@ impl Components {
         self.tab_tokens.lock().unwrap().remove(&id);
         self.blocked.lock().unwrap().remove(&id);
         let mut activate: Option<u64> = None;
+        // Split view ends with either of its tabs, and the other one stays.
+        let beside = self.split_with.lock().unwrap().values().find(|h| h.of(id).is_some()).map(|h| h.beside(id));
         let win = {
             let mut tabs = self.tabs.lock().unwrap();
             let i = tabs.iter().position(|t| t.id == id)?;
@@ -1071,34 +1183,24 @@ impl Components {
             if closed.active {
                 let mut others: Vec<&mut TabInfo> = tabs.iter_mut().filter(|t| t.win == win).collect();
                 let last = others.len().wrapping_sub(1);
-                if let Some(next) = others.get_mut(at.min(last)) {
+                let at = others.iter().position(|t| Some(t.id) == beside).unwrap_or(at.min(last));
+                if let Some(next) = others.get_mut(at) {
                     next.active = true;
                     activate = Some(next.id);
                 }
             }
             win
         };
-        // Split view ends with either of its tabs, also if the one shown next is the other.
-        let split_ended = {
-            let mut tabs = self.tabs.lock().unwrap(); // (always before split_with)
-            let mut sp = self.split_with.lock().unwrap();
-            let right = sp.get(&win).copied();
-            let ended = right.is_some() && (right == Some(id) || right == activate);
-            if ended {
-                sp.remove(&win);
-            }
-            let right = sp.get(&win).copied();
-            tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.split = right == Some(t.id));
-            ended
-        };
+        if beside.is_some() {
+            self.split_with.lock().unwrap().remove(&win);
+            self.halves_now(win);
+        }
         self.tell(win, ShellCommand::CloseTab { tab_id: id });
         if let Some(a) = activate {
             self.show_tab(a);
         }
-        if split_ended {
-            if let Some(left) = activate.or_else(|| self.active_in(win)) {
-                self.tell(win, ShellCommand::SplitLayout { left, right: None });
-            }
+        if let Some(front) = beside.and_then(|_| activate.or_else(|| self.active_in(win))) {
+            self.tell(win, ShellCommand::SplitLayout { left: front, right: None, front });
         }
         activate
     }
@@ -1120,7 +1222,7 @@ impl Components {
             let (from, url, title, site_icon, new) = (tabs[i].win, tabs[i].address(), tabs[i].title.clone(), tabs[i].site_icon.clone(), self.new_tab_id());
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
             let at = place(&tabs);
-            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
+            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: None, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
             (from, new)
         };
         self.show_tab(new);
@@ -2255,37 +2357,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         "/api/tabs/activate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            // Activating the split tab swaps panes: the previous active tab
-            // takes the right pane so one tab never fills both.
-            let mut swap: Option<ShellCommand> = None;
-            let there;
-            {
-                let mut tabs = comps.tabs.lock().unwrap();
-                // An unknown id (a tab that just closed, say) would leave no tab active and the window blank.
-                let Some(of) = tabs.iter().find(|t| t.id == id).map(|t| t.win) else {
-                    drop(tabs);
-                    return json_err("no such tab");
-                };
-                there = of;
-                let prev = tabs.iter().find(|t| t.win == of && t.active).map(|t| t.id);
-                let mut sp = comps.split_with.lock().unwrap();
-                if sp.get(&of) == Some(&id) {
-                    let right = prev.filter(|p| *p != id);
-                    match right {
-                        Some(p) => sp.insert(of, p),
-                        None => sp.remove(&of),
-                    };
-                    swap = Some(ShellCommand::SplitLayout { left: id, right });
-                }
-                for t in tabs.iter_mut().filter(|t| t.win == of) {
-                    t.active = t.id == id;
-                    t.split = sp.get(&of) == Some(&t.id);
-                }
-            }
-            comps.show_tab(id);
-            if let Some(cmd) = swap {
-                comps.tell(there, cmd);
-            }
+            let Some(there) = comps.activate(id) else { return json_err("no such tab") };
             // (a tab in another window, chosen among the suggestions)
             if there != win {
                 comps.tell(there, ShellCommand::WindowFront);
@@ -2476,40 +2548,14 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }))
         }
 
-        // Split view toggle (SearchBrowser parity): ?tab_id=N splits the
-        // window with N in the right pane; calling again with the split tab
-        // (or any tab already split) returns to single view.
+        // Split view on or off: see `split`. ?id=TAB: with that one.
         "/api/tabs/split" => {
-            let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let mut result = serde_json::json!({ "ok": false });
-            let mut layout: Option<ShellCommand> = None;
-            let there = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map_or(win, |t| t.win);
-            {
-                let mut tabs = comps.tabs.lock().unwrap();
-                let active = tabs.iter().find(|t| t.win == there && t.active).map(|t| t.id);
-                let mut sp = comps.split_with.lock().unwrap();
-                if tabs.iter().filter(|t| t.win == there).count() >= 2 && tabs.iter().any(|t| t.id == id) {
-                    if sp.get(&there) == Some(&id) {
-                        sp.remove(&there); // turning split off
-                    } else if Some(id) != active {
-                        sp.insert(there, id);
-                    }
-                    let right = sp.get(&there).copied();
-                    layout = active.map(|left| ShellCommand::SplitLayout { left, right });
-                    result = serde_json::json!({ "ok": true, "split_with": right });
-                }
-                let right = sp.get(&there).copied();
-                tabs.iter_mut().filter(|t| t.win == there).for_each(|t| t.split = right == Some(t.id));
-            }
-            if let Some(cmd) = layout {
-                // A tab that is still asleep has to be loaded before it can be shown.
-                let asleep = comps.tabs.lock().unwrap().iter().any(|t| t.id == id && t.asleep && t.split);
-                if asleep {
-                    comps.show_tab(id);
-                }
-                comps.tell(there, cmd);
-            }
-            json_ok(result)
+            let id: Option<u64> = query_get(&params, "id").and_then(|v| v.parse().ok());
+            let there = id.and_then(|id| comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(|t| t.win)).unwrap_or(win);
+            json_ok(match comps.split(there, id) {
+                Some(beside) => serde_json::json!({ "ok": true, "split_with": beside }),
+                None => serde_json::json!({ "ok": false }),
+            })
         }
 
         "/api/tabs/navigate" => {
@@ -3399,6 +3445,14 @@ impl ServerHandle {
     pub fn open_in_new_tab(&self, win: u64, url: String) {
         if is_openable_url(&url) || self.comps.is_addon_page(&url) || self.comps.is_own_page(&url) {
             self.comps.open_tab(win, url);
+            self.comps.touch();
+        }
+    }
+    /// A half of split view was clicked: it comes to the front.
+    pub fn half_clicked(&self, tab_id: u64) {
+        let is_half = self.comps.split_with.lock().unwrap().values().any(|h| h.of(tab_id).is_some() && h.front != tab_id);
+        if is_half {
+            self.comps.activate(tab_id);
             self.comps.touch();
         }
     }
@@ -4481,7 +4535,18 @@ pub(crate) mod tests {
         // A tab from another window, chosen among the suggestions: that window comes forward.
         sent();
         get(port, "/api/tabs/activate?win=2&id=2");
-        assert_eq!(sent(), ["show 2", "WindowFront"]);
+        assert_eq!(sent(), ["show 2", "WindowFront"], "it is in one of the halves");
+
+        // (the halves, left and right)
+        let halves = |w: u64| ["left", "right"].map(|h| get(port, &format!("/api/tabs?win={w}"))["tabs"].as_array().unwrap().iter().find(|t| t["split"] == h).and_then(|t| t["id"].as_u64()));
+        assert_eq!(halves(1), [Some(2), Some(1)]);
+        server.half_clicked(1);
+        assert_eq!((tabs(port, 1), halves(1)), (vec!["1 127.0.0.1 (front)".into(), "2 a.test".into()], [Some(2), Some(1)]), "each stays in its place");
+        server.half_clicked(2);
+        get(port, "/api/tabs/split?win=1");
+        assert_eq!(halves(1), [None, None]);
+        get(port, "/api/tabs/split?win=1");
+        assert_eq!(halves(1), [Some(2), Some(1)], "with the one that was in front before");
 
         // Taking a tab along to a window of its own is not closing it.
         get(port, "/api/tabs/split?win=1&id=1");
@@ -4672,7 +4737,7 @@ pub(crate) mod tests {
                     ShellCommand::NewTab { tab_id, url, .. } => format!("load {tab_id} {url}"),
                     ShellCommand::ActivateTab { tab_id } => format!("show {tab_id}"),
                     ShellCommand::CloseTab { tab_id } => format!("close {tab_id}"),
-                    ShellCommand::SplitLayout { left, right } => format!("split {left} {right:?}"),
+                    ShellCommand::SplitLayout { left, right, front } => format!("split {left} {right:?} front {front}"),
                     c => format!("{c:?}"),
                 })
                 .collect()
@@ -4782,7 +4847,7 @@ pub(crate) mod tests {
         assert_eq!(sent(), ["load 4 https://c.test/", "show 3", "show 4"]);
         // So does putting one in the right half of split view.
         get(port, "/api/tabs/split?id=2");
-        assert_eq!(sent(), ["load 2 https://a.test/", "split 4 Some(2)"]);
+        assert_eq!(sent(), ["load 2 https://a.test/", "split 4 Some(2) front 4"]);
         get(port, "/api/tabs/split?id=2");
         sent();
 

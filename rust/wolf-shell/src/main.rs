@@ -1120,7 +1120,7 @@ impl Win {
             spare_due: Instant::now() + Duration::from_secs(2),
             spare_until: Instant::now() + READY_FOR,
             server,
-            split_right: None,
+            halves: None,
             active: first,
             chrome_h: CHROME_HEIGHT + if marks { MARKS_HEIGHT } else { 0 },
             dim,
@@ -1320,6 +1320,8 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         };
         tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), icon, move || settles.tab_settled(id));
         blocking::install(&webview, state.server.blocker());
+        let server = state.server.clone();
+        tab_events::when_entered(&webview, move || server.half_clicked(id));
         passwords_windows::hear_logins(&webview, state.id, id);
     }
     #[cfg(target_os = "linux")]
@@ -1351,6 +1353,15 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         passwords_linux::listen(&webview, win, false);
         passwords_linux::hear_logins(&webview, id);
         blocking_linux::install(&webview);
+        {
+            use gtk::prelude::*;
+            use wry::WebViewExtUnix;
+            let server = state.server.clone();
+            webview.webview().connect_button_press_event(move |_, _| {
+                server.half_clicked(id);
+                gtk::glib::Propagation::Proceed
+            });
+        }
         // (Not `with_url`: there wry lets one page load at a time, over all tabs. The others wait
         // until it has finished, and for good if its tab is closed before that.)
         webview.load_url(url)?;
@@ -1633,9 +1644,9 @@ struct ShellState {
     spare_due: Instant,
     spare_until: Instant,
     server: wl_demo::ServerHandle,
-    /// Tab id shown in the right split pane, if split view is on.
-    split_right: Option<u64>,
-    /// The active (left pane / single-view) tab.
+    /// The tabs in the left and the right half, if split view is on.
+    halves: Option<(u64, u64)>,
+    /// The tab in front: the toolbar and the keys are for this one.
     active: u64,
     /// Chrome webview height in logical px.
     chrome_h: u32,
@@ -1680,6 +1691,25 @@ struct ShellState {
     addon: Option<addons_linux::Window>,
     #[cfg(target_os = "linux")]
     addon_closed: Option<(String, std::time::Instant)>,
+}
+
+/// Between the two halves of split view, in logical px.
+const GAP: u32 = 4;
+
+impl ShellState {
+    /// Can this tab be seen (as far as no page is fullscreen)?
+    fn shows(&self, tab: u64) -> bool {
+        tab == self.active || self.halves.is_some_and(|(l, r)| (l == self.active || r == self.active) && (l == tab || r == tab))
+    }
+
+    /// Where a tab's page is, and how wide, in a window of this width (all in physical px). One that
+    /// is out of sight lies where the one in front would be without split view, or in its left half.
+    fn across(&self, tab: u64, width: u32, scale: f64) -> (u32, u32) {
+        let Some((_, right)) = self.halves else { return (0, width) };
+        let left = width.saturating_sub((GAP as f64 * scale).round() as u32) / 2;
+        let from = width - left;
+        if tab == right { (from, left) } else { (0, left) }
+    }
 }
 
 /// An add-on's little window under the toolbar.
@@ -1771,7 +1801,7 @@ fn handle_command(
                 apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             }
             for e in tabs.values_mut() {
-                e.show(e.id == tab_id || state.split_right == Some(e.id));
+                e.show(state.shows(e.id));
             }
             // On Linux a tab out of sight doesn't take on another size: it would still have the
             // one from before split view ended, or before the window grew.
@@ -1814,7 +1844,7 @@ fn handle_command(
             } else if !on && state.fullscreen == Some(tab_id) {
                 leave_fullscreen(window, chrome, tabs, state);
                 for e in tabs.values_mut() {
-                    e.show(e.id == state.active || state.split_right == Some(e.id));
+                    e.show(state.shows(e.id));
                 }
                 apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             }
@@ -1899,14 +1929,17 @@ fn handle_command(
             }
         }
 
-        wl_demo::ShellCommand::SplitLayout { left, right } => {
+        wl_demo::ShellCommand::SplitLayout { left, right, front } => {
             leave_fullscreen(window, chrome, tabs, state);
-            state.split_right = right;
-            state.active = left;
+            state.halves = right.map(|r| (left, r));
+            state.active = front;
             for e in tabs.values_mut() {
-                e.show(Some(e.id) == right || e.id == left);
+                e.show(state.shows(e.id));
             }
             apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+            if let Some(e) = tabs.get(&front) {
+                let _ = e.webview.focus();
+            }
         }
 
         wl_demo::ShellCommand::Dim { level, media } => {
@@ -2196,18 +2229,9 @@ fn apply_layout(
     #[cfg(target_os = "linux")]
     overlay_linux::clip(chrome, &state.shape, state.overlay.map(|panel| (state.chrome_h, panel)));
     let height = size.height.saturating_sub(chrome_px);
-    let (left_w, right_w) = match state.split_right {
-        Some(_) => (size.width / 2, size.width - size.width / 2),
-        None => (size.width, 0),
-    };
     for e in tabs.values() {
-        let (x, w) = if state.split_right == Some(e.id) {
-            (left_w as i32, right_w)
-        } else {
-            // the active tab takes the left pane; hidden tabs park there too
-            (0, left_w)
-        };
-        place(&state.container, &e.webview, x, chrome_px as i32, w, height, scale);
+        let (x, w) = state.across(e.id, size.width, scale);
+        place(&state.container, &e.webview, x as i32, chrome_px as i32, w, height, scale);
     }
     #[cfg(windows)]
     if let Some(a) = &state.addon {

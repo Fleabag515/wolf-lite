@@ -18,6 +18,7 @@ versions are phase-based until the first release train starts.
 - Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part.
 
 ### Changed
+- Split view: one click puts the tab you used before next to this one, or a new one. The half you click is in front, and a line over it says so.
 - WolfLite is now called LiteWolf. The update brings all you had along: bookmarks, tabs, settings, history, add-ons and the sites you are signed in to. Shortcuts and a pinned icon go on working.
 - What drops down from the toolbar lies over the page, which keeps its size.
 - SponsorBlock skips only sponsors unless you choose more.

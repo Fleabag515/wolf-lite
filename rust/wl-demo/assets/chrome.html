@@ -49,6 +49,7 @@
   .tab.active .tab-title { font-weight: var(--fw-medium); }
   .tab-split { display: none; width: 16px; height: 16px; flex: 0 0 auto; place-items: center; color: var(--accent); }
   .tab.split .tab-split { display: grid; }
+  .tab.left-half .tab-split { transform: scaleX(-1); }
   .tab.split { color: var(--text); }
   .tab.split .tab-in, .tab.split:hover .tab-in { background: var(--accent-soft); }
   .tab-close { width: 20px; height: 20px; min-width: 0; padding: 0; flex: 0 0 auto; border-radius: var(--radius-sm);
@@ -219,6 +220,12 @@
   .upd-bar i { display: block; width: 0; height: 100%; border-radius: 2px; background: var(--accent-solid); transition: width var(--dur) var(--ease); }
   .upd-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
+  /* split view: over the half that is in front */
+  #half { display: none; position: fixed; z-index: 5; top: 81px; width: calc(50% - 2px); height: 3px; background: var(--accent-solid); pointer-events: none; }
+  #half.left, #half.right { display: block; }
+  #half.right { right: 0; }
+  .marks-open #half { top: 115px; }
+
   /* passwords: the panel under the key, and the offer to save one */
   #passoffer { z-index: 41; }
   .pw { padding: 10px; display: grid; gap: 10px; }
@@ -278,6 +285,7 @@
     </div>
   </div>
 
+  <div id="half"></div>
   <div id="bar">
     <button class="btn-icon" id="back" title="Back" aria-label="Back"><svg class="icon"><use href="/icons.svg#back"/></svg></button>
     <button class="btn-icon" id="fwd" title="Forward" aria-label="Forward"><svg class="icon"><use href="/icons.svg#forward"/></svg></button>
@@ -507,7 +515,7 @@ function makeTab(t) {
   el.setAttribute('role', 'tab');
   el.tabIndex = 0;
   el.innerHTML = `<div class="tab-in"><span class="tab-fav"></span><span class="tab-title"></span>
-    <span class="tab-split" title="Open in the right split pane">${icon('split-right')}</span>
+    <span class="tab-split">${icon('split-right')}</span>
     <button class="tab-close" tabindex="-1" title="Close tab (Ctrl+W)" aria-label="Close tab">${icon('close-sm')}</button></div>`;
   return el;
 }
@@ -528,9 +536,10 @@ function renderTabs() {
     const title = t.title && t.title !== 'New Tab' ? t.title : (isInternal(t.url) ? 'New Tab' : t.url);
     const titleEl = el.querySelector('.tab-title');
     if (titleEl.textContent !== title) titleEl.textContent = title;
-    el.title = title + (t.split ? '\nRight split pane' : '') + (t.asleep ? '\nLoads when you open it' : '');
+    el.title = title + (t.split ? `\nIn the ${t.split} half` : '') + (t.asleep ? '\nLoads when you open it' : '');
     el.classList.toggle('active', t.active);
-    el.classList.toggle('split', t.split);
+    el.classList.toggle('split', !!t.split);
+    el.classList.toggle('left-half', t.split === 'left');
     el.classList.toggle('asleep', t.asleep);
     el.setAttribute('aria-selected', t.active);
     setFav(el, t);
@@ -696,10 +705,11 @@ function show(d) {
     setSecurity(a.url, !!to || !a.there && !isInternal(a.url));
     updateStar(a.url, news);
   }
-  const sp = tabs.some(t => t.split);
+  const sp = tabs.some(t => t.split), half = a && a.split;
+  $('half').className = half || '';   // (a line over the half that the toolbar is for)
   $('splitbtn').classList.toggle('is-on', sp);
   $('splitbtn').setAttribute('aria-pressed', sp);
-  $('splitbtn').title = sp ? 'Exit split view' : (tabs.length > 1 ? 'Split view' : 'Split view (open a second tab first)');
+  $('splitbtn').title = sp ? 'Only the tab in front' : 'Two tabs next to each other';
   showDim(d.dim);
   showPop(d.popup);
   showUpd(d.update);
@@ -1000,12 +1010,8 @@ function openPage(path) {
 $('historybtn').onclick = () => openPage('/history');
 $('setbtn').onclick = () => openPage('/settings');
 
-/* split view (SearchBrowser parity) */
-$('splitbtn').onclick = () => {
-  const sp = tabs.find(t => t.split);
-  const target = sp ? sp.id : (tabs.find(t => !t.active) || {}).id;
-  if (target) api('/api/tabs/split?id=' + target);
-};
+/* split view: with the tab you used before this one, or a new one */
+$('splitbtn').onclick = () => api('/api/tabs/split');
 
 /* ----------------------------------------------------------- bookmarks */
 let marks = [], marksRev = -1, marksOn = !!window.WL_BAR;

@@ -225,7 +225,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None, there: true, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
+        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: None, asleep: false, title_url: String::new(), playing: None, there: true, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()
