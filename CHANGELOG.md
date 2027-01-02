@@ -28,6 +28,10 @@ versions are phase-based until the first release train starts.
 - A site without an icon shows the wolf.
 - The light and dark looks are called BriteWolf and NiteWolf. On Linux, "System" now follows a dark desktop, also when it changes.
 
+### Fixed
+- Linux with an NVIDIA card: videos that stayed black at 0:00 play. The card was asked for a kind of decoding it doesn't have.
+- Linux: a video in full screen covers the whole screen, without the toolbar, and goes on playing afterwards.
+
 ## [0.4.3] — 2026-12-31
 
 ### Added
