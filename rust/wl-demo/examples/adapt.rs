@@ -1,4 +1,4 @@
-//! What WolfLite makes of an add-on, without the browser:
+//! What LiteWolf makes of an add-on, without the browser:
 //!   cargo run -p wl-demo --example adapt -- some.xpi folder
 //!   cargo run -p wl-demo --example adapt -- firefox:ublock-origin folder      (from Mozilla)
 //!   cargo run -p wl-demo --example adapt -- chrome:<its 32 letters> folder    (from the Chrome Web Store)

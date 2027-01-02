@@ -1,6 +1,6 @@
 #!/bin/bash
-# Headless test of how WolfLite's processes find and ask each other (rust/wl-channel): a second
-# start, private windows, one that takes the place of another, and a WolfLite that was killed,
+# Headless test of how LiteWolf's processes find and ask each other (rust/wl-channel): a second
+# start, private windows, one that takes the place of another, and a LiteWolf that was killed,
 # is busy, hangs, was started from another environment, or can't have a lock or a socket, and
 # what a start does if other programs have the ports of an older version. And
 # whether a version that an update installed is kept or replaced by the one before.
@@ -40,7 +40,7 @@ stop() { kill -9 $PID 2>/dev/null; wait $PID 2>/dev/null; }
 # the message may not listen to the keyboard yet when it is on the screen.)
 close_message() {
   for _ in $(seq 1 30); do
-    xdotool search --name "^WolfLite can't start" windowfocus key Escape 2>/dev/null
+    xdotool search --name "^LiteWolf can't start" windowfocus key Escape 2>/dev/null
     until_ok 1 ended "$1" && return 0
   done
   return 1
@@ -117,7 +117,7 @@ hard() {
   check "print dialog: it is open" until_ok 60 shown '^Print'
   timeout 20 "$BIN" "http://127.0.0.1:$WEBPORT/later.html" > "$T/second.log" 2>&1
   check "print dialog: a start ends well" [ $? = 0 ]
-  check "print dialog: and says nothing of an error" bash -c "! grep -q \"WolfLite can't\" '$T/second.log'"
+  check "print dialog: and says nothing of an error" bash -c "! grep -q \"LiteWolf can't\" '$T/second.log'"
   check "print dialog: its address has a tab" until_ok 10 has "$P" /api/tabs later.html
   check "print dialog: it is still open" shown '^Print'
   for _ in $(seq 1 15); do
@@ -142,7 +142,7 @@ hard() {
   until_ok 80 bash -c "ss -ltnpH | grep -q 'pid=$ALONE,'"; Q=$(port_of $ALONE)
   start; until_ok 80 wolflite_on "$P" || { bad "it does not run next to a private window"; cat "$T/log"; }
   check "private window from before: a bookmark made in it" has "$Q" "/api/bookmarks/add?title=Before&url=https%3A%2F%2Fbefore.invalid%2F" '"ok":true'
-  check "private window from before: is there in the WolfLite that was started since" has "$P" "/api/bookmarks/check?url=https%3A%2F%2Fbefore.invalid%2F" '"bookmarked":true'
+  check "private window from before: is there in the LiteWolf that was started since" has "$P" "/api/bookmarks/check?url=https%3A%2F%2Fbefore.invalid%2F" '"bookmarked":true'
   kill -9 $ALONE; wait $ALONE 2>/dev/null
 
   # One that hangs, and ends only when the next start has waited for a while
@@ -156,12 +156,12 @@ hard() {
 }
 
 # Where there can be no lock, or no socket, there still are no two on the same data
-# without anybody being told. (Not on 8090: one there is also found as an older WolfLite is, by
+# without anybody being told. (Not on 8090: one there is also found as an older LiteWolf is, by
 # its port, and that would hide what is missing.)
 odd() {
   local P=$1 LOCK=$WOLFLITE_DATA_DIR/running.lock NAME D SECOND A Q
   stop; rm -rf "$SOCKETS"
-  # The socket goes before the lock does: else the next WolfLite may lose its own.
+  # The socket goes before the lock does: else the next LiteWolf may lose its own.
   strace -D -f -y -e trace=unlink,unlinkat,close -o "$T/trace" "$BIN" --private-window > "$T/log" 2>&1 & PID=$!
   local gone='unlink.*wolflite-[0-9a-f]*\.sock".* = 0' free='close([0-9]*<[^>]*running\.lock>'
   check "a private window with nothing else running lets go of both" until_ok 60 bash -c "grep -q '$gone' '$T/trace' && grep -q '$free' '$T/trace'"
@@ -179,8 +179,8 @@ odd() {
   check "no socket: it runs" until_ok 80 wolflite_on "$P"
   check "no socket: and says so" grep -q "no channel for other windows" "$T/log"
   "$BIN" "https://unreachable.invalid/" > "$T/second.log" 2>&1 & SECOND=$!
-  check "no socket: a second start says that it is open already" until_ok 60 shown "^WolfLite can't start"
-  check "no socket: and to close it" grep -q "Close the WolfLite that is open" "$T/second.log"
+  check "no socket: a second start says that it is open already" until_ok 60 shown "^LiteWolf can't start"
+  check "no socket: and to close it" grep -q "Close the LiteWolf that is open" "$T/second.log"
   close_message $SECOND; kill $SECOND 2>/dev/null; wait $SECOND
   check "no socket: it ends with an error" [ $? = 1 ]
   check "no socket: the first still runs" wolflite_on "$P"
@@ -188,7 +188,7 @@ odd() {
   curl -s "http://127.0.0.1:$P/api/window/private?tor=0" > /dev/null; until_ok 40 one_private; A=$(privates)
   until_ok 40 bash -c "ss -ltnpH | grep -q 'pid=$A,'"; Q=$(port_of "$A")
   until_ok 40 has "$Q" /api/tabs '"id"'
-  check "no socket: a private window says that a bookmark can't be kept" has "$Q" "/api/bookmarks/add?title=Lost&url=https%3A%2F%2Flost.invalid%2F" '"error":"The other WolfLite'
+  check "no socket: a private window says that a bookmark can't be kept" has "$Q" "/api/bookmarks/add?title=Lost&url=https%3A%2F%2Flost.invalid%2F" '"error":"The other LiteWolf'
   curl -s "http://127.0.0.1:$P/api/bookmarks/add?title=Mine&url=https%3A%2F%2Fmine.invalid%2F" > /dev/null
   check "no socket: and does not show it either" has "$Q" "/api/bookmarks/check?url=https%3A%2F%2Flost.invalid%2F" '"bookmarked":false'
   curl -s "http://127.0.0.1:$Q/api/window/close" > /dev/null; until_ok 20 no_private
@@ -198,7 +198,7 @@ odd() {
   printf 'starts=0\nfrom=0.0.1\nto=9.9.9\n' > "$WOLFLITE_DATA_DIR/update-pending"
   start; until_ok 80 wolflite_on "$P"
   "$BIN" "https://unreachable.invalid/" > "$T/second.log" 2>&1 & SECOND=$!
-  until_ok 60 shown "^WolfLite can't start"
+  until_ok 60 shown "^LiteWolf can't start"
   check "no socket: a start that can't reach a new version does not count against it" grep -qx starts=1 "$WOLFLITE_DATA_DIR/update-pending"
   kill -9 $SECOND; wait $SECOND 2>/dev/null
   check "no socket: the new version closes" close "$P"
@@ -238,7 +238,7 @@ updated() {
   kept() { cmp -s "$NEW" "$BIN" && [ -e "$BIN.old" ] && [ -e "$MARK" ]; }
   proven() { cmp -s "$NEW" "$BIN" && [ ! -e "$BIN.old" ] && [ ! -e "$MARK" ]; }
   counted() { grep -qx "starts=$1" "$MARK" 2>/dev/null; }
-  # As a WolfLite that has the lock, and does not answer
+  # As a LiteWolf that has the lock, and does not answer
   hold() {
     python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); print("held",flush=True); time.sleep(600)' "$WOLFLITE_DATA_DIR/running.lock" > "$T/hold" & HOLD=$!
     OTHER="$OTHER $HOLD"; until_ok 20 grep -q held "$T/hold"
@@ -286,7 +286,7 @@ updated() {
   rm -f "$T/previous"; cp -f "$NEW" "$BIN"; install_it; hold
   for i in 1 2; do
     start
-    check "can't start, $i: it says so" until_ok 60 shown "^WolfLite can't start"
+    check "can't start, $i: it says so" until_ok 60 shown "^LiteWolf can't start"
     check "can't start, $i: that counts" counted $i
     stop
   done
@@ -297,7 +297,7 @@ updated() {
   # ... because the version before the update does not end
   rm -f "$T/previous"; cp -f "$NEW" "$BIN"; install_it
   start --after-update
-  check "the old one never ends: a message says so" until_ok 160 shown "^WolfLite can't start"
+  check "the old one never ends: a message says so" until_ok 160 shown "^LiteWolf can't start"
   check "the old one never ends: the previous version is still there" kept
   check "the old one never ends: the message is about that" grep -q "from before the update is still open" "$T/log"
   stop; let_go
@@ -328,11 +328,11 @@ updated() {
   stop; kill -9 $FIRST 2>/dev/null; wait $FIRST 2>/dev/null
 }
 
-# Other programs have the ports of an older WolfLite, and never say a word: no start may even ask.
+# Other programs have the ports of an older LiteWolf, and never say a word: no start may even ask.
 neighbours() {
   local P=$1 SILENT
-  # (with another WolfLite about, it is right to ask)
-  pgrep -u "$(id -u)" '^wolf-shell' > /dev/null && { echo "SKIPPED: silent neighbours: this user runs another WolfLite"; return; }
+  # (with another LiteWolf about, it is right to ask)
+  pgrep -u "$(id -u)" '^wolf-shell' > /dev/null && { echo "SKIPPED: silent neighbours: this user runs another LiteWolf"; return; }
   python3 -u -c '
 import socket, threading
 def one(s, port):
@@ -347,7 +347,7 @@ for b in both: threading.Thread(target=one, args=b).start()' > "$T/silent.log" 2
     check "silent neighbours: it runs ($how)" until_ok 100 wolflite_on "$P"
     # (or has one been started since?)
     if grep -q asked "$T/silent.log" && pgrep -u "$(id -u)" '^wolf-shell' | grep -qvx $PID; then
-      echo "SKIPPED: silent neighbours ($how): this user runs another WolfLite now"; close "$P"; stop; break
+      echo "SKIPPED: silent neighbours ($how): this user runs another LiteWolf now"; close "$P"; stop; break
     fi
     check "silent neighbours: and did not ask them ($how)" bash -c "! grep -q asked '$T/silent.log'"
     check "silent neighbours: it closes ($how)" close "$P"
@@ -363,7 +363,7 @@ neighbours 8391
 WOLFLITE_TEST_HTTP=8090
 
 if [ -n "$OLD" ]; then
-  # An older WolfLite, which has a port and no channel, runs when this one is started. (The other
+  # An older LiteWolf, which has a port and no channel, runs when this one is started. (The other
   # way the older one finds nothing, and runs next to it: see docs/HANDOFF.md.)
   WOLFLITE_TEST_HTTP=8391
   "$OLD" > "$T/log" 2>&1 & PID=$!; OLDER=$PID
@@ -384,7 +384,7 @@ if [ -n "$OLD" ]; then
   check "after an update: and then runs" until_ok 40 wolflite_on 8391
   check "it closes" close 8391
 else
-  echo "SKIPPED: everything with an older WolfLite (none was given as the second argument)"
+  echo "SKIPPED: everything with an older LiteWolf (none was given as the second argument)"
 fi
 
 # It is started once more while the first is still on its way to its first window, which takes

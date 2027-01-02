@@ -30,7 +30,7 @@ struct State {
     /// When it last opened one, and when it last sent the tab somewhere.
     opened: Option<Instant>,
     went: Option<Instant>,
-    /// WolfLite itself is about to send the tab somewhere: you typed an address, say.
+    /// LiteWolf itself is about to send the tab somewhere: you typed an address, say.
     expected: Option<Instant>,
     /// (The first page of a tab always is.)
     begun: bool,
@@ -41,7 +41,7 @@ struct State {
     instead: Option<String>,
     /// A window that opens in a moment, unless ... : the page, and its address.
     waiting: Option<(String, String)>,
-    /// Linux: when WolfLite last ran a script in the page, which to WebKit is like a click.
+    /// Linux: when LiteWolf last ran a script in the page, which to WebKit is like a click.
     #[cfg(target_os = "linux")]
     ran: Option<Instant>,
     /// When something was last blocked.
@@ -102,7 +102,7 @@ impl Guard {
     pub fn ran(&self) {
         self.s.borrow_mut().ran = Some(Instant::now());
     }
-    /// The engine takes something for a click. Can it only be a script of WolfLite's?
+    /// The engine takes something for a click. Can it only be a script of LiteWolf's?
     #[cfg(target_os = "linux")]
     pub fn only_ours(&self) -> bool {
         let s = self.s.borrow();
@@ -157,7 +157,7 @@ impl Guard {
         }
     }
 
-    /// WolfLite sends the tab to `url` next, for you.
+    /// LiteWolf sends the tab to `url` next, for you.
     pub fn expect(&self, url: &str) {
         let mut s = self.s.borrow_mut();
         #[cfg(not(target_os = "linux"))]

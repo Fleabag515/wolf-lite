@@ -1,4 +1,4 @@
-# WolfLite — Full Project Handoff
+# LiteWolf — Full Project Handoff
 
 Written for the next engineer/agent picking this up cold. Everything needed to
 continue is here: the vision, the hard constraints, what exists, what's
@@ -6,7 +6,7 @@ measured, what's broken, and what to do next. Companion docs: [PLAN.md](PLAN.md)
 (technical plan + CI debug trail), [BRAND.md](BRAND.md) (identity),
 [../README.md](../README.md) (public face).
 
-Date: 2026-11-30 · Repo: **github.com/Fleabag515/wolf-lite** (main, pushed) ·
+Date: 2026-11-30 · Repo: **github.com/Fleabag515/litewolf** (main, pushed) ·
 Source-pipeline repo: **github.com/Fleabag515/wolflite-source**
 
 ---
@@ -39,11 +39,11 @@ Source-pipeline repo: **github.com/Fleabag515/wolflite-source**
 
 ## 1. The vision (read this first)
 
-WolfLite is a **frontier browser** — a commercial-quality, high-end product
+LiteWolf is a **frontier browser** — a commercial-quality, high-end product
 that the user explicitly frames as a **multi-million-dollar venture**. Not a
 hobby fork. The bar:
 
-- **Insanely tiny.** WolfLite 161.0-1 already ships 84 MB tar.xz (−18%),
+- **Insanely tiny.** LiteWolf 161.0-1 already ships 84 MB tar.xz (−18%),
   107 MB AppImage / 111 MB deb+rpm (−25%) vs LibreWolf 161.0-1. Keep pushing:
   PGO+LTO, component trimming, en-US-only packaging, and eventually a Rust
   component architecture that shrinks the Gecko footprint itself.
@@ -62,7 +62,7 @@ hobby fork. The bar:
   "demo with buttons". The user rejected exactly that once; the standard is
   "a million dollar project", sleek, done — not a checkpoint.
 
-The brand is locked: **WolfLite** (docs/BRAND.md), own artwork
+The brand is locked: **LiteWolf** (docs/BRAND.md), own artwork
 (docs/brand/wolf-mark.svg), full Mozilla-trademark-clean rebrand, MPL-2.0,
 NOTICE file present.
 
@@ -139,11 +139,11 @@ BY-NC-SA 4.0) and already appears in About + footers.
 
 - **48 workspace tests green**; clippy clean; perf lane release-only in CI
   (`.github/workflows/rust.yml`, wolf-shell excluded on Linux — GTK deps).
-- **First real WolfLite browser build measured** (CI run 46298366766,
+- **First real LiteWolf browser build measured** (CI run 46298366766,
   Linux): tar.xz **84 MB (−18%)**, AppImage **107 MB (−25%)**, deb/rpm
   **111 MB (−25%)** vs LibreWolf 161.0-1. When comparing publicly you MUST
-  label that the baseline bundles ~100 locales while WolfLite ships en-US
-  only — that packaging choice is itself a WolfLite feature.
+  label that the baseline bundles ~100 locales while LiteWolf ships en-US
+  only — that packaging choice is itself a LiteWolf feature.
 - **wolf-shell v3 = real browser chrome** (commit 4263395): undecorated
   tao window; chrome webview draws tab strip (per-tab ✕, ＋ new-tab, live
   titles), window controls **in line with the tabs**, toolbar (URL pill with
@@ -167,7 +167,7 @@ BY-NC-SA 4.0) and already appears in About + footers.
 ### Run it locally (Windows machine)
 
 ```powershell
-cd wolf-lite\rust
+cd litewolf\rust
 cargo run -p wl-demo --release      # component server, http://127.0.0.1:8080
 cargo run -p wolf-shell --release   # native window; component server on 8090
 cargo test --workspace              # 48 tests
@@ -287,7 +287,7 @@ C: has ~7 GB — treat C: as tight).
 - Ports: wl-demo standalone 8080; on Windows wolf-shell's embedded server 8090
   (another one if that is taken, kept in `port.json`: see wolf-shell/src/port.rs).
   On Linux wolf-shell opens **no** port: see 8a.
-  WolfLite's own processes (a second start, private windows) ask each other over a
+  LiteWolf's own processes (a second start, private windows) ask each other over a
   Unix socket or named pipe instead, one per data folder: see rust/wl-channel.
 - bsys6 env contract: `VERSION`, `TARGET`, `WORKDIR`, `SOURCE_URL` (tarball
   with top dir `librewolf-$VERSION/`), `SIGNING_KEY` (empty string ok),
@@ -296,9 +296,28 @@ C: has ~7 GB — treat C: as tight).
   mozconfig layers append to `assets/mozconfig.new` (`mozconfig.my` layering
   is unimplemented upstream).
 
+## The old name: WolfLite, up to 0.4.3
+
+The data folder is renamed as a whole at the first start of 0.4.4 and a link stays under the old
+name (`rust/wl-demo/src/place.rs` says why); if that can't be done, the old one goes on being used.
+These keep the old name on purpose, because something outside this version goes by it:
+
+- `wolflite-...` as the name of sockets and pipes and the answer `{"wolflite": VERSION}` (wl-channel): a
+  0.4.3 that is open has to understand a start of this one, and the other way round.
+- `wolflite-update-v1` and `wolflite-notes-v1`, which are signed, and the product `wolf-shell` in `latest.json`:
+  the updater of 0.4.3 checks them. So do `wolflite-private-N` folders and the labels `wolflite-vault ...`
+  inside vault files.
+- `wolflite-shim.js` and its neighbors in the folders of add-ons that are in place already.
+- Linux: `/usr/bin/wolf-shell` (a link; the updater of 0.4.3 starts it), a hidden `wolflite.desktop`, and
+  `wolf-shell` as GTK's name of the program: WebKit's own folders and the window class go by it.
+  It can't be `litewolf`, or WebKit would use `~/.local/share/litewolf`, which is the data folder.
+- Windows: a program that updated itself is still `WolfLite.exe` in `Programs\WolfLite`, and its entry in Settings
+  > Apps has the key `WolfLite`; what you see of it says LiteWolf.
+- Environment variables (`WOLFLITE_...`), and what is about the Firefox-based edition and its repository.
+
 ## 8a. Linux: no network port
 
-WolfLite's own pages come from `wolf://localhost/...`, a scheme that is answered in the
+LiteWolf's own pages come from `wolf://localhost/...`, a scheme that is answered in the
 process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `gate` in
 `wl-demo/src/lib.rs`). Windows is unchanged and still has its port.
 
@@ -307,7 +326,7 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   a webview to exist, so the toolbar is made without an address, then the scheme is
   registered, then the toolbar is loaded.
 - **Keeping websites out** doesn't rely on that alone. A tab goes to an own page only from
-  another own page, or because WolfLite sends it there (`may_go`, `send_to`); /api/ can't be
+  another own page, or because LiteWolf sends it there (`may_go`, `send_to`); /api/ can't be
   gone to at all. Every /api/ request needs both a known tab or toolbar whose page is an
   own one, and the key that is new with every start and written into the pages. Pages send it
   with `wlAsk()` (`assets/api.js`): use that, a plain `fetch` is refused. The only exception
@@ -319,7 +338,7 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   the data folder says that it is done). After that, and when typed or imported, an address such
   as `http://127.0.0.1:8090/about` belongs to whatever program is there. What own pages kept in localStorage starts anew once. `port.json` is only read.
 - **Together with an earlier version** (0.4.2 and before, which has a port and no channel):
-  it is found by its port, looked up in /proc/net/tcp and then asked (only if a WolfLite can
+  it is found by its port, looked up in /proc/net/tcp and then asked (only if a LiteWolf can
   have it: one runs by its program's name, or whoever listens has the web engine loaded), so a start of the new one
   hands over to it, and after an update the new one waits until that port is let go of. The
   other way round can't work: an earlier version that is started while this one runs finds no
@@ -329,41 +348,44 @@ process (`wolf-shell/src/scheme_linux.rs`, rules in `wl-demo/src/own.rs` and `ga
   so and ends, instead of starting another one with the same data. The same if it could not make
   its socket: it keeps the lock and runs.
 - **Where files can't be locked** (some network drives), somebody who listens on the socket is the
-  sign that one runs. Without a socket either, WolfLite runs and says in its log that a second
+  sign that one runs. Without a socket either, LiteWolf runs and says in its log that a second
   one would not be noticed.
 - **One that is busy**: a second start needs no word from the thread of the window (the print
-  dialog keeps it busy); the address waits for it. Only a WolfLite that is closing says nothing,
+  dialog keeps it busy); the address waits for it. Only a LiteWolf that is closing says nothing,
   and the second start then waits for the lock and runs itself; what it had said yes to before,
   it still opens, and stays for it. (Not on Windows: there the window
-  has to answer within 8 seconds, or the second start says that WolfLite does not answer. See
+  has to answer within 8 seconds, or the second start says that LiteWolf does not answer. See
   `told` in wl-demo, and 8b.)
 - **Where the socket is** depends on XDG_RUNTIME_DIR, so the one that runs writes it into
   `running.socket`, next to the lock, and a second start and private windows look there first.
-- **Bookmarks from a private window** are made by the WolfLite that runs. If it has the lock and
+- **Bookmarks from a private window** are made by the LiteWolf that runs. If it has the lock and
   can't be reached, the private window says that the bookmark was not added; only when none runs
   does it write the file itself.
 - **Tor windows**: Tor's own program still listens on a port of 127.0.0.1 (SOCKS), as the web
-  engine has no other way to it. WolfLite itself doesn't.
+  engine has no other way to it. LiteWolf itself doesn't.
 
 **For tests only: `WOLFLITE_TEST_HTTP=PORT`** also answers over HTTP on 127.0.0.1:PORT, by
 the rules of the port on Windows, so that scripts can drive the app with curl. Private windows
 take any free port then (find it with `ss`). Any program on the computer can then control that
-WolfLite, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr, and neither
-`port.json` nor `WOLFLITE_PORT` switches it on. Don't set it for a WolfLite you use.
+LiteWolf, so it only works together with `WOLFLITE_DATA_DIR`, says so on stderr, and neither
+`port.json` nor `WOLFLITE_PORT` switches it on. Don't set it for a LiteWolf you use.
 
 | `packaging/linux/` | What it tests |
 |---|---|
 | `smoke.sh` | Starts, loads pages, screenshot |
-| `smoke-port.sh` | No process of WolfLite or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
-| `smoke-channel.sh` | WolfLite's processes and each other; with a second argument also an earlier version |
+| `smoke-port.sh` | No process of LiteWolf or the engine listens, whoever has 8090; hand-over; one that hangs; the test hook can't be on by accident |
+| `smoke-channel.sh` | LiteWolf's processes and each other; with a second argument also an earlier version |
+| `smoke-rename.py` | The package of this version over that of 0.4.3 (as root, on a throw-away computer): only one is left, the data arrives |
 | `smoke-scheme.py` | Own pages work; some 90 ways for a website to get at them don't |
 | `smoke-passwords.py` | The vault in the real program, alone and with the service: made, locked, filled, saved, imported, moved, damaged; what no website gets |
 | `smoke-addons.py` | Add-ons, with the small one in `test-addon/`: its background, scripts in websites and frames, its window, what it keeps, what it and websites must not get at, and that nothing of it is there while the setting is off. (Not in the workflow yet.) |
 | `smoke-icons.py` | Tabs show the icon their page declares; no page can misuse that; nothing of private windows is left on disk or goes around Tor |
+| `smoke-look.py` | Light or dark like the desktop (a pretended portal, gsettings, the GTK theme's name), also when it changes; BriteWolf and NiteWolf |
+| `smoke-default.py` | The button that makes LiteWolf the default browser, in a throwaway home folder: what the page says, what is written, and that links and .html files then open in it |
 
 **Icons in tabs** (all systems): `wolf-shell/assets/icon.js` in the page says which one it declares, `wl-demo/src/tab_icon.rs` decides whether that address may be loaded, and `setFav` in `chrome.html` asks `/api/tabs/icon` for it and draws it; icons that hold up the toolbar for more than a moment are not loaded again for ten minutes, or, if it had to be replaced twice, those of all sites for an hour (`lookAtClock` there, `Watch` in `tab_icon.rs`). Linux: running `icon.js` as the page begins to load makes the page count as clicked from then on (`navigator.userActivation.hasBeenActive`; before, once it had loaded). WebKit does that for every script a browser runs in a page; there is no way to say otherwise, and adding the script to the page's own would have pop-up windows speak for the tab.
 
-- *Where an icon redirects to* only the web engine sees. For an encrypted site `loadPicture` in `chrome.html` allows nothing unencrypted on the way (a policy in the frame the picture is loaded in), and in a Tor window nothing but .onion. Not prevented: an unencrypted site's icon can lead to a device in your network or a program on this computer, and any site's to an https address there. The answer only becomes a picture in the tab, and WolfLite's own API refuses such requests, but the request is made. The same goes for a name that somebody has point to a private address.
+- *Where an icon redirects to* only the web engine sees. For an encrypted site `loadPicture` in `chrome.html` allows nothing unencrypted on the way (a policy in the frame the picture is loaded in), and in a Tor window nothing but .onion. Not prevented: an unencrypted site's icon can lead to a device in your network or a program on this computer, and any site's to an https address there. The answer only becomes a picture in the tab, and LiteWolf's own API refuses such requests, but the request is made. The same goes for a name that somebody has point to a private address.
 - *Cookies:* the toolbar loads icons, also those on somebody else's server, without the cookies of the tabs. Linux: `no_cookies` in `blocking_linux.rs`, none at all. Windows: the frame is `credentialless`, so it has a cookie jar of its own until the toolbar is loaded again; tried in Chromium 159, not in WebView2.
 - *Size:* there is no limit but 10 s of loading, so a site can have the toolbar take in as much as the connection brings in that time.
 - *To check on Windows, where none of this was ever run:* icons appear at all; an https site's icon that redirects to `http://` is not asked for; the requests for icons have no cookie that a tab was given (a tab's own requests do).
@@ -378,10 +400,10 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 
 | `packaging/windows/` | What it tests |
 |---|---|
-| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching WolfLite (also from an https website); the first window lies on the screen with all of it; no web engine; a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly, never gets done with that, or is closed meanwhile and started again; a lock that can not be opened; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
-| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing a newer one over an open WolfLite, also in 32-bit PowerShell and with a WolfLite that has another file name open; uninstalling. Port 8090 is taken meanwhile |
+| `smoke.ps1` | Starts; own pages, also as the engine shows them; a page in a tab, its title, and page scripts reaching LiteWolf (also from an https website); the first window lies on the screen with all of it; no web engine; a second start through the pipe; a private window; killed and started again; 8090 or `WOLFLITE_PORT` taken; one that hangs; one that starts slowly, never gets done with that, or is closed meanwhile and started again; a lock that can not be opened; one without a pipe; with `-OtherUser` also a second Windows user; add-ons kept out of own pages; no process stays behind |
+| `test-install.ps1` | The README's installer line, against a pretend release on this computer; installing a newer one over an open LiteWolf, also in 32-bit PowerShell and with a LiteWolf that has another file name open; uninstalling. Port 8090 is taken meanwhile |
 
-- Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a WolfLite that can't start shows a
+- Without `WOLFLITE_HIDDEN=1` (which needs `WOLFLITE_PORT`) a LiteWolf that can't start shows a
   message and waits for somebody to close it. An automatic test has to expect that.
 - `WOLFLITE_SLOW_START=SECONDS` puts off the first window, for tests. It only works together with
   `WOLFLITE_PORT`.
@@ -394,18 +416,18 @@ files and pictures of the desktop are the artifact `windows-smoke`, also when a 
 - **One that hangs**: a second start says so and ends, whether all of it hangs (as on Linux) or
   only its window (on Linux that counts as busy, and the address waits). For the second,
   `/api/window/start` asks the window first, like the channel does (`is_staying`): the port is
-  still tried when the channel gave no answer. While the event loop has never run, WolfLite is
+  still tried when the channel gave no answer. While the event loop has never run, LiteWolf is
   still starting, for a minute at most: then what is asked for is accepted, and opens when the
   window is there (Linux does the same). A test that makes a window hang has to wait for that
   loop first (`Wait-Loop`).
-- **What was accepted opens.** A window that is closed waits until everything WolfLite has said
+- **What was accepted opens.** A window that is closed waits until everything LiteWolf has said
   yes to has reached it (`Promise` in `wl-demo`; Linux too). If that is for this window, it stays.
-- **A lock that can't be opened** (`running.lock`): WolfLite runs all the same, and takes the lock
+- **A lock that can't be opened** (`running.lock`): LiteWolf runs all the same, and takes the lock
   as soon as it can. Without the lock, a program of this user that has the port and doesn't
-  answer counts as a WolfLite that hangs.
+  answer counts as a LiteWolf that hangs.
 - **More than one Windows user** shares the ports of 127.0.0.1. A start hands over by the port only
   to a program of the same user (`is_this_users` in `port.rs`), and else takes another port.
-- **What a WolfLite leaves behind** is seen by a job object that the test puts itself in: every
+- **What a LiteWolf leaves behind** is seen by a job object that the test puts itself in: every
   process that is started from then on belongs to it, whatever its name and its parent.
 - Not covered: sound and video, real websites beyond example.com, add-ons from the catalogues,
   Tor windows, updating itself, more than one screen or a scaled one, Windows 10 (the runner is
@@ -441,7 +463,7 @@ windows. Packages are used as they are (Windows changes them: `adapt.rs`).
 
 - **Who may do what** is decided in `addons_linux/calls.rs`, by the line a message came in on. Each
   line exists only in one script world; no website has one.
-- **Answers and events** go to a script by the promise it has open at WolfLite (`poll`): the engine
+- **Answers and events** go to a script by the promise it has open at LiteWolf (`poll`): the engine
   has no other way to talk to one frame.
 - **Of two script worlds in a page**, either can have its script run first. Don't rely on an order.
 - **Missing:** the drop-down an add-on shows in a website (`frame-src`, `img-src`) where the site's

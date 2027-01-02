@@ -1,7 +1,7 @@
-//! How WolfLite's processes on one computer talk to each other, without a network port: a Unix
+//! How LiteWolf's processes on one computer talk to each other, without a network port: a Unix
 //! socket on Linux, a named pipe on Windows, open to this user only.
 //!
-//! Which WolfLite is meant follows from its data folder ([`Which`]). The one that runs holds a
+//! Which LiteWolf is meant follows from its data folder ([`Which`]). The one that runs holds a
 //! lock on a file in that folder; the system lets go of it when the process ends, however it
 //! ends. So a socket that a crash left behind is known to be stale, and is replaced.
 //!
@@ -12,7 +12,7 @@
 //! {"v":1,"ok":true,"answer":{"wolflite":"0.4.1"}}      or {"v":1,"ok":false,"error":"..."}
 //! ```
 //!
-//! [`Command`] is all that can be asked. This is not a way to WolfLite's own API: what is on
+//! [`Command`] is all that can be asked. This is not a way to LiteWolf's own API: what is on
 //! your computer (history, settings, ...) can't be read or changed through it.
 
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ mod os;
 mod os;
 
 const VERSION: u64 = 1;
-/// The longest line, either way. (It once was 64 KiB: a WolfLite of then says no to more.)
+/// The longest line, either way. (It once was 64 KiB: a LiteWolf of then says no to more.)
 const LONGEST: usize = 1024 * 1024;
 /// What is said to a longer one.
 const TOO_LONG: &str = "too long";
@@ -39,20 +39,20 @@ const TOO_LONG: &str = "too long";
 const AT_ONCE: usize = 16;
 /// How long somebody who connects may take to say what they want, and to hear the answer.
 const TO_ASK: Duration = Duration::from_secs(5);
-/// A WolfLite that runs may be starting or closing: it gets this long to be reached and to answer.
+/// A LiteWolf that runs may be starting or closing: it gets this long to be reached and to answer.
 const TO_ANSWER: Duration = Duration::from_secs(10);
 /// Another program that has the lock's file open for itself alone lets go of it soon.
 const TO_LET_GO: Duration = Duration::from_secs(2);
 /// ... and if it ends just then, its lock comes free a moment after its connections are gone.
 const TO_END: Duration = Duration::from_secs(1);
 
-/// All that one WolfLite can ask another.
+/// All that one LiteWolf can ask another.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum Command {
     /// Who are you?
     Ping,
-    /// WolfLite was started once more: open this address, or a window.
+    /// LiteWolf was started once more: open this address, or a window.
     Open {
         #[serde(default)]
         url: Option<String>,
@@ -116,7 +116,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The WolfLite of a data folder, whether it runs or not. A copy that was asked to use one
+/// The LiteWolf of a data folder, whether it runs or not. A copy that was asked to use one
 /// certain port (`port`) is another one, also with the same data folder.
 pub struct Which {
     pub name: Name,
@@ -137,7 +137,7 @@ impl Which {
     fn lock(&self) -> io::Result<Option<Lock>> {
         // (The file stays: deleting it would let two have a lock, on two files of that name.)
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.lock);
-        // (A lock doesn't need more than reading. WolfLite may once have been started with `sudo`,
+        // (A lock doesn't need more than reading. LiteWolf may once have been started with `sudo`,
         // and then the file is root's.)
         let f = f.or_else(|e| if e.kind() == io::ErrorKind::PermissionDenied { std::fs::File::open(&self.lock).map_err(|_| e) } else { Err(e) })?;
         match f.try_lock() {
@@ -168,7 +168,7 @@ impl Which {
         Some(self.with_lock(lock))
     }
 
-    /// Starting WolfLite: be the one that runs, or have the one that does so do this.
+    /// Starting LiteWolf: be the one that runs, or have the one that does so do this.
     pub fn enter(&self, wanted: &Command) -> Entered {
         self.enter_within(wanted, TO_ANSWER)
     }
@@ -206,7 +206,7 @@ impl Which {
                         Ok(l) => return self.run(None, Some(Listener(l)), Some(format!("no lock, only a channel: {no_lock}"))),
                         // Another start was faster: that one is asked.
                         Err(e) if e.kind() == io::ErrorKind::AddrInUse => nobody = false,
-                        Err(e) => return self.run(None, None, Some(format!("no lock and no channel, so a second WolfLite would not be noticed: {no_lock}; {e}"))),
+                        Err(e) => return self.run(None, None, Some(format!("no lock and no channel, so a second LiteWolf would not be noticed: {no_lock}; {e}"))),
                     }
                 }
             }
@@ -246,13 +246,13 @@ impl Which {
     }
 }
 
-/// No other WolfLite starts for this data folder while it is held.
+/// No other LiteWolf starts for this data folder while it is held.
 struct Lock {
     _file: std::fs::File,
 }
 
-/// What the WolfLite that runs has. It is let go of in the order of the fields, and that has to
-/// be this one: with the lock gone first, the next WolfLite could be listening already when the
+/// What the LiteWolf that runs has. It is let go of in the order of the fields, and that has to
+/// be this one: with the lock gone first, the next LiteWolf could be listening already when the
 /// socket is removed. It would lose its own, and nobody could reach it.
 pub struct Held {
     listener: Option<Listener>,
@@ -262,7 +262,7 @@ impl Held {
     pub fn has_lock(&self) -> bool {
         self.lock.is_some()
     }
-    /// This WolfLite runs from here on. The system lets go of the lock when the process has ended.
+    /// This LiteWolf runs from here on. The system lets go of the lock when the process has ended.
     pub fn until_the_end(self) -> Option<Listener> {
         std::mem::forget(self.lock);
         self.listener
@@ -302,7 +302,7 @@ impl std::fmt::Display for Failed {
     }
 }
 
-/// Asks the WolfLite that listens there.
+/// Asks the LiteWolf that listens there.
 pub fn ask(name: &Name, wanted: &Command, patience: Duration) -> Result<Value, Failed> {
     ask_at(name, None, wanted, patience)
 }
@@ -359,7 +359,7 @@ fn read_line(s: &mut os::Stream, patience: Duration) -> io::Result<Vec<u8>> {
 fn understand(line: &[u8]) -> Result<Command, String> {
     let v: Value = serde_json::from_slice(line).map_err(|_| "not JSON")?;
     if v["v"].as_u64() != Some(VERSION) {
-        return Err(format!("this WolfLite speaks version {VERSION}"));
+        return Err(format!("this LiteWolf speaks version {VERSION}"));
     }
     // (without repeating what was sent)
     serde_json::from_value(v).map_err(|_| "no such command".into())
@@ -431,7 +431,7 @@ pub struct Serving {
     closer: os::Closer,
 }
 impl Serving {
-    /// WolfLite is closing. Who asks something from now on hears nothing, and tries again.
+    /// LiteWolf is closing. Who asks something from now on hears nothing, and tries again.
     pub fn stop(&self) {
         if !self.over.swap(true, Ordering::SeqCst) {
             self.closer.close();

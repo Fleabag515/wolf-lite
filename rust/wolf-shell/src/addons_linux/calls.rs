@@ -209,7 +209,7 @@ impl Host {
             }
             "scripting.executeScript" | "scripting.insertCSS" | "scripting.removeCSS" => return self.put_in(&id, m, &arg(0), &arg(1), reply),
 
-            _ => Err(format!("{m} isn't there in WolfLite")),
+            _ => Err(format!("{m} isn't there in LiteWolf")),
         };
         reply.done(r);
     }
@@ -224,7 +224,7 @@ impl Host {
         self.tell(&to, json!({ "t": "msg", "id": q, "msg": msg, "sender": sender }));
     }
 
-    /// Who says something, as WolfLite knows it.
+    /// Who says something, as LiteWolf knows it.
     fn sender(&self, n: u64) -> Value {
         let Some(p) = self.places.get(&n) else { return Value::Null };
         let url = self.url_of(n);
@@ -260,7 +260,7 @@ impl Host {
     // ---- tabs
 
     /// A tab as this add-on gets to see it: the address and title only of a website it may have to
-    /// do with, or of a page of its own. Never of WolfLite's own pages.
+    /// do with, or of a page of its own. Never of LiteWolf's own pages.
     fn seen(&self, id: &str, t: &TabInfo, index: usize) -> Value {
         let here = self.tabs.get(&t.id);
         let url = here.map(|h| h.shown.borrow().clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| t.url.clone());
@@ -322,7 +322,7 @@ impl Host {
         ok.then(|| full.to_string()).ok_or_else(|| format!("Illegal URL: {url}"))
     }
 
-    /// What WolfLite's toolbar can do as well.
+    /// What LiteWolf's toolbar can do as well.
     fn do_it(&self, path: String) {
         drop(self.server.answer(&Request::from_scheme(path, true, Some(wl_demo::own::key()), String::new())));
     }

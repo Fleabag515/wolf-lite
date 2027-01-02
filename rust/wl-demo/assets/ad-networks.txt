@@ -1,6 +1,6 @@
 # Ad and tracking networks. A request to one of them is never made (see src/blocking.rs).
 # One a line: a site with everything under it, or, with a path, only addresses like that
-# (* is anything). Put together by hand for WolfLite; it holds the big ones, no more.
+# (* is anything). Put together by hand for LiteWolf; it holds the big ones, no more.
 
 # Google's ads and statistics
 doubleclick.net

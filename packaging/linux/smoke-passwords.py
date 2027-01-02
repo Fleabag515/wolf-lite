@@ -3,9 +3,9 @@
 no website may get, the offer to save, and the import. All passwords in it are made up.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
-    smoke-passwords.py <path-to-wolf-shell> <path-to-wolflite-vault> [<folder for screenshots>]
+    smoke-passwords.py <path-to-wolf-shell> <path-to-litewolf-vault> [<folder for screenshots>]
 Needs xdotool and ImageMagick. Uses throwaway data folders; WOLFLITE_TEST_SCRIPT (see test_linux.rs)
-does what you would do in the toolbar and in WolfLite's own pages. Websites are only ever looked at
+does what you would do in the toolbar and in LiteWolf's own pages. Websites are only ever looked at
 by their own scripts, which tell their server what they see."""
 import base64, glob, http.server, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, quote, urlsplit
@@ -97,8 +97,17 @@ class Site(http.server.BaseHTTPRequestHandler):
             "/signup": '<form method=post action=/welcome><h2>Create your account</h2><input name=full placeholder="Full name"><input name=mail type=email placeholder="Email"><input name=pass type=password><button>Continue</button></form>',
             "/signup-step": '<div id=a><h2>Sign up</h2><input name=mail type=email placeholder="Email"><input name=pass type=password autocomplete=new-password><button type=button onclick="document.getElementById(`a`).innerHTML = `<h2>Log in</h2><input name=user><input name=pass type=password><button>Log in</button>`">Go</button></div>',
             "/signup-login": '<form method=post action=/login><input name=user autocomplete=username><input name=pass type=password autocomplete=new-password><button>Sign up</button></form>',
+            "/field": "<script>for (const k of ['keydown', 'keyup', 'keypress']) addEventListener(k, (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: k + ' ' + e.key })), true); addEventListener('focusout', (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: 'focusout' })), true)</script><div style='height:150px'></div>"
+                      + FORM.replace("{to}", "/welcome").replace(" autofocus", "") + "<div style='height:3000px'></div>",
+            "/playing": """<style>html { background: #206040 } video { position: absolute; left: 300px; top: 100px; width: 640px; height: 360px } #light { position: absolute; left: 260px; top: 60px; width: 720px; height: 440px; filter: blur(40px); opacity: .5 }</style><canvas id=light width=72 height=44></canvas><video muted autoplay></video>
+                <script>const c = document.createElement('canvas'), g = c.getContext('2d'), v = document.querySelector('video'), l = light.getContext('2d'); let n = 0; c.width = 640; c.height = 360;
+                const draw = () => { n += 9; g.fillStyle = '#f0f'; g.fillRect(0, 0, 640, 360); g.fillStyle = '#fff'; g.fillRect(n % 200, 20, 60, 320); l.drawImage(v, 0, 0, 72, 44); requestAnimationFrame(draw); }; draw();
+                v.srcObject = c.captureStream(30); v.play(); setInterval(() => navigator.sendBeacon('/told', JSON.stringify({ page: '/playing', played: v.currentTime })), 300);</script>""",
+            "/green": "<style>html { background: #206040 }</style><div style='height:200px'></div>" + FORM.replace("{to}", "/welcome").replace(" autofocus", ""),
+            "/low": "<div style='height:560px'></div>" + form(),
             "/step1": '<form method=post action=/step2><input name=user autocomplete=username autofocus><button>Next</button></form>',
             "/step2": '<form method=post action=/welcome><input name=pass type=password autofocus><button>Log in</button></form>',
+            "/steps": "<div id=a><input name=user autocomplete='username webauthn' type=email><input name=hid type=password style='position:absolute;opacity:0'></div><button type=button onclick='document.getElementById(`a`).innerHTML = `<input name=pass type=password autocomplete=current-password>`; document.querySelector(`[name=pass]`).focus()'>Next</button>",
             "/app": '<div id=a><input name=user autofocus><input name=pass type=password><button onclick="go()">Log in</button></div><script>const go = async () => { await fetch("/told", { method: "POST", body: "{}" }); document.getElementById("a").textContent = "You are in"; }</script>',
         }
         out = f"<!doctype html><title>{path}</title><body style='font:16px sans-serif;padding:40px;display:grid;gap:12px;justify-items:start'><h1>{path}</h1>{pages.get(path, '<p>Welcome</p>')}{SPY}".encode()
@@ -122,9 +131,9 @@ def site(name):
 BANK, OTHER = site("localhost"), site("localhost")  # (another port is another origin)
 
 
-# ---------------------------------------------------------------- WolfLite
-class WolfLite:
-    def __init__(self, socket=None, file="export.csv"):
+# ---------------------------------------------------------------- LiteWolf
+class LiteWolf:
+    def __init__(self, socket=None, file="export.csv", drawn=False):
         self.dir = tempfile.mkdtemp(prefix="wl-pass-")
         for d in ("run", "data", "scripts/private", "home/Downloads"):
             os.makedirs(f"{self.dir}/{d}", 0o700)
@@ -134,8 +143,10 @@ class WolfLite:
         self.socket, self.n, self.log = socket, 0, open(self.dir + "/log", "w+")
         self.env = {k: v for k, v in os.environ.items() if k != "WOLFLITE_HIDDEN"}
         self.env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_DATA_DIR": self.dir + "/data", "XDG_RUNTIME_DIR": self.dir + "/run", "HOME": self.dir + "/home", "XDG_CONFIG_HOME": self.dir + "/home/.config",
-                     "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts", "WOLFLITE_TEST_FILL_WAIT": "700", "WOLFLITE_TEST_FILE": self.dir + "/" + file, "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
+                     "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts", "WOLFLITE_TEST_FILL_WAIT": "700", "WOLFLITE_TEST_FILE": self.dir + "/" + file, "WOLFLITE_TEST_FOLDER": self.dir + "/folder", "WOLFLITE_TEST_BACKUP_WAIT": "1500", "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1",
                      "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"}
+        if drawn:  # (by the graphics card, or what stands in for it)
+            del self.env["WEBKIT_DISABLE_DMABUF_RENDERER"]
         if socket:
             self.env["WOLFLITE_TEST_VAULT"] = socket
         self.start()
@@ -144,7 +155,7 @@ class WolfLite:
         self.port = free_port()
         self.app = subprocess.Popen([BIN], env=self.env | {"WOLFLITE_TEST_HTTP": str(self.port)} | more, stdout=self.log, stderr=subprocess.STDOUT)
         if not until(lambda: self.api("/api/tabs").get("tabs"), 60) or not until(lambda: self.toolbar("return !!document.getElementById('passbtn') && !!state") == "true", 30):
-            raise SystemExit("WolfLite does not start:\n" + open(self.dir + "/log").read())
+            raise SystemExit("LiteWolf does not start:\n" + open(self.dir + "/log").read())
 
     def api(self, path):
         try:
@@ -330,7 +341,7 @@ def recovery_kit(w, how, recovery):
     w.press("Save QR picture", "tab", "#view")
     w.see(".png. Move it away")
     w.shot("kit-1-save")
-    txt, png = (glob.glob(f"{w.dir}/home/Downloads/wolflite-recovery-key-*.{e}") for e in ("txt", "png"))
+    txt, png = (glob.glob(f"{w.dir}/home/Downloads/litewolf-recovery-key-*.{e}") for e in ("txt", "png"))
     check(f"{how}: both files are there, for you only", len(txt) == len(png) == 1 and all(os.stat(f).st_mode & 0o77 == 0 for f in txt + png) and recovery in open(txt[0]).read(), txt + png)
 
     w.press("Go on", "tab", "#view")
@@ -369,7 +380,7 @@ def recovery_kit(w, how, recovery):
     w.press("Check", "tab", "#recovery")
     w.page("document.getElementById('whole').value = '0000'; document.querySelector('#under form').requestSubmit()")
     check(f"{how}: what is mistyped is said to be that", w.see("typing mistake"))
-    copy = glob.glob(f"{w.dir}/home/Downloads/wolflite-passwords-*.wolfvault")
+    copy = glob.glob(f"{w.dir}/home/Downloads/litewolf-passwords-*.wolfvault")
     data = open(copy[0], "rb").read() if copy else b""
     check(f"{how}: with nothing readable in it", len(copy) == 1 and not any(t.encode() in data for t in SECRETS + [recovery, "My bank", "anna"]), copy)
     if copy:
@@ -379,7 +390,7 @@ def recovery_kit(w, how, recovery):
 def restoring(copy, txt, recovery):
     """The computer broke: a new one, with nothing but the copy and the key."""
     name = os.path.basename(copy)
-    w, how = WolfLite(file=name), "restored"
+    w, how = LiteWolf(file=name), "restored"
     try:
         chosen = w.dir + "/" + name  # (what the test chooses in the window for files)
         w.own("/passwords")
@@ -405,7 +416,7 @@ def restoring(copy, txt, recovery):
         check(f"{how}: and filling in works", until(lambda: ["anna", "Made-Up-One"] in values("/login")) and said == "", said)
         # Into a vault that is there, by the import page.
         w.own("/import")
-        w.see("WolfLite encrypted copy")
+        w.see("LiteWolf encrypted copy")
         w.press("Choose the copy", "tab", "#pw")
         w.see("Give it its recovery key")
         w.page(f"document.querySelector('#pw .keyfield input').value = {json.dumps(recovery)}; document.querySelector('#pw form').requestSubmit()")
@@ -428,7 +439,7 @@ def filling(w, how):
     check(f"{how}: the page first sees it in the field itself", first.get("fields") == ["anna", "Made-Up-One"], first)
     w.shot(f"{how}-6-filled")
     ask = next(t for t in told if "bridge" in t)
-    check(f"{how}: the page's scripts see none of WolfLite's", ask["names"] == [], ask)
+    check(f"{how}: the page's scripts see none of LiteWolf's", ask["names"] == [], ask)
     check(f"{how}: nor get an answer from the vault", '"refused"' in ask["bridge"]["wlVault"] and "login" not in ask["bridge"]["wlVault"] and "error" in ask["bridge"]["wlLogin"], ask)
 
     w.go(OTHER + "/login")
@@ -654,6 +665,327 @@ def suggesting(w, how):
     time.sleep(1)
 
 
+def at_the_field(w, how):
+    """The logins for a site, at the field of its page that has the cursor."""
+    box = "document.getElementById('fieldlist')"
+    look = lambda: json.loads(w.toolbar(f"const b = {box}, r = b.getBoundingClientRect(); return JSON.stringify({{ there: !b.hidden && b.style.visibility !== 'hidden', says: b.innerText, x: r.x, y: r.y, h: r.height, top: chromeH(), at: spots.field, sel: (b.querySelector('.sel') || {{}}).innerText || '' }})"))
+    opens = lambda says="anna", seconds=6: until(lambda: (lambda l: l["there"] and says in l["says"] and l)(look()), seconds)
+    shut = lambda: until(lambda: not look()["there"], 4)
+    never = lambda: (time.sleep(1.2), not look()["there"])[1]
+    front = lambda path: w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["url"].endswith(path))))
+    heard = lambda: [t["heard"] for t in told if "heard" in t]
+    filled = lambda path, user: until(lambda: any(v[0] == user and v[1].startswith("Made-Up") for v in values(path) if len(v) > 1), 6)
+
+    def go(url):
+        """Only this website's page is there, and tells where its fields are."""
+        for t in w.api("/api/tabs")["tabs"]:
+            if t["url"].startswith("http"):
+                w.api(f"/api/tabs/close?id={t['id']}")
+        w.go(url)
+        until(lambda: any("at" in t for t in told))
+
+    def row(text, wait=0.5):
+        """A click with the mouse on the row with this text."""
+        time.sleep(wait)
+        at = json.loads(w.toolbar(f"const r = [...{box}.querySelectorAll('.pw-who')].find((r) => r.innerText.includes({json.dumps(text)})).getBoundingClientRect(); return JSON.stringify([r.x + 40, r.y + r.height / 2])"))
+        mouse(*at)
+
+    def mouse(x, y): subprocess.run(["xdotool", "mousemove", str(int(x)), str(int(y)), "sleep", "0.05", "click", "1"], check=True)
+
+    def under(l, name="user"):
+        """Is it right under this field, as the page itself says where that is?"""
+        zoom = (l["at"]["area"]["right"] - l["at"]["area"]["left"]) / float(1280 if not zoomed else zoomed)
+        x, y = next(t["at"][name] for t in reversed(told) if name in t.get("at", {}))
+        return abs(l["at"]["area"]["left"] + x * zoom - l["at"]["w"] / 2 - l["x"]) < 3 and abs(l["top"] + y * zoom + l["at"]["h"] / 2 + 4 - l["y"]) < 3
+
+    zoomed = 0
+    front("/passwords")
+    w.ask("add", title="My bank", urls=[BANK + "/login"], username="bella", password="Made-Up-Two")
+    go(BANK + "/field")
+    check(f"{how}: without the cursor in a field there is no list", not look()["there"])
+    w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["active"])))
+    time.sleep(0.5)
+    click(w, "user")
+    l = opens("bella")
+    time.sleep(0.6)
+    check(f"{how}: with it, the logins for the site are right under the field", l and "anna" in l["says"] and under(l), l)
+    w.shot("3-list-at-the-field")
+    check(f"{how}: the page doesn't hear of it, and keeps the keyboard", heard() == [] and not leaked("anna") and values("/field")[-1] == ["", ""], heard())
+    typed("b")
+    check(f"{how}: what is typed makes it shorter", until(lambda: "anna" not in look()["says"], 4) and "bella" in look()["says"], look())
+    typed("x")
+    check(f"{how}: and closes it if nothing fits", shut())
+    key("BackSpace")
+    opens("bella")
+    told.clear()
+    key("Down")
+    check(f"{how}: the arrow keys choose one", until(lambda: "bella" in look()["sel"], 4), look())
+    time.sleep(0.5)
+    key("Return")
+    check(f"{how}: and Enter fills it in, without sending the form", filled("/field", "bella") and shut(), told[-3:])
+    check(f"{how}: of these keys the page hears nothing", [h for h in heard() if "Down" in h or "Enter" in h] == [], heard())
+
+    go(BANK + "/field")
+    at = next(t["at"]["user"] for t in reversed(told) if "user" in t.get("at", {}))
+    top = look()["top"]
+    click(w, "user")
+    l = opens()
+    mouse(900, 700)
+    shut()
+    subprocess.run(["xdotool", "mousemove", str(at[0]), str(top + at[1]), "click", "1", "mousemove", str(int(l["x"] + 40)), str(int(l["y"] + 25)), "sleep", "0.12", "click", "1", "sleep", "0.05", "click", "1"], check=True)
+    time.sleep(1)
+    check(f"{how}: a click in its first moments does nothing", values("/field")[-1] == ["", ""] and look()["there"], (values("/field")[-1], look()))
+    row("anna")
+    check(f"{how}: a later one fills it in", filled("/field", "anna") and shut(), told[-3:])
+    check(f"{how}: and it stays closed while the cursor is there", never())
+
+    go(BANK + "/field")
+    click(w, "pass")
+    l = opens("bella")
+    time.sleep(0.6)
+    check(f"{how}: the field for the password has it too", l and under(l, "pass"), l)
+    subprocess.run(["xdotool", "mousemove", "900", "600", "click", "5"], check=True)
+    moved = until(lambda: (lambda n: n["there"] and n["y"] < l["y"] - 20 and n)(look()), 5)
+    time.sleep(1.5)
+    moved = look()
+    check(f"{how}: it goes along when the page scrolls", moved["there"] and moved["y"] < l["y"] - 20 and under(moved, "pass"), (l["y"], moved, [t for t in told if "at" in t][-2:]))
+    subprocess.run(["xdotool", "click", "--repeat", "8", "5"], check=True)
+    check(f"{how}: and is never over the toolbar: out of sight is out of sight", shut())
+    subprocess.run(["xdotool", "click", "--repeat", "12", "4"], check=True)
+    check(f"{how}: it comes back with the field", opens("bella"))
+    key("Escape")
+    check(f"{how}: Escape closes it", shut())
+    click(w, "user")
+    check(f"{how}: for as long as the page is there", never())
+
+    go(BANK + "/field")
+    for _ in range(4): key("ctrl+plus")
+    time.sleep(1)
+    zoomed = 1280 / 1.1 ** 4
+    told.clear()
+    place = until(lambda: next((t["at"]["user"] for t in told if "user" in t.get("at", {})), None))
+    mouse(place[0] * 1.1 ** 4, top + place[1] * 1.1 ** 4)
+    l = opens()
+    time.sleep(0.6)
+    check(f"{how}: with a larger page it is at the field as well", l and under(l), l)
+    w.shot("3-list-zoomed")
+    zoomed = 0
+
+    go(BANK + "/low")
+    l = opens()
+    check(f"{how}: with no room under the field it is above it, in the page", l and l["y"] + l["h"] <= l["at"]["y"] and l["y"] >= l["top"], l)
+    w.shot("3-list-above")
+    go(BANK + "/framed-own")
+    l = opens(seconds=3)
+    check(f"{how}: in a frame of the same site too", l and l["y"] > l["top"] + 60, l or look())
+    w.shot("3-list-in-a-frame")
+    go(OTHER + "/login")
+    check(f"{how}: a site without a login gets none", never())
+    go(BANK + "/signup")
+    click(w, "mail")
+    check(f"{how}: nor does a form for a new account", never())
+    click(w, "pass")
+    made = until(lambda: w.toolbar("const o = document.getElementById('passoffer'); return o.hidden ? '' : JSON.stringify([o.getBoundingClientRect().y, spots.fresh.y + spots.fresh.h + 4])"))
+    check(f"{how}: there the suggested password is at the field", made and abs(json.loads(made)[0] - json.loads(made)[1]) < 2, made)
+    time.sleep(0.5)
+    w.shot("3-suggestion-at-the-field")
+
+    go(BANK + "/step1")
+    opens()
+    row("bella")
+    named = until(lambda: ["bella"] in values("/step1"), 6)
+    key("Return")
+    until(lambda: any(t.get("page") == "/step2" for t in told))
+    l = opens("bella")
+    check(f"{how}: a login in two steps: the name, and then the password, with that login first", named and l and l["says"].strip().startswith("bella"), l)
+    w.shot("3-second-step")
+    row("bella")
+    check(f"{how}: which is filled in as well", until(lambda: ["Made-Up-Two"] in values("/step2"), 6), values("/step2"))
+
+    go(BANK + "/steps")
+    click(w, "user")
+    opens()
+    row("bella")
+    until(lambda: values("/steps")[-1][0] == "bella", 6)
+    key("Tab"), key("Tab"), key("space")  # (past the field that can't be seen)
+    opens("bella")
+    row("bella")
+    check(f"{how}: also if the page stays the same one", until(lambda: ["Made-Up-Two"] in values("/steps"), 6), values("/steps"))
+
+    go(BANK + "/login")
+    opens()
+    front("/passwords")
+    w.toolbar("api('/api/tabs/split')")   # (the login, used before it, is in the right half)
+    until(lambda: any(t["split"] == "right" for t in w.api("/api/tabs")["tabs"]))
+    time.sleep(1)
+    mouse(642 + 60, top + next(t["at"]["user"][1] for t in reversed(told) if "user" in t.get("at", {})))
+    l = opens()
+    check(f"{how}: in the right half of split view it is at its field there", l and l["x"] > 642, l or (look(), [(t["url"], t["active"], t["split"]) for t in w.api("/api/tabs")["tabs"]], [t for t in told if "at" in t][-2:]))
+    w.shot("3-list-split")
+    key("Escape")
+    w.toolbar("api('/api/tabs/split')")
+
+    front("/passwords")
+    w.ask("lock")
+    go(BANK + "/login")
+    l = opens("Unlock to fill in your login")
+    check(f"{how}: with a locked vault there is one row", l and "anna" not in l["says"], l)
+    w.shot("3-list-locked")
+    key("Down"), time.sleep(0.5), key("Return")
+    asks = until(lambda: w.toolbar(f"return String({box}.querySelector('input') === document.activeElement && document.hasFocus())") == "true", 5)
+    typed(MASTER)
+    w.shot("3-list-unlock")
+    key("Return")
+    check(f"{how}: which asks for the master password right there", asks and opens("bella", 40), look())
+    check(f"{how}: of which the page sees nothing", not leaked(MASTER) and values("/login")[-1] == ["", ""])
+    row("anna")
+    check(f"{how}: and then they are there", filled("/login", "anna"))
+
+    front("/passwords")
+    w.ask("settings", list=False)
+    dot = lambda: w.toolbar("return String(document.getElementById('passbtn').classList.contains('there'))") == "true"
+    check(f"{how}: on LiteWolf's own page the key has no dot", not dot())
+    go(BANK + "/login")
+    check(f"{how}: switched off, there is no list, and the key has a dot", never() and until(dot, 5))
+    w.shot("3-key-with-a-dot")
+    go(OTHER + "/login")
+    check(f"{how}: but not on a site without a login", until(lambda: not dot(), 5))
+    front("/passwords")
+    w.ask("settings", list=True)
+    w.ask("delete", id=w.ask("list", filter="bella")["logins"][0]["id"])
+
+
+def wrong_then_right(w, how):
+    """A wrong master password at the field, in the key's menu and on LiteWolf's own pages. Here the page is
+    drawn as it usually is (the other parts switch that off), and has to stay in sight around the panel."""
+    box = "document.getElementById('fieldlist')"
+    front = lambda path: w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["url"].endswith(path))))
+    look = lambda at=box + ".querySelector('form')": json.loads(w.toolbar(f"const f = {at}; return JSON.stringify(f ? {{ says: f.querySelector('.pw-warn').textContent, off: f.querySelector('[type=submit]').disabled, text: f.querySelector('input').value, cursor: f.querySelector('input') === document.activeElement }} : {{}})"))
+
+    def around(what, seconds=0.5):
+        """Right of the panel, from the toolbar down, and at the very bottom there is nothing but the page; for so long."""
+        seen, end = set(), time.time() + seconds
+        while not seen or time.time() < end:
+            seen.add(subprocess.run(["import", "-window", "root", "-crop", f"500x400+700+{top + 8}", "+repage", "-depth", "8", "-format", "%k %[hex:p{0,0}]", "info:"], capture_output=True, text=True).stdout.strip()[:8])
+            seen.add(subprocess.run(["import", "-window", "root", "-crop", f"{width}x3+0+{height - 3}", "+repage", "-depth", "8", "-format", "%k %[hex:p{0,0}]", "info:"], capture_output=True, text=True).stdout.strip()[:8])
+        check(f"{how}: the page is in sight around it: {what}", seen == {"1 206040"}, seen)
+
+    def window():
+        """The largest there is (a tip at the mouse is one too)."""
+        ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], capture_output=True, text=True).stdout.split()
+        said = [subprocess.run(["xdotool", "getwindowgeometry", "--shell", i], capture_output=True, text=True).stdout for i in ids]
+        return max(([int(t.split(f"{k}=")[1].split()[0]) for k in ("WINDOW", "WIDTH", "HEIGHT")] for t in said if "HEIGHT=" in t), key=lambda g: g[1] * g[2])
+
+    def opened():
+        w.toolbar("fieldRows()[0].click()")
+        return until(lambda: w.toolbar(f"return String({box}.querySelector('input') === document.activeElement && document.hasFocus())") == "true", 5)
+
+    w.ask("lock")
+    w.go(BANK + "/green")
+    top = int(float(w.toolbar("return chromeH()")))
+    wid, width, height = window()
+    front("/green")
+    time.sleep(0.5)
+    click(w, "user")
+    until(lambda: "Unlock to fill" in w.toolbar(f"return {box}.innerText"))
+    around("the row to unlock")
+    opened()
+    around("the panel to unlock")
+    for n, wait in ((1, 1), (2, 2), (3, 4)):
+        typed("not that one"), key("Return")
+        first = until(lambda: (lambda l: l.get("off") and "try again in" in l["says"] and l)(look()), 10) or look()
+        check(f"{how}: wrong password {n}: it says how long to wait, the button is off, the field is empty and has the cursor", first.get("off") and first["text"] == "" and first["cursor"], first)
+        if n == 3:
+            w.shot("unlock-wrong")
+            typed("x"), key("Return")
+            less = until(lambda: "in 2 seconds" in look()["says"], 4)
+            check(f"{how}: it counts down, and Enter does nothing meanwhile", less and look()["text"] == "x", look())
+            key("BackSpace")
+        around(f"after wrong password {n}", wait + 1.5)
+        last = until(lambda: (lambda l: not l["off"] and l)(look()), 8) or look()
+        check(f"{how}: then the message is plain and the button works", last["says"] == "That is not the master password." and not last["off"], last)
+    for (width, height), what in (((width + 60, height - 90), "the window has another size"), ((width, height), "and the one before")):
+        subprocess.run(["xdotool", "windowsize", str(wid), str(width), str(height)], check=True)
+        time.sleep(0.8)
+        around(what)
+    w.toolbar(f"{box}.querySelector('input').focus()")
+    typed(MASTER), key("Return")
+    check(f"{how}: the right password opens it", until(lambda: "anna" in w.toolbar(f"return {box}.innerText"), 20))
+    around("the list of logins")
+    key("Escape")
+    until(lambda: w.toolbar(f"return {box}.hidden") == "true", 5)
+    around("closed with Escape")
+
+    front("/passwords")
+    w.ask("lock")
+    w.go(BANK + "/green")
+    front("/green")
+    time.sleep(0.5)
+    click(w, "user")
+    until(lambda: "Unlock to fill" in w.toolbar(f"return {box}.innerText"))
+    opened()
+    subprocess.run(["xdotool", "mousemove", "900", "700", "click", "1"], check=True)
+    check(f"{how}: a click on the page closes the panel", until(lambda: w.toolbar(f"return {box}.hidden") == "true", 5))
+    around("closed with a click")
+
+    # The same in the other places
+    for where, form, run, ready in (("the key's menu", "document.querySelector('#menu form')", w.toolbar, lambda: w.panel()),
+                                    ("the passwords page", "document.querySelector('#view form')", w.page, lambda: (front("/passwords"), w.see("Your passwords are locked"))),
+                                    ("the import page", "document.querySelector('#pw form')", w.page, lambda: (w.own("/import"), w.see("Unlock your vault first")))):
+        ready()
+        said = json.loads(run(f"""const f = {form}, go = f.querySelector('[type=submit]'), seen = [], all = () => f.innerText;
+          f.querySelector('input').value = 'not that one'; f.requestSubmit();
+          for (let i = 0; i < 100 && !(seen.length && !go.disabled); i++) {{ await new Promise((r) => setTimeout(r, 50)); const t = (all().match(/in [0-9]+ second/) || [])[0]; if (t && go.disabled && !seen.includes(t)) seen.push(t); }}
+          const after = all(); f.querySelector('input').value = {json.dumps(MASTER)}; f.requestSubmit(); return JSON.stringify([seen, after])"""))
+        front("/passwords") if "page" not in where else None
+        open_ = until(lambda: w.ask("state").get("state") == "unlocked", 20)
+        check(f"{how}: {where}: it counts down there too, and the right password opens it", said[0] == ["in 1 second"] and "not the master password." in said[1] and "try again" not in said[1] and open_, said)
+        w.ask("lock")
+    w.close()
+
+
+def playing(w, how):
+    """A video with a blurred light behind it, while the toolbar has things to draw."""
+    w.go(BANK + "/playing", wait=False)
+    top = int(float(w.toolbar("return chromeH()")))
+    played = lambda: [t["played"] for t in told if "played" in t][-1:] or [0]
+    check(f"{how}: a video plays", until(lambda: played()[0] > 1, 20), told[-3:])
+    me = next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["active"])
+
+    def look(what, seconds=4):
+        """A strip through the video, from above its upper edge to below its lower one."""
+        seen, begun, end = {}, played()[0], time.time() + seconds
+        while time.time() < end:
+            subprocess.run(["xdotool", "mousemove", str(100 + int(time.time() * 900) % 900), str(20 + int(time.time() * 7) % 2 * 42)])
+            raw = subprocess.run(["import", "-window", "root", "-crop", f"1x380+800+{top + 90}", "+repage", "-depth", "8", "rgb:-"], capture_output=True).stdout
+            video = [raw[i] > 200 and raw[i + 1] < 60 and raw[i + 2] > 200 for i in range(0, len(raw), 3)]
+            at = (video.index(True) if True in video else -1, sum(video))
+            seen[at] = seen.get(at, 0) + 1
+        check(f"{how}: the video is whole and in its place: {what}", all(abs(a - 10) < 3 and abs(h - 360) < 3 for a, h in seen) and played()[0] > begun + 1, seen)
+
+    look("the mouse goes over the toolbar")
+    w.api("/api/tabs/new?url=" + quote("http://192.0.2.1/", safe=""))  # (never answers)
+    w.api(f"/api/tabs/activate?id={me}")
+    time.sleep(0.5)
+    look("another tab is loading")
+    w.toolbar("$('dimmore').click()")
+    time.sleep(0.5)
+    look("a panel is open")
+    w.toolbar("$('dimmore').click()")
+    subprocess.run(["xdotool", "mousemove", "900", "700"], check=True)
+
+
+def unlocking():
+    w = LiteWolf(drawn=True)
+    try:
+        first_use(w, "unlock")
+        playing(w, "playing")
+        w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["url"].endswith("/passwords"))))
+        wrong_then_right(w, "unlock")
+    finally:
+        w.end()
+
+
 def private(w, how):
     w.api("/api/window/private?url=" + quote(BANK + "/login", safe=""))
     told.clear()
@@ -725,12 +1057,96 @@ def many_more(w, how):
     w.press("Choose a file", "tab", "#pw")
     w.see("12 logins found")
     w.press("Store", "tab", "#pw")
-    check(f"{how}: after an import, a copy is suggested", w.see("12 logins added") and w.see("Now save an encrypted copy"))
+    check(f"{how}: after an import, a backup folder is suggested, or a copy", w.see("12 logins added") and w.see("Choose a backup folder") and w.see("Save a single copy"))
     w.shot("kit-6-after-import")
     w.page("document.querySelector('a[href=\"/passwords#recovery\"]').click()")
     check(f"{how}: and the older copy is said to be too old", w.see("Your last encrypted copy is from") and w.see("changes since."), w.page("return document.body.innerText"))
     w.page("scrollTo(0, 0)")
     w.shot("kit-7-reminder-old-copy")
+
+
+def backing_up(w, how, recovery):
+    """Backup sync: into a folder by itself, into the second one while the first is away, and back."""
+    first, second = (w.dir + "/" + d for d in ("stick", "cloud"))
+    name, before = "litewolf-backup.wolfvault", "litewolf-backup-previous.wolfvault"
+    os.mkdir(first), os.mkdir(second)
+    choose = lambda folder: open(w.dir + "/folder", "w").write(folder)
+    there = lambda folder: sorted(os.listdir(folder))
+    data = lambda folder: open(f"{folder}/{name}", "rb").read() if name in os.listdir(folder) else b""
+    says = lambda text: until(lambda: text in w.page("return (document.getElementById('sync-says') || {}).innerText || ''"), 15)
+    at = lambda: w.page("document.getElementById('backup').scrollIntoView({ block: 'center' })")
+    logins = lambda: w.ask("recovery")["logins"]
+
+    def press(text, label=""):
+        w.page(f"[...document.querySelectorAll('#backup button')].find((b) => {json.dumps(label)} ? b.getAttribute('aria-label') === {json.dumps(label)} : b.textContent === {json.dumps(text)}).click()")
+
+    at()
+    w.shot("sync-1-before")
+    open(first + "/" + name, "wb").write(b"something else")  # (not ours: it stays)
+    choose(first)
+    press("Choose a folder")
+    check(f"{how}: a backup folder gets one at once, next to what isn't ours", says("Saved today") and says("litewolf-backup-2.wolfvault") and there(first) == ["litewolf-backup-2.wolfvault", name] and data(first) == b"something else", there(first))
+    shutil.rmtree(first), os.mkdir(first)
+    w.ask("add", title="New one", urls=["https://new.test"], username="ann", password="Made-Up-App")
+    check(f"{how}: a change is backed up by itself", until(lambda: there(first) == [name], 15), there(first))
+    check(f"{how}: with nothing readable in it, and for you only", os.stat(f"{first}/{name}").st_mode & 0o77 == 0 and not any(t.encode() in data(first) for t in SECRETS + [recovery, "New one", "ann"]))
+    check(f"{how}: no reminder any more", w.page("return !document.getElementById('remind')") == "true")
+    choose(second)
+    press("", "Choose a second folder")
+    until(lambda: w.page("return String(document.querySelectorAll('#backup .list-row').length)") == "5", 5)
+    at()
+    w.shot("sync-2-on")
+    old = data(first)
+    os.rename(first, first + "-away")
+    w.ask("add", title="New two", urls=["https://two.test"], username="ann", password="Made-Up-App")
+    check(f"{how}: while the folder is away, the second one gets it, and that is said", until(lambda: there(second) == [name], 15) and says("The first folder isn\u2019t there. Saved to the second folder"), w.page("return document.getElementById('sync-says').innerText"))
+    check(f"{how}: and the first one isn't made", not os.path.exists(first))
+    at()
+    w.shot("sync-3-second")
+    os.rename(first + "-away", first)
+    check(f"{how}: once it is back, it gets the newest too, and keeps the one before", until(lambda: there(first) == [before, name], 15) and open(f"{first}/{before}", "rb").read() == old and says("Saved today"), there(first))
+    kept = [data(first), data(second)]
+    for d in (first, second):
+        os.rename(d, d + "-away")
+    w.ask("add", title="New three", urls=["https://three.test"], username="ann", password="Made-Up-App")
+    check(f"{how}: with both away, the page says since when", says("Not saved since"), w.page("return document.getElementById('sync-says').innerText"))
+    at()
+    w.shot("sync-4-failed")
+    press("Back up now")
+    for d in (first, second):
+        os.rename(d + "-away", d)
+    until(lambda: data(first) != kept[0], 15)
+    w.ask("backup_every", every="off")
+    newest = data(first)
+    w.ask("update", id=w.ask("list", filter="New three")["logins"][0]["id"], notes="later")
+    time.sleep(3)
+    check(f"{how}: switched off, it does nothing by itself", data(first) == newest and data(second) == kept[1])
+    press("Back up now")
+    check(f"{how}: but by hand", until(lambda: data(first) != newest, 15))
+
+    # Everything is lost but this folder and the key.
+    choose("")
+    n, chosen = logins(), "restore.wolfvault"
+    b = LiteWolf(file=chosen)
+    try:
+        b.own("/passwords")
+        b.see("Create the vault")
+        shutil.copy(f"{first}/{name}", b.dir + "/" + chosen)
+        b.press("Restore from an encrypted copy", "tab", "#view")
+        b.press("Choose the file", "tab", "#view")
+        b.see(chosen)
+        b.page(f"document.getElementById('whole').value = {json.dumps(recovery)}; document.querySelectorAll('input[type=password]').forEach((i) => i.value = 'words for the new one'); document.querySelector('form').requestSubmit()")
+        check(f"{how}: the backup and the key bring all back on a new computer", b.see("New three", 60) and b.ask("recovery").get("logins") == n, b.ask("recovery"))
+        open(b.dir + "/folder", "w").write(first)
+        b.page("document.querySelector('#backup button').click()")
+        check(f"{how}: which goes on in the same folder, with the same file", until(lambda: open(f"{first}/{before}", "rb").read() == open(b.dir + "/" + chosen, "rb").read(), 15) and there(first) == [before, name], there(first))
+        b.page("document.querySelector('#backup a').click()")
+        check(f"{how}: 'Restore from a backup' leads to the import with the copy", b.see("Choose your backup") and b.page("return location.pathname") == "/import")
+        b.shot("sync-5-restore")
+        b.close()
+    finally:
+        b.end()
+    w.ask("backup_every", every="change")
 
 
 def the_rest(w, how, recovery):
@@ -739,7 +1155,14 @@ def the_rest(w, how, recovery):
     w.shot(f"{how}-12-list")
     shop = w.ask("list", filter="shop")["logins"][0]["id"]
     w.ask("copy", id=shop)
-    clip = lambda: subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True, timeout=10).stdout if shutil.which("xclip") else None
+    def clip():
+        if not shutil.which("xclip"):
+            return None
+        try:
+            return subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True, timeout=3).stdout
+        except subprocess.TimeoutExpired:
+            return "no answer"  # (xclip waits for ever if the clipboard is cleared just while it asks)
+
     if clip() is not None:
         check(f"{how}: copied to the clipboard", clip() == "Made-Up-One")
         check(f"{how}: and off it after half a minute", until(lambda: clip() == "", 36))
@@ -756,7 +1179,7 @@ def the_rest(w, how, recovery):
     check(f"{how}: the recovery key opens it", w.see("My bank", 60), w.page("return document.body.innerText"))
     # Another own page may not ask, and nothing of it is reachable over HTTP
     w.own("/settings")
-    check(f"{how}: other pages of WolfLite may not ask", w.ask("list", filter="").get("error") == "refused")
+    check(f"{how}: other pages of LiteWolf may not ask", w.ask("list", filter="").get("error") == "refused")
     check(f"{how}: nor is there a way over HTTP", all(not w.api(p) for p in ("/api/vault", "/api/passwords", "/api/passwords/list")))
     w.close()
     log, here = open(w.dir + "/log").read(), []
@@ -794,7 +1217,7 @@ def damaged(w, how):
 
 
 def move_to_the_service(socket):
-    w = WolfLite()
+    w = LiteWolf()
     try:
         first_use(w, "before")
         w.close()
@@ -813,7 +1236,7 @@ def move_to_the_service(socket):
 
 
 def in_process():
-    w = WolfLite()
+    w = LiteWolf()
     try:
         recovery = first_use(w, "alone")
         folder_tip(w)
@@ -822,9 +1245,11 @@ def in_process():
         filling(w, "alone")
         saving(w, "alone")
         suggesting(w, "alone")
+        at_the_field(w, "alone")
         private(w, "alone")
         importing(w, "alone")
         many_more(w, "alone")
+        backing_up(w, "alone", recovery)
         the_rest(w, "alone", recovery)
         damaged(w, "alone")
     finally:
@@ -850,10 +1275,10 @@ def with_the_service():
         os.remove(d + "/socket")
     service = run()
     until(lambda: os.path.exists(d + "/socket"))
-    w = WolfLite(d + "/socket")
+    w = LiteWolf(d + "/socket")
     try:
         first_use(w, "service")
-        check("service: nothing of the vault is in WolfLite's own folder", not os.path.exists(w.dir + "/data/vault"))
+        check("service: nothing of the vault is in LiteWolf's own folder", not os.path.exists(w.dir + "/data/vault"))
         after_a_restart(w, "service")
         filling(w, "service")
         # It goes away: that is said, and no other vault is made.
@@ -873,7 +1298,7 @@ def with_the_service():
         shutil.rmtree(d, ignore_errors=True)
 
 
-for part in (in_process, with_the_service)["--service" in sys.argv:]:
+for part in (unlocking,) if "--unlock" in sys.argv else (in_process, unlocking, with_the_service)[2 * ("--service" in sys.argv):]:
     try:
         part()
     except Exception as e:

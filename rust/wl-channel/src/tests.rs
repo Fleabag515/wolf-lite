@@ -100,7 +100,7 @@ fn several_at_the_same_moment_are_all_heard_once() {
 }
 
 #[test]
-fn another_data_folder_or_a_port_that_was_asked_for_is_another_wolflite() {
+fn another_data_folder_or_a_port_that_was_asked_for_is_another_litewolf() {
     let (a, b) = (Data::new(), Data::new());
     let all = [Which::new(&a.0, None), Which::new(&b.0, None), Which::new(&a.0, Some(8190)), Which::new(&a.0, Some(8191))];
     let mut keep = Vec::new();

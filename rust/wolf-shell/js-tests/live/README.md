@@ -14,18 +14,18 @@ node wolf-shell/js-tests/live/youtube-live.js help       # every option
 
 ## When YouTube's ads or slow starts come back
 
-YouTube changes how it delivers ads, and how it spots ad blockers, every so often. `youtube-live.js` loads real YouTube, signed out, with WolfLite's scripts injected at document start the way the shell injects them. It opens a video by address, clicks a few more, and prints one line per video: `ok`, `AD`, `SLOW` or `NOT PLAYING`.
+YouTube changes how it delivers ads, and how it spots ad blockers, every so often. `youtube-live.js` loads real YouTube, signed out, with LiteWolf's scripts injected at document start the way the shell injects them. It opens a video by address, clicks a few more, and prints one line per video: `ok`, `AD`, `SLOW` or `NOT PLAYING`.
 
 With `probe=1` it also prints, for each video:
 
-- **the request** as it left, with WolfLite's no-ads flag in its `params`;
+- **the request** as it left, with LiteWolf's no-ads flag in its `params`;
 - **the reply as YouTube sent it**: its size, whether the video can be played, and which ad fields it had;
-- **the reply as YouTube's page read it**, after WolfLite's cleaning: a real reply must have no ad fields left;
+- **the reply as YouTube's page read it**, after LiteWolf's cleaning: a real reply must have no ad fields left;
 - **YouTube's made-up test replies**, which must come back untouched. If one is edited, YouTube knows a blocker is there.
 
 Things to try, in this order:
 
-1. **Is it WolfLite or YouTube?** Compare with the last version that worked:
+1. **Is it LiteWolf or YouTube?** Compare with the last version that worked:
    `git show <commit>:rust/wolf-shell/assets/youtube.js > old.js`, then `youtube=old.js`. `youtube=none` shows YouTube with no ad removal at all.
 2. **Is a flag refused?** A refused flag is answered `UNPLAYABLE`, and the probe shows the script moving on to the next one. `flags=a,b` tries other flags without editing the script, and `flags=` uses none (ads removed, slow starts).
 3. **Did ad fields get through?** "ADS LEFT IN" on a reply the page read means a field or an address changed: see `AD_KEYS` and `AD_PATH` in `youtube.js`.
@@ -35,4 +35,4 @@ A brand-new profile gets one reload from YouTube itself on its first page (about
 
 ## What these don't cover
 
-The app itself: the pop-out player, hover previews and a signed-in profile. For those, a test copy of WolfLite can be driven through its local API with no mouse or keys: `/api/tabs/navigate` opens an address, and `/api/watching` reports the playing video's position and length.
+The app itself: the pop-out player, hover previews and a signed-in profile. For those, a test copy of LiteWolf can be driven through its local API with no mouse or keys: `/api/tabs/navigate` opens an address, and `/api/watching` reports the playing video's position and length.

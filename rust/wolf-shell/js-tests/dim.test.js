@@ -39,7 +39,7 @@ function page(opts = {}) {
         removeProperty: (p) => { if (e.fades && p === "background-color" && styles.has(p)) e.fadeFrom = styles.get(p); styles.delete(p); },
       },
       inlineBg: () => styles.get("background-color"),
-      getAnimations: () => (e.fadeFrom ? [{ transitionProperty: "background-color", effect: { getKeyframes: () => [{ backgroundColor: e.fadeFrom }, { backgroundColor: e.bg }] } }] : []),
+      getAnimations: () => (e.fadeFrom != null ? [{ transitionProperty: "background-color", effect: { getKeyframes: () => [{ backgroundColor: e.fadeFrom }, { backgroundColor: e.bg }] } }] : []),
     };
     els.push(e);
     if (parent) parent.kids.push(e);
@@ -59,7 +59,8 @@ function page(opts = {}) {
     },
     addEventListener: (type, fn, capture) => docListeners.push({ type, fn, capture }),
   };
-  head.appendChild = html.appendChild = (x) => extra.push(x);
+  const stills = []; // what switched all of the site's fades off
+  head.appendChild = html.appendChild = (x) => { if (x.id === "wl-still") stills.push(x); extra.push(x); };
   const ctx = {
     document, location: { origin: "https://example.com" }, WL_PORT: 8090, WL_DIM: opts.level || 0, WL_DIM_MEDIA: !!opts.media,
     getComputedStyle: (e, ps) => {
@@ -78,7 +79,7 @@ function page(opts = {}) {
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   return {
-    ctx, log, body, blocks, extra, frames, unguarded,
+    ctx, log, body, blocks, extra, frames, unguarded, stills,
     add(bg) { const e = el("DIV", bg, body); observer.cb([{ type: "childList", target: body, addedNodes: [e] }]); return e; },
     inside: (parent, bg) => el("DIV", bg, parent),
     // An <svg>, or a shape in one: size [w, h], paint { fill, stroke, stop }.
@@ -89,13 +90,14 @@ function page(opts = {}) {
       return e;
     },
     // The page changed an attribute of an element (its class, unless another is named).
-    changed(e, name = "class") { observer.cb([{ type: "attributes", target: e, attributeName: name }]); },
+    changed(e, name = "class", was = "before") { observer.cb([{ type: "attributes", target: e, attributeName: name, oldValue: was }]); },
     rules: () => ((extra.find((x) => x.id === "wl-dim-style") || {}).sheet || { cssRules: [] }).cssRules,
     addNode(n) { observer.cb([{ type: "childList", target: html, addedNodes: [n] }]); },
     // A stylesheet finished loading (the load event reaches the document's capture listener).
     sheetLoaded() { docListeners.filter((l) => l.type === "load" && l.capture).forEach((l) => l.fn({ target: { tagName: "LINK", rel: "stylesheet" } })); },
     pending: () => timers.length + frames.length,
     nextFrame() { const f = frames.splice(0); f.forEach((fn) => fn()); },
+    step() { timers.splice(0).forEach((fn) => fn()); frames.splice(0).forEach((fn) => fn()); },
     runAll() { while (timers.length || frames.length) { timers.splice(0).forEach((fn) => fn()); frames.splice(0).forEach((fn) => fn()); } },
     dimmedCount: () => blocks.filter((b) => b.hasAttribute("data-wl-dim")).length,
     mediaCss: () => (extra.find((x) => x.id === "wl-dim-media") || {}).textContent,
@@ -133,6 +135,41 @@ test("new content is dimmed before the next frame is drawn", () => {
   assert.ok(late.hasAttribute("data-wl-dim"));
 });
 
+test("a lot of new content: backgrounds before the next frame, ::before and ::after a few milliseconds a frame", () => {
+  const p = page({ level: 20, blocks: 3 });
+  let now = 1e6, looked = 0;
+  p.ctx.Date = { now: () => now };
+  const read = p.ctx.getComputedStyle;
+  p.ctx.getComputedStyle = (e, ps) => { if (ps) { looked++; now += 0.05; } return read(e, ps); };
+  const box = p.inside(p.body, CLEAR), kids = [];
+  for (let i = 0; i < 1000; i++) kids.push(p.inside(box, WHITE));
+  kids[999].before = WHITE;
+  p.addNode(box);
+  p.nextFrame();
+  assert.ok(kids.every((k) => k.hasAttribute("data-wl-dim")), "every background at once");
+  assert.ok(looked < 400, "not every ::before (" + looked + ")");
+  assert.strictEqual(p.frames.length, 1, "the rest in the next frames");
+  p.runAll();
+  assert.strictEqual(looked, 2002, "each of them once");
+  assert.ok(kids[999].hasAttribute("data-wl-dim-p"));
+
+  looked = 0;
+  p.sheetLoaded();
+  while (p.pending() && !looked) p.step();
+  assert.ok(looked < 400 && kids[999].hasAttribute("data-wl-dim-p"), "a new check spreads them too, and the old look stays until its turn");
+  p.runAll();
+  assert.strictEqual(p.rules().length, 1);
+});
+
+test("an attribute set to what it already was is no reason to look again", () => {
+  const p = page({ level: 20, blocks: 3 });
+  p.blocks[1].setAttribute("class", "a");
+  p.changed(p.blocks[1], "class", "a");
+  assert.strictEqual(p.pending(), 0);
+  p.changed(p.blocks[1], "class", "b");
+  assert.strictEqual(p.pending(), 1);
+});
+
 test("content a late stylesheet turns white is dimmed again (GitHub loads styles piece by piece)", () => {
   const p = page({ level: 20, blocks: 4 });
   const late = p.blocks[3];
@@ -140,11 +177,13 @@ test("content a late stylesheet turns white is dimmed again (GitHub loads styles
   p.ctx.__wlDim(20);
   assert.ok(!late.hasAttribute("data-wl-dim"));
   late.bg = WHITE;                       // its stylesheet arrives and paints it white
-  p.unguarded.length = 0;
+  late.fades = true;                     // ...and fades it in
+  late.fadeFrom = CLEAR;
+  p.stills.length = 0;
   p.sheetLoaded();
   p.runAll();
-  assert.strictEqual(late.inlineBg(), "rgba(204,204,204,1)", "checked again once the stylesheet loaded");
-  assert.deepStrictEqual(p.unguarded, [], "with the site's fades paused, so a color still fading in isn't skipped");
+  assert.strictEqual(late.inlineBg(), "rgba(204,204,204,1)", "checked again once the stylesheet loaded, a color still fading in isn't skipped");
+  assert.ok(!p.stills.length, "without touching every style on the page");
   assert.strictEqual(p.pending(), 0, "the pause itself doesn't start another check");
 
   const q = page({ level: 20, blocks: 4 });
@@ -156,7 +195,7 @@ test("content a late stylesheet turns white is dimmed again (GitHub loads styles
   assert.ok(q.blocks[3].hasAttribute("data-wl-dim"), "a <style> the page adds counts too");
 });
 
-test("WolfLite's own style tags and dimming off never start a recheck", () => {
+test("LiteWolf's own style tags and dimming off never start a recheck", () => {
   const p = page({ level: 20, blocks: 3 });
   p.nextFrame();
   p.addNode({ nodeType: 1, tagName: "STYLE", id: "wl-dim-style", querySelectorAll: () => [] });

@@ -1,6 +1,6 @@
 [package]
 name = "wl-sponsorblock"
-description = "WolfLite SponsorBlock integration: native crowd-sourced segment skipping"
+description = "LiteWolf SponsorBlock integration: native crowd-sourced segment skipping"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

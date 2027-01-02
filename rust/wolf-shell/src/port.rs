@@ -1,9 +1,9 @@
-//! Which port of this computer WolfLite's own pages are served on.
+//! Which port of this computer LiteWolf's own pages are served on.
 //!
 //! It is 8090, unless another program has that one. Then it is one of a few others, or any
 //! that is free, and that port is written down (`port.json` in the data folder) and used from
-//! then on, also when 8090 is free again. So the next start finds the WolfLite that runs, and
-//! what the web engine keeps for WolfLite's own address is still there.
+//! then on, also when 8090 is free again. So the next start finds the LiteWolf that runs, and
+//! what the web engine keeps for LiteWolf's own address is still there.
 //!
 //! WOLFLITE_PORT asks for one port and no other: to run a second copy next to the one in use
 //! (for testing; see is_test_copy).
@@ -40,7 +40,7 @@ impl std::fmt::Display for Port {
     }
 }
 
-/// What the address of each of WolfLite's own pages starts with, before the '/'.
+/// What the address of each of LiteWolf's own pages starts with, before the '/'.
 pub fn own_base() -> String {
     if cfg!(target_os = "linux") { wl_demo::own::BASE.into() } else { format!("http://127.0.0.1:{Port}") }
 }
@@ -70,12 +70,12 @@ pub fn of(_: &Served) -> u16 {
 }
 
 type Tell = std::sync::mpsc::Sender<wl_demo::ShellCommand>;
-/// Starts what is behind WolfLite's own pages.
+/// Starts what is behind LiteWolf's own pages.
 #[cfg(not(target_os = "linux"))]
 pub fn serve(l: Served, private: bool, tell: Tell, after_update: bool) -> io::Result<wl_demo::ServerHandle> {
     serve_on(&l, !private)?;
     let server = wl_demo::serve(l, Some(tell), after_update)?;
-    println!("WolfLite shell: component server on 127.0.0.1:{}", server.port);
+    println!("LiteWolf shell: component server on 127.0.0.1:{}", server.port);
     Ok(server)
 }
 #[cfg(target_os = "linux")]
@@ -90,7 +90,7 @@ pub fn serve(_: Served, private: bool, tell: Tell, after_update: bool) -> io::Re
 pub fn is_tested() -> bool {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
     let real = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
-    set("WOLFLITE_TEST_HTTP").is_some() && set("WOLFLITE_DATA_DIR").is_some_and(|d| real(d.into()) != real(wl_demo::usual_data_dir()))
+    set("WOLFLITE_TEST_HTTP").is_some() && set("WOLFLITE_DATA_DIR").is_some_and(|d| !wl_demo::usual_data_dirs().map(real).contains(&real(d.into())))
 }
 #[cfg(not(target_os = "linux"))]
 pub fn is_tested() -> bool {
@@ -98,7 +98,7 @@ pub fn is_tested() -> bool {
 }
 
 /// FOR TESTS ONLY: `WOLFLITE_TEST_HTTP=PORT` also answers over HTTP on 127.0.0.1, by the rules
-/// that hold for the port elsewhere, so that a script can drive WolfLite (a private window
+/// that hold for the port elsewhere, so that a script can drive LiteWolf (a private window
 /// takes any port that is free). Not by accident: only with a data folder that was named with
 /// WOLFLITE_DATA_DIR, never for the one you use, and no other setting switches it on.
 #[cfg(target_os = "linux")]
@@ -108,19 +108,19 @@ fn test_http(server: &wl_demo::ServerHandle, private: bool) {
     let port = match asked.parse::<u16>() {
         Ok(p @ 1024..) if is_tested() => if private { 0 } else { p },
         _ => {
-            eprintln!("WolfLite: WOLFLITE_TEST_HTTP is ignored: it takes a port above 1023, and WOLFLITE_DATA_DIR has to be set too, to a folder that isn't the one you use");
+            eprintln!("LiteWolf: WOLFLITE_TEST_HTTP is ignored: it takes a port above 1023, and WOLFLITE_DATA_DIR has to be set too, to a folder that isn't the one you use");
             return;
         }
     };
     let l = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| {
-        eprintln!("WolfLite: WOLFLITE_TEST_HTTP: port {port}: {e}");
+        eprintln!("LiteWolf: WOLFLITE_TEST_HTTP: port {port}: {e}");
         std::process::exit(1)
     });
-    eprintln!("WolfLite: FOR TESTS: any program on this computer can control this WolfLite over http://127.0.0.1:{}", l.local_addr().map_or(port, |a| a.port()));
+    eprintln!("LiteWolf: FOR TESTS: any program on this computer can control this LiteWolf over http://127.0.0.1:{}", l.local_addr().map_or(port, |a| a.port()));
     server.listen(l);
 }
 
-/// Linux: a WolfLite from before there was no port (0.4.2 and earlier).
+/// Linux: a LiteWolf from before there was no port (0.4.2 and earlier).
 #[cfg(target_os = "linux")]
 pub mod older {
     /// Does it run, on a port it would have? `hand_over` is asked, as in [`super::claim`].
@@ -132,20 +132,20 @@ pub mod older {
     }
 
     /// After an update: the port of the version before, if that has one and still runs.
-    pub fn port_in_use(is_wolflite: impl Fn(u16) -> bool) -> Option<u16> {
-        Some(super::first_choice()).filter(|p| is_open(*p) && may_have(*p) && is_wolflite(*p))
+    pub fn port_in_use(is_litewolf: impl Fn(u16) -> bool) -> Option<u16> {
+        Some(super::first_choice()).filter(|p| is_open(*p) && may_have(*p) && is_litewolf(*p))
     }
     /// Has the one on this port ended?
     pub fn has_ended(port: Option<u16>) -> bool {
         port.is_none_or(|p| !is_open(p))
     }
 
-    /// Can it be a WolfLite that has this port? If not, it is not even asked: another program may
+    /// Can it be a LiteWolf that has this port? If not, it is not even asked: another program may
     /// take its time to answer, or never do.
     fn may_have(port: u16) -> bool {
         may_run() || uses_the_engine(port)
     }
-    /// WolfLite's program may have been given another name. But whichever it is, it has the web
+    /// LiteWolf's program may have been given another name. But whichever it is, it has the web
     /// engine loaded.
     pub(super) fn uses_the_engine(port: u16) -> bool {
         let Some(socket) = listener(port).map(|inode| format!("socket:[{inode}]")) else { return false };
@@ -159,7 +159,7 @@ pub mod older {
             .any(|process| std::fs::read_to_string(process.join("maps")).is_ok_and(|m| m.contains("/libwebkit2gtk-")))
     }
 
-    /// Does this user run any other WolfLite, by the name of the program?
+    /// Does this user run any other LiteWolf, by the name of the program?
     fn may_run() -> bool {
         let (Ok(all), Some(me)) = (std::fs::read_dir("/proc"), wl_demo::tor::user()) else { return true };
         let name = std::fs::read_to_string("/proc/self/comm").unwrap_or_default();
@@ -168,7 +168,7 @@ pub mod older {
             .filter_map(|d| std::fs::read_to_string(d.path().join("status")).ok()) // (it may have just ended)
             .any(|status| is_another(&status, name.trim_end(), std::process::id(), me))
     }
-    /// `status`: /proc/PID/status. Is that a WolfLite of this user, but neither this process
+    /// `status`: /proc/PID/status. Is that a LiteWolf of this user, but neither this process
     /// (`pid`, called `name`) nor one that it started?
     pub(super) fn is_another(status: &str, name: &str, pid: u32, user: u32) -> bool {
         let get = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).unwrap_or("").trim();
@@ -180,7 +180,7 @@ pub mod older {
             && !get("State").starts_with('Z')
     }
 
-    /// Does a program of this user listen on 127.0.0.1, there? Any other isn't WolfLite, and is
+    /// Does a program of this user listen on 127.0.0.1, there? Any other isn't LiteWolf, and is
     /// not even asked.
     fn is_open(port: u16) -> bool {
         // (if it can't be known, it may be)
@@ -203,9 +203,9 @@ pub mod older {
 
 #[derive(Debug)]
 pub enum Claim {
-    /// Taken for this WolfLite.
+    /// Taken for this LiteWolf.
     Ours(TcpListener),
-    /// A WolfLite runs already and has done what this one was started for.
+    /// A LiteWolf runs already and has done what this one was started for.
     HandedOver,
 }
 
@@ -229,8 +229,8 @@ fn ports() -> Vec<u16> {
     candidates(asked_for(), wl_demo::load_json(&file()))
 }
 
-/// By now no WolfLite answers on the channel (see launch.rs), but one from before there was a
-/// channel may run. `hand_over` is asked about a port that is taken: whether a WolfLite has it, and has taken
+/// By now no LiteWolf answers on the channel (see launch.rs), but one from before there was a
+/// channel may run. `hand_over` is asked about a port that is taken: whether a LiteWolf has it, and has taken
 /// over what this one was started for.
 pub fn claim(hand_over: impl Fn(u16) -> bool) -> io::Result<Claim> {
     claim_one_of(&ports(), |port| is_this_users(port) && hand_over(port))
@@ -245,16 +245,16 @@ fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Cl
                 if hand_over(port) {
                     return Ok(Claim::HandedOver);
                 }
-                // (It may have been a WolfLite that was just closing.)
+                // (It may have been a LiteWolf that was just closing.)
                 if let Ok(l) = bind() {
                     return Ok(Claim::Ours(l));
                 }
-                eprintln!("WolfLite: another program is using port {port}");
+                eprintln!("LiteWolf: another program is using port {port}");
                 why = e;
             }
             // (Windows sets some ports aside, and says that you may not have them.)
             Err(e) => {
-                eprintln!("WolfLite: port {port}: {e}");
+                eprintln!("LiteWolf: port {port}: {e}");
                 why = e;
             }
         }
@@ -264,7 +264,7 @@ fn claim_one_of(ports: &[u16], hand_over: impl Fn(u16) -> bool) -> io::Result<Cl
 
 /// Windows: another program that listens on all addresses of this computer has the port on
 /// 127.0.0.1 as well, and still it could be taken there: from then on what is meant for that
-/// program would come to WolfLite. (Elsewhere the system says that it is in use.)
+/// program would come to LiteWolf. (Elsewhere the system says that it is in use.)
 #[cfg(windows)]
 fn on_all_addresses(port: u16) -> bool {
     use std::net::{SocketAddr, TcpStream};
@@ -307,7 +307,7 @@ fn listens_everywhere(port: u16) -> bool {
 }
 
 /// Does a program of this user listen on 127.0.0.1, there? All users of a computer share its ports,
-/// and what you open is not for the WolfLite of somebody else who is signed in. If it can't be
+/// and what you open is not for the LiteWolf of somebody else who is signed in. If it can't be
 /// known whose it is, it isn't ours.
 #[cfg(windows)]
 pub fn is_this_users(port: u16) -> bool {
@@ -365,7 +365,7 @@ fn user_of(pid: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// Is the port free that this WolfLite would like best? After an update that is the one the
+/// Is the port free that this LiteWolf would like best? After an update that is the one the
 /// old version is about to let go of.
 pub fn first_choice_is_free() -> bool {
     TcpListener::bind(("127.0.0.1", first_choice())).is_ok()
@@ -382,16 +382,16 @@ pub fn serve_on(listener: &TcpListener, keep: bool) -> io::Result<()> {
         let last_time: u16 = wl_demo::load_json(&file());
         if port != if last_time == 0 { USUAL } else { last_time } {
             if let Err(e) = wl_demo::write_atomic(&file(), port.to_string().as_bytes()) {
-                eprintln!("WolfLite: could not write down its port: {e}");
+                eprintln!("LiteWolf: could not write down its port: {e}");
             }
         }
     }
     Ok(())
 }
 
-/// The kind of error for: a WolfLite runs already, and does not answer.
+/// The kind of error for: a LiteWolf runs already, and does not answer.
 pub const HANGS: io::ErrorKind = io::ErrorKind::ResourceBusy;
-/// ... for: the WolfLite that an update replaced does not end.
+/// ... for: the LiteWolf that an update replaced does not end.
 pub const OLD_STAYS: io::ErrorKind = io::ErrorKind::ExecutableFileBusy;
 /// ... and for: the one that runs does not take an address of that length (it is of an earlier
 /// version, or the address is over 1 MiB).
@@ -401,33 +401,33 @@ pub const NO_WINDOW: io::ErrorKind = io::ErrorKind::Unsupported;
 
 fn reason(why: &io::Error, asked_for: Option<u16>) -> String {
     match asked_for {
-        _ if why.kind() == TOO_LONG => "The address is too long for the WolfLite that is running.\n\nIf WolfLite was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
+        _ if why.kind() == TOO_LONG => "The address is too long for the LiteWolf that is running.\n\nIf LiteWolf was updated since you opened it, close it and try again: the new version takes longer addresses.".into(),
         _ if why.kind() == NO_WINDOW => {
             let engine = if cfg!(windows) {
                 "It shows web pages with Microsoft Edge WebView2, which may be missing or damaged. You can get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703"
             } else {
                 "Restarting the computer may help."
             };
-            format!("WolfLite could not open its window.\n\n{engine}\n\n({why})")
+            format!("LiteWolf could not open its window.\n\n{engine}\n\n({why})")
         }
-        _ if why.kind() == OLD_STAYS => "The WolfLite from before the update is still open, and does not end.\n\nClose it, then start WolfLite again. If you see no window of it, log out and in again.".into(),
-        _ if why.kind() == HANGS || cfg!(target_os = "linux") => format!("WolfLite is running already, but it does not answer, so it can't be reached.\n\nClose the WolfLite that is open, then try again. If you see no WolfLite window, wait a moment and try again, or log out and in again.\n\n({why})"),
-        Some(p) => format!("WolfLite can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start WolfLite without WOLFLITE_PORT.\n\n({why})"),
-        None => format!("WolfLite needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
+        _ if why.kind() == OLD_STAYS => "The LiteWolf from before the update is still open, and does not end.\n\nClose it, then start LiteWolf again. If you see no window of it, log out and in again.".into(),
+        _ if why.kind() == HANGS || cfg!(target_os = "linux") => format!("LiteWolf is running already, but it does not answer, so it can't be reached.\n\nClose the LiteWolf that is open, then try again. If you see no LiteWolf window, wait a moment and try again, or log out and in again.\n\n({why})"),
+        Some(p) => format!("LiteWolf can't use port {p} of this computer, which WOLFLITE_PORT asks for. Another program may be using it.\n\nClose that program, or start LiteWolf without WOLFLITE_PORT.\n\n({why})"),
+        None => format!("LiteWolf needs a free network port on this computer to show its own pages, and could not get one.\n\nRestarting the computer may help.\n\n({why})"),
     }
 }
 
-/// Says why WolfLite can't start, in a window too (started from a menu, nobody sees what it
+/// Says why LiteWolf can't start, in a window too (started from a menu, nobody sees what it
 /// prints), and ends it.
 pub fn give_up(why: &io::Error) -> ! {
-    let title = if why.kind() == TOO_LONG { "WolfLite can't open this address" } else { "WolfLite can't start" };
+    let title = if why.kind() == TOO_LONG { "LiteWolf can't open this address" } else { "LiteWolf can't start" };
     say_and_end(title, &reason(why, asked_for()))
 }
 
 /// The same with any other reason.
 #[cfg(target_os = "linux")]
 pub fn cant_start(text: &str) -> ! {
-    say_and_end("WolfLite can't start", text)
+    say_and_end("LiteWolf can't start", text)
 }
 
 fn say_and_end(title: &str, text: &str) -> ! {
@@ -484,7 +484,7 @@ mod tests {
         if cfg!(target_endian = "little") {
             assert!(older::listens(all, 8090, 1000) == Some("1"));
             assert!(older::listens(all, 8090, 1001).is_none(), "somebody else's");
-            assert!(older::listens(all, 8091, 1000).is_none(), "not a WolfLite: that is on 127.0.0.1 only");
+            assert!(older::listens(all, 8091, 1000).is_none(), "not a LiteWolf: that is on 127.0.0.1 only");
             assert!(older::listens(all, 8092, 1000).is_none() && older::listens(all, 8093, 1000).is_none());
         }
         // (and what the system really says)
@@ -498,7 +498,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn another_wolflite_is_known_by_its_process() {
+    fn another_litewolf_is_known_by_its_process() {
         let is = |name: &str, state: &str, pid: u32, parent: u32, user: u32| {
             let status = format!("Name:\t{name}\nUmask:\t0022\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{parent}\nTracerPid:\t0\nUid:\t{user}\t{user}\t{user}\t{user}\n");
             older::is_another(&status, "renamed", 50, 1000)
@@ -583,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wolflite_that_runs_is_found_on_any_of_them() {
+    fn a_litewolf_that_runs_is_found_on_any_of_them() {
         let ((_a, a), (_b, b)) = (taken(), taken());
         assert!(matches!(claim_one_of(&[a, b, 0], |p| p == b), Ok(Claim::HandedOver)));
     }

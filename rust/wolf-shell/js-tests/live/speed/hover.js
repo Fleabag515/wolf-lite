@@ -1,0 +1,10 @@
+// Counts which hover previews start: goes with hover.py, which moves the mouse. Tells it where the cards are, in the page's title.
+;(function(){ if (window.top !== window || location.hostname !== 'www.youtube.com' || location.pathname !== '/' || window.__wlh) return; window.__wlh = 1;
+var ev = [], moved = 0;
+window.addEventListener('pointermove', function (e) { moved = e.clientX + ',' + e.clientY; }, true);
+['play', 'playing', 'pause', 'error', 'waiting'].forEach(function (n) { window.addEventListener(n, function (e) { if (e.target.closest && e.target.closest('#inline-preview-player, ytd-video-preview')) ev.push([n, Math.round(performance.now()), Math.round((e.target.currentTime || 0) * 1000)]); }, true); });
+// (the home page asks for a video's data only for a preview)
+var ask = window.fetch; window.fetch = function (u) { var p = ask.apply(this, arguments); if (/\/youtubei\/v1\/player/.test(String(u && u.url || u))) { ev.push(['asked', Math.round(performance.now()), 0]); p.then(function (r) { return r.clone().text(); }).then(function (x) { var m = /"playabilityStatus":\{"status":"(\w+)"/.exec(x); ev.push(['answer-' + (m ? m[1] : 'none'), Math.round(performance.now()), 0]); }, function () {}); } return p; };
+window.__wlhover = function () { var c = []; document.querySelectorAll('ytd-rich-item-renderer').forEach(function (e) { var a = e.querySelector('a[href*="/watch"] img'), r = a && a.getBoundingClientRect(); if (r && r.top > 120 && r.bottom < innerHeight && r.width > 200) c.push([Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]); }); return c; };
+setInterval(function () { document.title = 'HV' + JSON.stringify({ now: Math.round(performance.now()), mouse: moved, cards: window.__wlhover().slice(0, 8), on: (function (v) { return !!v && !v.paused && v.currentTime > 0; })(document.querySelector('#inline-preview-player video')), ev: ev.filter(function (e) { return /^(asked|answer-LOGIN|playing|pause)/.test(e[0]); }).slice(-3).map(function (e) { return e.join(':'); }) }) + '~'; }, 200);
+})();

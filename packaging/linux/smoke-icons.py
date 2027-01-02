@@ -45,7 +45,7 @@ BOMB = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="10" h
     + "".join(f'<g id="a{i}">' + f'<use href="#a{i - 1}"/>' * 10 + "</g>" for i in range(1, 8)) + '</defs><use href="#a7"/></svg>'
 FILES = {"/green.png": png(48, GREEN), "/red16.png": png(16, RED), "/cyan32.png": png(32, CYAN), "/yellow256.png": png(256, YELLOW), "/favicon.ico": png(48, MAGENTA), "/huge.png": png(2100, RED),
          "/blue.svg": SVG.encode(), "/bomb.svg": BOMB.encode()}
-endless = []  # (when a picture without an end began, and when WolfLite had enough)
+endless = []  # (when a picture without an end began, and when LiteWolf had enough)
 asked, came_from, cookies = [], set(), []  # (host, path) of every request, the ports of the other side, and which brought a cookie
 
 
@@ -90,7 +90,7 @@ class Site(http.server.BaseHTTPRequestHandler):
                 time.sleep(12)
                 self.wfile.write(b" " * 9)
         except OSError:
-            self.close_connection = True  # (WolfLite went on to something else)
+            self.close_connection = True  # (LiteWolf went on to something else)
 
     def endless(self):
         self.close_connection = True
@@ -118,7 +118,7 @@ def serve(tls=None):
 
 PORT, OTHER = serve(), serve()
 W = f"http://127.0.0.1:{PORT}"
-# (these names are this computer as well, but WolfLite keeps such tabs)
+# (these names are this computer as well, but LiteWolf keeps such tabs)
 named = lambda name: f"http://{name}.localhost:{PORT}"
 link = lambda href, more="": f'<link rel="icon" href="{href}" {more}>'
 P = Site.pages
@@ -155,10 +155,11 @@ HOSTILE = {
 for name, address in HOSTILE.items():
     P["/bad-" + name] = "<script>const l=document.createElement('link');l.rel='icon';l.href=" + json.dumps(address).replace("<", "\\u003c") + ";document.head.append(l)</script>"
 
-# ---------------------------------------------------------------- WolfLite
+# ---------------------------------------------------------------- LiteWolf
 T = tempfile.mkdtemp(prefix="wl-icons-")
 NAME = f"wolf-icons-{os.getpid()}"
 BIN = f"{T}/{NAME}"
+ENGINE = "wolf-shell"  # what the web engine's own folders are called; up to 0.4.3 it was the name of the file
 shutil.copy(sys.argv[1], BIN)
 DATA = T + "/data"
 for d in ("home", "cache", "data", "tmp"):
@@ -170,7 +171,7 @@ env |= {"HOME": T + "/home", "XDG_CACHE_HOME": T + "/cache", "XDG_RUNTIME_DIR": 
         "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
 env["XDG_DATA_HOME"] = T + "/home/share"
 
-# An encrypted website. For WolfLite only, its certificate is among those the system trusts.
+# An encrypted website. For LiteWolf only, its certificate is among those the system trusts.
 TRUSTED = "/etc/ssl/certs/ca-certificates.crt"
 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "9", "-subj", "/CN=test", "-addext", "subjectAltName=DNS:secure.localhost,DNS:leads-away.localhost",
                 "-keyout", T + "/key.pem", "-out", T + "/cert.pem"], check=True, capture_output=True)
@@ -291,8 +292,8 @@ try:
     os.makedirs(os.path.dirname(hsts))
     open(hsts, "w").write(MARK)
     app = App()
-    check("WolfLite starts", app.up)
-    check("... and so is the list of sites they shared, and there is a new one", until(lambda: os.path.exists(hsts), 5) and not left_behind("home"), sites_list())
+    check("LiteWolf starts", app.up)
+    check("... and so is the list of sites they shared, and there is a new one", until(lambda: os.path.exists(f"{T}/home/share/{ENGINE}/hsts-storage.sqlite"), 5) and not left_behind("home"), sites_list())
     check("the cache that private windows once shared is removed", not any(map(os.path.exists, old)) and os.path.exists(kept))
 
     # ------------------------------------------------------------ the declared icon is shown
@@ -313,7 +314,7 @@ try:
     check("... and it stays", until(grey_wolf, 5) and boxes(MAGENTA) is not None)
     shot("wolf")
     app.go(t, "wolf://localhost/about")
-    check("... and not on WolfLite's own pages", until(lambda: app.tab(t).get("url") == "wolf://localhost/about", 5) and until(lambda: not grey_wolf(), 5))
+    check("... and not on LiteWolf's own pages", until(lambda: app.tab(t).get("url") == "wolf://localhost/about", 5) and until(lambda: not grey_wolf(), 5))
     check("a page's icon before it changes", showing(W + "/swap", "green", 3.5), shown())
     check("... and after", until(lambda: shown() == "cyan", 12), (shown(), app.icons(t)))
     check("an app that goes to another view", showing(W + "/app", "green", 3.5) and until(lambda: app.tab(t).get("url") == W + "/app/next" and shown() == "yellow", 12), (shown(), app.tab(t)))
@@ -408,12 +409,12 @@ try:
     # (nothing but the toolbar's icons is ever given one here)
     check("icons neither send nor leave cookies", not cookies, cookies)
 
-    # ------------------------------------------------------------ odd pages can't end WolfLite
+    # ------------------------------------------------------------ odd pages can't end LiteWolf
     for path, what in [("/long-address", "a page with an address of 70,000 characters"), ("/no-text", "messages that have no text")]:
         o = app.open(W + path)
         until(lambda: any(p == path for _, p in asked), 8)
         time.sleep(2)
-        check(what + ": WolfLite is still there", app.p.poll() is None and app.tabs(), app.p.returncode)
+        check(what + ": LiteWolf is still there", app.p.poll() is None and app.tabs(), app.p.returncode)
         app.close(o)
 
     # ------------------------------------------------------------ tabs from last time
@@ -486,7 +487,7 @@ try:
 
     for f in (DATA + "/tabs.json", DATA + "/history.json"):
         if os.path.exists(f): os.remove(f)
-    for d in (f"{T}/cache/{NAME}", f"{T}/home/share/{NAME}", DATA + "/webview"):
+    for d in (*(f"{T}/{at}/{n}" for at in ("cache", "home/share") for n in (NAME, ENGINE)), DATA + "/webview"):
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(T + "/run/wolflite-private-4194999/cache")  # (of one that crashed: no process has that number)
     P["/declared-in-private"] = link("/green.png?/declared-in-private")

@@ -12,7 +12,7 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn new(name: &str) -> Self {
-        let at = std::env::temp_dir().join(format!("wolflite-vault-{name}-{}", std::process::id()));
+        let at = std::env::temp_dir().join(format!("litewolf-vault-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&at);
         Self(at)
     }
@@ -491,7 +491,7 @@ fn the_recovery_key_can_be_shown_and_checked() {
     let (at, device) = (Temp::new("kit"), device());
     let mut s = session(&at.0, &device);
     let key = s.create(&master()).unwrap();
-    assert_eq!(kit(&mut s), Recovery::default());
+    assert_eq!((kit(&mut s).key_checked, kit(&mut s).copied, kit(&mut s).changes, kit(&mut s).logins), (None, None, 0, 0));
     let show = |s: &mut Session, master: &str| match s.answer(Request::ShowRecoveryKey { master: Secret::new(master) })? {
         Answer::RecoveryKey(key) => Ok(key),
         other => panic!("{other:?}"),
@@ -512,7 +512,7 @@ fn the_recovery_key_can_be_shown_and_checked() {
     let old = s.copy().unwrap();
     std::thread::sleep(Duration::from_millis(1100));
     let Answer::RecoveryKey(new) = s.new_recovery_key(&master()).unwrap() else { panic!() };
-    assert_eq!(kit(&mut s), Recovery { logins: 1, ..Recovery::default() });
+    assert_eq!((kit(&mut s).key_checked, kit(&mut s).copied, kit(&mut s).changes, kit(&mut s).logins), (None, None, 0, 1));
     assert_eq!((show(&mut s, MASTER).unwrap(), s.check_recovery_key(&key)), (new.clone(), Ok(false)));
     assert_eq!(open_copy(&old, &key).unwrap().len(), 1);
     assert_eq!(open_copy(&old, &new), Err(Error::WrongRecoveryKey));
@@ -543,8 +543,9 @@ fn changes_since_the_last_copy_are_counted() {
     s.answer(Request::Delete { id }).unwrap();
     assert_eq!((kit(&mut s).changes, kit(&mut s).logins), (4, 2));
     s.copy().unwrap();
+    assert_eq!(kit(&mut s).changes, 0);
     s.answer(Request::CopyLost).unwrap();
-    assert_eq!(kit(&mut s).copied, None);
+    assert_eq!((kit(&mut s).copied.is_some(), kit(&mut s).changes), (true, 4), "the copy before still counts");
 }
 
 #[test]
@@ -592,7 +593,7 @@ fn a_copy_brings_everything_back_elsewhere() {
 #[test]
 fn the_key_is_found_in_a_text() {
     let key = recovery_to_text(&Key::random().unwrap());
-    let text = format!("WolfLite recovery key\r\n\r\n  {}\r\n\r\nKeep it.\r\n", key.expose().to_lowercase());
+    let text = format!("LiteWolf recovery key\r\n\r\n  {}\r\n\r\nKeep it.\r\n", key.expose().to_lowercase());
     assert_eq!(recovery_key_in(&text), Some(key.clone()));
     assert_eq!(recovery_key_in(&key.expose().replacen('-', "\n", 3)), Some(key));
     assert_eq!(recovery_key_in("nothing\nin here"), None);
@@ -641,3 +642,6 @@ fn a_copy_takes_the_place_of_a_damaged_vault() {
     assert_eq!(restore(&mut s, &good, &key), Err(Error::Exists));
     assert_eq!(fs::read(at.vault()).unwrap(), now);
 }
+
+#[path = "backup_tests.rs"]
+mod backup_tests;

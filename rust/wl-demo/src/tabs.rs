@@ -1,12 +1,12 @@
 //! Tabs you can get back: the ones you closed (Ctrl+Shift+T, "Recently closed") and the
-//! ones that were open when WolfLite last closed. And the YouTube videos you watched, with
+//! ones that were open when LiteWolf last closed. And the YouTube videos you watched, with
 //! how far you got.
 //!
 //! What is open is written to `tabs.json` in the data folder a moment after it changes
-//! and again when WolfLite closes, so a crash loses a second or two at most. Only the
+//! and again when LiteWolf closes, so a crash loses a second or two at most. Only the
 //! address, title and icon's address of web pages are kept, never what was typed into them,
-//! and none of WolfLite's own pages. "Clear history" empties the list, and a setting turns off
-//! keeping it at all (then it only lasts until WolfLite closes).
+//! and none of LiteWolf's own pages. "Clear history" empties the list, and a setting turns off
+//! keeping it at all (then it only lasts until LiteWolf closes).
 
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,7 @@ const LAST_MAX: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedTab {
-    /// Names the tab in requests from WolfLite's pages. Given out anew on every start.
+    /// Names the tab in requests from LiteWolf's pages. Given out anew on every start.
     #[serde(default)]
     pub id: u64,
     pub title: String,
@@ -30,7 +30,7 @@ pub struct SavedTab {
     /// Its place in the tab strip.
     #[serde(default)]
     pub at: usize,
-    /// The window it was in when WolfLite closed, and whether it was the one shown there.
+    /// The window it was in when LiteWolf closed, and whether it was the one shown there.
     #[serde(default)]
     pub win: u64,
     #[serde(default)]
@@ -46,7 +46,7 @@ pub struct SavedTab {
 #[serde(default)]
 struct File {
     open: Vec<SavedTab>,
-    /// Which of `open` was in front; none if it was one of WolfLite's own pages.
+    /// Which of `open` was in front; none if it was one of LiteWolf's own pages.
     active: Option<usize>,
     last: Vec<SavedTab>,
     last_active: Option<usize>,
@@ -59,7 +59,7 @@ fn path() -> std::path::PathBuf {
     data_dir().join("tabs.json")
 }
 
-/// A web page, as opposed to WolfLite's own pages and about:blank.
+/// A web page, as opposed to LiteWolf's own pages and about:blank.
 pub fn is_web_page(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -80,7 +80,7 @@ pub struct Reopen {
 
 #[derive(Debug)]
 pub struct TabMemory {
-    /// Open when WolfLite last closed, and not brought back yet.
+    /// Open when LiteWolf last closed, and not brought back yet.
     pub last: Vec<SavedTab>,
     /// `last` is from the run just before this one (not offered since longer ago).
     pub last_is_fresh: bool,
@@ -165,7 +165,7 @@ impl TabMemory {
     }
 
     /// What Ctrl+Shift+T brings back: the tab you closed last or, if you haven't closed
-    /// one since starting WolfLite, the tabs from last time.
+    /// one since starting LiteWolf, the tabs from last time.
     pub fn take_newest(&mut self) -> Reopen {
         match self.closed.first() {
             Some(c) if self.last.is_empty() || c.ts > self.last_ts => Reopen { tabs: vec![self.closed.remove(0)], active: Some(0) },
@@ -225,7 +225,7 @@ pub(crate) mod tests {
     use super::*;
 
     fn tab(id: u64, url: &str, active: bool) -> TabInfo {
-        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: false, asleep: false, title_url: String::new(), playing: None, there: true, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
+        TabInfo { id, win: 1, url: url.into(), title: format!("Page {id}"), active, split: None, asleep: false, title_url: String::new(), playing: None, there: true, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
     }
     fn urls(l: &[SavedTab]) -> Vec<&str> {
         l.iter().map(|t| t.url.as_str()).collect()
@@ -370,7 +370,7 @@ pub(crate) mod tests {
         assert_eq!(TabMemory::load().watched, [v("abc_DEF-123", 30.0)], "how far it got can wait");
         m.save(&[], &[v("other_00000", 1.0), v("abc_DEF-123", 31.0), v("<bad>", 1.0)], false).unwrap();
         assert_eq!(TabMemory::load().watched, [v("other_00000", 1.0), v("abc_DEF-123", 31.0)], "another video can't");
-        // The file as WolfLite 0.2 wrote it.
+        // The file as LiteWolf 0.2 wrote it.
         std::fs::write(path(), r#"{"open":[],"closed":[],"saved_at":5}"#).unwrap();
         assert!(TabMemory::load().watched.is_empty());
     }
@@ -387,7 +387,7 @@ pub(crate) mod tests {
         m.save(&[t.clone()], &[], false).unwrap();
         assert!(!on_disk().contains("(1) Page 1"), "a title alone can wait");
         m.save(&[t.clone()], &[], true).unwrap();
-        assert!(on_disk().contains("(1) Page 1"), "but not when WolfLite closes");
+        assert!(on_disk().contains("(1) Page 1"), "but not when LiteWolf closes");
         t.url = "https://a.test/next".into();
         m.save(&[t], &[], false).unwrap();
         assert!(on_disk().contains("a.test/next"));

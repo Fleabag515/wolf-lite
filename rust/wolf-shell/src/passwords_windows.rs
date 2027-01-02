@@ -21,7 +21,7 @@ use wl_vault::Secret;
 use wry::WebViewExtWindows;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::passwords::{self, To};
+use crate::passwords::{self, Choose, To};
 use crate::{own_page, TabEntry, Win};
 
 /// How a message to the vault begins (wlVault in api.js).
@@ -74,7 +74,7 @@ fn hear(webview: &wry::WebView, win: u64, toolbar: bool) {
         Ok(())
     }));
     if let Err(e) = unsafe { core.add_WebMessageReceived(&heard, &mut EventRegistrationToken::default()) } {
-        eprintln!("WolfLite: passwords: {e}");
+        eprintln!("LiteWolf: passwords: {e}");
     }
 }
 
@@ -120,7 +120,7 @@ fn ask_engine(core: &ICoreWebView2, method: &str, mut what: Value, done: Done) {
     }
 }
 
-/// The number of WolfLite's own script world in the page (its main frame) that is there now.
+/// The number of LiteWolf's own script world in the page (its main frame) that is there now.
 fn world(core: &ICoreWebView2, done: impl FnOnce(Option<i64>) + 'static) {
     let c = core.clone();
     ask_engine(core, "Page.getFrameTree", json!({}), Box::new(move |tree| {
@@ -194,7 +194,7 @@ pub fn hear_logins(webview: &wry::WebView, win: u64, tab: u64) {
     let mut token = EventRegistrationToken::default();
     let heard = unsafe { core.cast::<ICoreWebView2_2>().and_then(|c| c.add_DOMContentLoaded(&come, &mut token)).and_then(|()| core.add_NavigationCompleted(&done, &mut token)) };
     if let Err(e) = heard {
-        eprintln!("WolfLite: no offers to save passwords: {e}");
+        eprintln!("LiteWolf: no offers to save passwords: {e}");
     }
 }
 
@@ -266,20 +266,31 @@ pub fn copy(text: Secret, keep: Duration) {
 
 // ---- files, and the screen
 
-/// `copy`: an encrypted copy of a vault, and not what another program exported.
-pub fn choose_file(w: &Win, copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+pub fn choose_file(w: &Win, what: Choose, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-    use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
     let owner = w.window.hwnd();
     std::thread::spawn(move || {
         let file = unsafe {
             let here = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
             let chosen = (|| {
                 let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-                let kind = if copy { COMDLG_FILTERSPEC { pszName: w!("Encrypted copies"), pszSpec: w!("*.wolfvault") } } else { COMDLG_FILTERSPEC { pszName: w!("Exported passwords"), pszSpec: w!("*.csv;*.json;*.zip") } };
-                d.SetTitle(if copy { w!("Your encrypted copy") } else { w!("The file with your passwords") })?;
-                d.SetFileTypes(&[kind, COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") }])?;
+                let kinds = |name, spec| [COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }, COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") }];
+                match what {
+                    Choose::Copy => {
+                        d.SetTitle(w!("Your encrypted copy"))?;
+                        d.SetFileTypes(&kinds(w!("Encrypted copies"), w!("*.wolfvault")))?;
+                    }
+                    Choose::Passwords => {
+                        d.SetTitle(w!("The file with your passwords"))?;
+                        d.SetFileTypes(&kinds(w!("Exported passwords"), w!("*.csv;*.json;*.zip;*.txt")))?;
+                    }
+                    Choose::Folder => {
+                        d.SetTitle(w!("A folder for your backups"))?;
+                        d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+                    }
+                }
                 d.Show(HWND(owner as _))?;
                 let name = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
                 let text = name.to_string();

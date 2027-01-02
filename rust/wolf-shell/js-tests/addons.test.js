@@ -1,4 +1,4 @@
-// Runs the REAL scripts for add-ons: addon-shim.js, which WolfLite puts into each add-on,
+// Runs the REAL scripts for add-ons: addon-shim.js, which LiteWolf puts into each add-on,
 // with a stand-in for the engine's extension API, addon-window.js, for the window under an
 // add-on's button, and stores.js, the button on store pages.
 //   node --test rust/wolf-shell/js-tests/addons.test.js
@@ -14,7 +14,7 @@ const addonWindow = fs.readFileSync(path.join(__dirname, "..", "assets", "addon-
 const same = (a, b, m) => assert.strictEqual(JSON.stringify(a), JSON.stringify(b), m);
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
-// The engine as WebView2 presents itself: every WolfLite tab, its toolbar and an add-on's
+// The engine as WebView2 presents itself: every LiteWolf tab, its toolbar and an add-on's
 // own window are each a "popup" window with one active tab.
 function engine(extra = {}) {
   const event = () => { const l = []; return { l, addListener: (...a) => { if (a.length > 1 && a[1] === undefined) throw new TypeError("Invalid invocation"); l.push(a); }, removeListener: (f) => l.splice(l.findIndex((x) => x[0] === f), 1), fire: (...a) => l.slice().forEach((x) => x[0](...a)) }; };
@@ -30,7 +30,7 @@ function engine(extra = {}) {
     runtime: { id: "me", getURL: (p) => "chrome-extension://me/" + p.replace(/^\//, "") },
     tabs: {
       query: async (q) => { calls.push(["query", q]); assert.ok(!("windowType" in q)); return tabs.filter((t) => !q.active || t.active); },
-      create: async (o) => { calls.push(["create", o]); return undefined; },   // WolfLite opened it
+      create: async (o) => { calls.push(["create", o]); return undefined; },   // LiteWolf opened it
       executeScript: async (id, o) => { calls.push(["run", id, o]); return ["result"]; },
       insertCSS: async (id, o) => { calls.push(["css", id, o]); },
       onUpdated: event(),
@@ -47,7 +47,7 @@ function engine(extra = {}) {
   return { ctx, api, calls, tabs };
 }
 
-test("the tab in front is the page you look at, not the add-on's window, the toolbar or WolfLite's pages", async () => {
+test("the tab in front is the page you look at, not the add-on's window, the toolbar or LiteWolf's pages", async () => {
   const { api, ctx } = engine();
   for (const q of [{ active: true, currentWindow: true }, { active: true, lastFocusedWindow: true, windowType: "normal" }]) same((await api.tabs.query(q)).map((t) => t.id), [2]);
   const viaCallback = await new Promise((r) => ctx.chrome.tabs.query({ active: true, currentWindow: true }, r));
@@ -57,7 +57,7 @@ test("the tab in front is the page you look at, not the add-on's window, the too
   same((await api.windows.getCurrent()).type, "normal");
 });
 
-test("new tabs and windows open as WolfLite tabs, and the add-on gets something to go on with", async () => {
+test("new tabs and windows open as LiteWolf tabs, and the add-on gets something to go on with", async () => {
   const { api, calls } = engine();
   const t = await api.tabs.create({ url: "options.html", active: true, index: 3 });
   same([t.id, t.url], [-1, "options.html"]);
@@ -157,7 +157,7 @@ function storePage(address, h1 = "Some Add-on") {
   return { ctx, tick, bars: () => body.kids.map((b) => ({ closed: b.closed, text: b.root.kids[0].kids[0].textContent, href: b.root.kids[0].kids[1].href })) };
 }
 
-test("an add-on's page in either store gets one button, which only leads to WolfLite's own question", () => {
+test("an add-on's page in either store gets one button, which only leads to LiteWolf's own question", () => {
   const ff = storePage("https://addons.mozilla.org/en-US/firefox/addon/ublock-origin/reviews/", "uBlock Origin");
   same(ff.bars(), [{ closed: "closed", text: "uBlock Origin", href: "http://127.0.0.1:8090/addons?add=firefox%3Aublock-origin" }]);
   ff.tick();

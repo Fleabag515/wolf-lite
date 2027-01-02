@@ -1,6 +1,6 @@
 [package]
 name = "wl-update"
-description = "WolfLite update check + one-click update: signed manifest, verified download, in-place swap. No telemetry."
+description = "LiteWolf update check + one-click update: signed manifest, verified download, in-place swap. No telemetry."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

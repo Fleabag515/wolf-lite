@@ -1,7 +1,7 @@
 //! Bookmarks, in folders that can hold folders. `bookmarks.json` in the data folder is the
-//! tree as it is; a plain list, as WolfLite wrote it before there were folders, is one too.
+//! tree as it is; a plain list, as LiteWolf wrote it before there were folders, is one too.
 //!
-//! Several WolfLite processes use that file (each private window is one). So a change is made to
+//! Several LiteWolf processes use that file (each private window is one). So a change is made to
 //! what the file holds at that moment, not to what this process read some time ago, and only one
 //! process does that at a time: it holds a lock on `bookmarks.lock` meanwhile.
 
@@ -33,7 +33,7 @@ pub struct Bookmarks {
     last_id: u64,
     /// Goes up with every change, for whoever shows them.
     pub rev: u64,
-    /// WolfLite's own pages have a scheme, so one of them can be here.
+    /// LiteWolf's own pages have a scheme, so one of them can be here.
     scheme: bool,
     /// The file as it was when it was last read or written here. None: there was none.
     seen: Option<Stamp>,
@@ -42,7 +42,7 @@ pub struct Bookmarks {
 /// When a file was written, and its size: whether it is still the same one.
 type Stamp = (SystemTime, u64);
 
-/// How long to wait for another WolfLite that is saving a bookmark.
+/// How long to wait for another LiteWolf that is saving a bookmark.
 const TO_SAVE: Duration = Duration::from_secs(5);
 
 type List = Vec<Bookmark>;
@@ -66,14 +66,14 @@ fn lock() -> Result<Option<std::fs::File>, String> {
             match f.try_lock() {
                 Ok(()) => return Ok(Some(f)),
                 Err(E::WouldBlock) if since.elapsed() < TO_SAVE => std::thread::sleep(Duration::from_millis(10)),
-                Err(E::WouldBlock) => return Err("could not save bookmarks: another WolfLite window is busy with them".into()),
+                Err(E::WouldBlock) => return Err("could not save bookmarks: another LiteWolf window is busy with them".into()),
                 Err(E::Error(e)) => break e,
             }
         },
         Err(e) => e,
     };
     // Some network folders have no locks. A bookmark can be saved there all the same.
-    eprintln!("WolfLite: bookmarks.lock: {failed}");
+    eprintln!("LiteWolf: bookmarks.lock: {failed}");
     Ok(None)
 }
 
@@ -124,7 +124,7 @@ fn walk<'a>(list: &'a [Bookmark], folder: u64, f: &mut impl FnMut(&'a Bookmark, 
     }
 }
 
-/// WolfLite's own pages have another address than they had when these were made.
+/// LiteWolf's own pages have another address than they had when these were made.
 fn renew(list: &mut [Bookmark], old_ports: &[u16]) {
     for b in list {
         if let Some(rest) = own::old_page(&b.url, old_ports) {
@@ -179,7 +179,7 @@ impl Bookmarks {
         Ok(())
     }
 
-    /// Reads them again if another WolfLite has changed them. To be called before they are shown.
+    /// Reads them again if another LiteWolf has changed them. To be called before they are shown.
     pub fn refresh(&mut self) {
         let now = stamp();
         if now.is_some() && now != self.seen {
@@ -253,7 +253,7 @@ impl Bookmarks {
         let meant: Vec<_> = ids.iter().map(|id| shown(self, *id)).collect();
         match self.reload() {
             Ok(()) => {}
-            // Set aside, as when WolfLite starts. (A private window leaves that to the others.)
+            // Set aside, as when LiteWolf starts. (A private window leaves that to the others.)
             Err(Unreadable::Broken(why)) if !is_private() => quarantine(&path(), &why),
             Err(Unreadable::Broken(why) | Unreadable::Not(why)) => return Err(format!("could not save bookmarks: the file can't be read: {why}")),
         }

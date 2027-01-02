@@ -13,7 +13,7 @@ use wry::WebViewExtWindows;
 /// `stops(address, page, behind_the_scenes)`: see `ServerHandle::blocker`.
 pub fn install(webview: &wry::WebView, stops: impl Fn(&str, &str, bool) -> bool + 'static) {
     if let Err(e) = unsafe { try_install(webview, stops) } {
-        eprintln!("WolfLite: ads are not blocked in this tab: {e}");
+        eprintln!("LiteWolf: ads are not blocked in this tab: {e}");
     }
 }
 

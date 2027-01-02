@@ -100,10 +100,10 @@ def site(host):
 SITE, OTHER, FOREIGN = site("localhost"), site("localhost"), site("127.0.0.1")
 
 
-class WolfLite:
+class LiteWolf:
     def __init__(self, on=True):
         self.dir = tempfile.mkdtemp(prefix="wl-addons-")
-        for d in ("run", "data/addons", "home"):
+        for d in ("run", "data/addons", "home", "scripts"):
             os.makedirs(f"{self.dir}/{d}", 0o700)
         self.data = self.dir + "/data"
         if on is not None:
@@ -118,11 +118,11 @@ class WolfLite:
     def start(self):
         env = {k: v for k, v in os.environ.items() if k not in ("WOLFLITE_HIDDEN", "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
         self.port = free_port()
-        env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_TEST_HTTP": str(self.port), "WOLFLITE_DATA_DIR": self.data, "XDG_RUNTIME_DIR": self.dir + "/run", "HOME": self.dir + "/home", "XDG_CONFIG_HOME": self.dir + "/home/.config",
+        env |= {"WOLFLITE_PORT": str(free_port()), "WOLFLITE_TEST_HTTP": str(self.port), "WOLFLITE_DATA_DIR": self.data, "XDG_RUNTIME_DIR": self.dir + "/run", "HOME": self.dir + "/home", "XDG_CONFIG_HOME": self.dir + "/home/.config", "WOLFLITE_TEST_SCRIPT": self.dir + "/scripts",
                 "WEBKIT_DISABLE_SANDBOX_THISISSAFE": "1", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"}
         self.app = subprocess.Popen([BIN], env=env, stdout=self.log, stderr=subprocess.STDOUT)
         if not until(lambda: self.api("/api/tabs").get("tabs"), 60):
-            raise SystemExit("WolfLite does not start:\n" + self.said())
+            raise SystemExit("LiteWolf does not start:\n" + self.said())
 
     def said(self): return open(self.dir + "/log", errors="replace").read()
 
@@ -138,6 +138,21 @@ class WolfLite:
         if SHOTS:
             subprocess.run(["import", "-window", "root", f"{SHOTS}/{name}.png"], timeout=30)
 
+    def run(self, kind, js):
+        """In the toolbar ("chrome") or in one of LiteWolf's own pages ("tab")."""
+        self.n = getattr(self, "n", 0) + 1
+        at = f"{self.dir}/scripts/{self.n}"
+        open(at + ".new", "w").write(js)
+        os.rename(at + ".new", f"{at}.{kind}")
+        return open(at + ".answer").read() if until(lambda: os.path.exists(at + ".answer"), 8) else "no answer"
+
+    def click(self, kind, what):
+        """With the mouse, on this element."""
+        r = self.run(kind, f"const r = document.querySelector({json.dumps(what)}).getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2])")
+        top = 0 if kind == "chrome" else int(self.run("chrome", "return chromeH()"))
+        x, y = json.loads(r)
+        subprocess.run(["xdotool", "mousemove", str(int(x)), str(int(y + top)), "sleep", "0.3", "click", "1"])
+
     def stop(self):
         self.app.terminate()
         try:
@@ -149,7 +164,7 @@ class WolfLite:
 
 def main():
     print("---- the background")
-    w = WolfLite()
+    w = LiteWolf()
     try:
         check("it is told that it was added", said("installed", 40) == "install", w.said()[-2000:])
         b = said("background") or {}
@@ -159,8 +174,8 @@ def main():
         check("it has a database and workers", [b.get("db"), b.get("worker")] == ["there", "worked object"], b)
         check("a site it has permission for answers it without having to agree", b.get("allowed") == ["42", "some data"], b.get("allowed"))
         check("another site doesn't", "error" in str(b.get("refused")), b.get("refused"))
-        check("it can't read WolfLite's pages or files, or open them", all("error" in str(b.get(k)) for k in ("own", "file", "opens", "opensFile")), b)
-        check("it isn't told the address of WolfLite's own pages", b.get("tabs") == [None], b.get("tabs"))
+        check("it can't read LiteWolf's pages or files, or open them", all("error" in str(b.get(k)) for k in ("own", "file", "opens", "opensFile")), b)
+        check("it isn't told the address of LiteWolf's own pages", b.get("tabs") == [None], b.get("tabs"))
         check("its alarm goes off", said("alarm") == "soon")
 
         print("---- in a website")
@@ -185,7 +200,7 @@ def main():
         check("it hears that the page came", said("completed") == [SITE + "/one", 200], said("completed"))
 
         print("---- what the website gets")
-        check("nothing of browser.*, and no line to WolfLite", [spy.get("browser"), spy.get("chrome")] == ["undefined", "undefined"] and all(v == "none" for v in (spy.get("line") or {"": ""}).values()), spy)
+        check("nothing of browser.*, and no line to LiteWolf", [spy.get("browser"), spy.get("chrome")] == ["undefined", "undefined"] and all(v == "none" for v in (spy.get("line") or {"": ""}).values()), spy)
         check("the script that is meant for its world runs there, without any of that", spy.get("fromMain") == ["undefined", "/one"], spy.get("fromMain"))
         check("the files the add-on lends, and no others", [spy.get(k) for k in ("lent", "kept", "manifest", "background")] == [True, False, "no", "no"], spy)
         m = until(lambda: [x["v"] for x in told if x["what"] == "page message /one"]) or []
@@ -249,13 +264,42 @@ def main():
 
     print("---- as long as it isn't switched on")
     told.clear()
-    w = WolfLite(on=None)
+    w = LiteWolf(on=None)
     try:
         w.go(SITE + "/one")
         spy = said("page spy /one", 20) or {}
         time.sleep(3)
         check("no add-on runs", spy.get("lent") is False and spy.get("fromMain") is None and not any(t["what"] in ("background", "installed") or t["what"].startswith("content") for t in told), told)
         check("the Add-ons page says it isn't there", w.api("/api/addons").get("supported") is False and w.api("/api/addons").get("try") is False, w.api("/api/addons"))
+
+        print("---- switched on")
+        w.go("https://a-tab.invalid/")  # (one on this computer isn't remembered)
+        menu = lambda: w.run("chrome", "return document.getElementById('shelf').innerText")
+        w.click("chrome", "#extbtn")
+        check("the menu of the add-ons says that they are switched off", until(lambda: "Switched off" in menu() and "Switch them on" in menu(), 5), menu())
+        w.shot("2-menu-switched-off")
+        w.click("chrome", "#getaddons")
+        says = lambda: w.run("tab", "return location.pathname + document.body.innerText")
+        until(lambda: says().startswith("/addons") and w.run("tab", "return String(document.getElementById('try').hidden)") == "false")
+        check("... and leads to their page", says().startswith("/addons") and "has to start again" not in says(), says())
+        w.click("tab", "#try .slider")
+        check("once they are on, it says that LiteWolf has to start again", until(lambda: "LiteWolf has to start again for that" in says(), 5), says())
+        w.shot("2-start-again")
+        w.click("chrome", "#extbtn")
+        check("... and so does the menu", until(lambda: "start again" in menu(), 5), menu())
+        w.click("chrome", "#extbtn")
+        told.clear()
+        w.click("tab", "#again-now")
+        w.app.wait(30)
+        again = until(lambda: w.api("/api/addons").get("supported"), 40)
+        now = lambda: [(t["url"], t["active"]) for t in w.api("/api/tabs").get("tabs", [])]
+        check("it starts again with its tabs, and the Add-ons page in front", again and any(u == "https://a-tab.invalid/" for u, _ in now()) and [u for u, a in now() if a] == ["wolf://localhost/addons"], now())
+        check("... and add-ons run", said("background", 40) is not None, told)
+        check("... and can be added there", until(lambda: "Yours" in says() and "has to start again" not in says(), 15), says())
+        time.sleep(1)
+        w.shot("2-after-the-start")
+        w.api("/api/window/close")
+        check("... and it closes as always", until(lambda: not w.api("/api/tabs"), 15))
     finally:
         w.stop()
         shutil.rmtree(w.dir, ignore_errors=True)

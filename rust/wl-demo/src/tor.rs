@@ -4,11 +4,11 @@
 //! switch is used, and only exactly the file named here is accepted.
 //!
 //! Each such window is a process with a Tor of its own, which ends with it. The web engine and
-//! WolfLite itself know no other way out (see `engine` in the shell, and wl_net::stay_here):
+//! LiteWolf itself know no other way out (see `engine` in the shell, and wl_net::stay_here):
 //! where Tor isn't running, nothing loads.
 //!
-//! The engine isn't told where Tor listens. It asks a door that WolfLite itself holds open for
-//! as long as the window is there (see tor/door.rs), and which leads to the Tor that WolfLite
+//! The engine isn't told where Tor listens. It asks a door that LiteWolf itself holds open for
+//! as long as the window is there (see tor/door.rs), and which leads to the Tor that LiteWolf
 //! has started and sees running, or nowhere. So no other program can take Tor's place, neither
 //! before it is there nor after it has ended.
 
@@ -229,7 +229,7 @@ fn put_in_place(file: &Path, p: &Package, home: &Path) -> io::Result<()> {
         std::fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
         Ok(())
     })?;
-    // Versions that WolfLite used before.
+    // Versions that LiteWolf used before.
     for f in std::fs::read_dir(home)?.flatten() {
         if f.file_name().to_string_lossy().starts_with(|c: char| c.is_ascii_digit()) {
             let _ = std::fs::remove_dir_all(f.path());

@@ -1,6 +1,6 @@
-// Live check only (probe=1). Injected BEFORE WolfLite's page scripts, so its hooks sit
-// underneath theirs: it sees each request as it leaves (with WolfLite's flag) and each
-// reply as YouTube sent it (before WolfLite cleans it). Only field names, sizes and
+// Live check only (probe=1). Injected BEFORE LiteWolf's page scripts, so its hooks sit
+// underneath theirs: it sees each request as it leaves (with LiteWolf's flag) and each
+// reply as YouTube sent it (before LiteWolf cleans it). Only field names, sizes and
 // video ids are recorded, never a request's contents (those hold your address and
 // YouTube's visitor id).
 (function () {

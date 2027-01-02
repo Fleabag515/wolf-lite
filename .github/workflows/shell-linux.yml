@@ -1,5 +1,5 @@
 name: shell-linux
-# Build, smoke-test and package the WolfLite shell on Linux (WebKitGTK).
+# Build, smoke-test and package the LiteWolf shell on Linux (WebKitGTK).
 # The shell uses the system web engine, so the binary stays tiny and links the
 # distro's libwebkit2gtk. Artifacts: .tar.gz (user install), .deb, smoke screenshot.
 on:
@@ -13,7 +13,7 @@ on:
 
 jobs:
   build:
-    # The oldest Ubuntu WolfLite supports: built here, it runs on this one and every newer one.
+    # The oldest Ubuntu LiteWolf supports: built here, it runs on this one and every newer one.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
         run: cargo test --release -p wolf-shell
 
       - name: Size
-        run: ls -l rust/target/release/wolf-shell && strip -s rust/target/release/wolf-shell -o /tmp/wolf-shell.stripped && ls -l /tmp/wolf-shell.stripped
+        run: ls -l rust/target/release/wolf-shell && strip -s rust/target/release/wolf-shell -o /tmp/litewolf.stripped && ls -l /tmp/litewolf.stripped
 
       - name: Smoke test (xvfb + session bus)
         run: |
@@ -55,7 +55,7 @@ jobs:
       # The newest public release up to 0.4.2, the last version with a port and no channel. The
       # channel test looks at what this one does when such a one runs. (A list asked for with a
       # token that may write has drafts in it, hence the filter.)
-      - name: Get an older WolfLite for the channel test
+      - name: Get an older LiteWolf for the channel test
         id: older
         timeout-minutes: 3
         env:
@@ -75,13 +75,13 @@ jobs:
           }
           for i in 1 2 3; do
             if get; then
-              echo "The older WolfLite is $TAG"
+              echo "The older LiteWolf is $TAG"
               echo "bin=$DIR/$FILE" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             sleep 5
           done
-          MISSED="Not tested: what WolfLite does when an older version runs. No older release could be downloaded."
+          MISSED="Not tested: what LiteWolf does when an older version runs. No older release could be downloaded."
           echo "::warning title=Part of the channel test was left out::$MISSED"
           echo ":warning: $MISSED" >> "$GITHUB_STEP_SUMMARY"
 
@@ -117,34 +117,44 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-icons.py "$PWD/rust/target/release/wolf-shell" "$PWD/out"
 
+      - name: Look test (light or dark like the desktop, also when it changes)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" \
+            python3 packaging/linux/smoke-look.py "$PWD/rust/target/release/wolf-shell" "$PWD/out/look"
+
+      - name: Default browser test (the button in Settings, in a home folder of its own)
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-default.py "$PWD/rust/target/release/wolf-shell" "$PWD/out/default"
+
       - name: Passwords test (the vault, filling, what no website gets, the offer to save, the import)
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
-            python3 packaging/linux/smoke-passwords.py "$PWD/rust/target/release/wolf-shell" "$PWD/rust/target/release/wolflite-vault" "$PWD/out/passwords"
+            python3 packaging/linux/smoke-passwords.py "$PWD/rust/target/release/wolf-shell" "$PWD/rust/target/release/litewolf-vault" "$PWD/out/passwords"
 
       - name: Add-ons test (our own small one, and what websites and add-ons must not get at)
         run: |
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
             python3 packaging/linux/smoke-addons.py "$PWD/rust/target/release/wolf-shell" "$PWD/out/addons"
 
-      # Fixed file names, so https://github.com/Fleabag515/wolf-lite/releases/latest/download/<name>
+      # Fixed file names, so https://github.com/Fleabag515/litewolf/releases/latest/download/<name>
       # (the README's download button and copy-paste lines) always gets the newest release.
       - name: Package (.tar.gz + .deb)
         run: |
           VER=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
-          ROOT=wolflite-linux-x86_64
+          ROOT=litewolf-linux-x86_64
           mkdir -p $ROOT/bin $ROOT/share/applications $ROOT/share/icons/hicolor/scalable/apps
-          install -m 755 /tmp/wolf-shell.stripped $ROOT/bin/wolf-shell
-          install -m 644 packaging/linux/wolflite.desktop $ROOT/share/applications/
-          install -m 644 docs/brand/wolflite-icon.svg $ROOT/share/icons/hicolor/scalable/apps/wolflite.svg
+          install -m 755 /tmp/litewolf.stripped $ROOT/bin/litewolf
+          install -m 644 packaging/linux/litewolf.desktop packaging/linux/wolflite.desktop $ROOT/share/applications/
+          install -m 644 docs/brand/litewolf-icon.svg $ROOT/share/icons/hicolor/scalable/apps/litewolf.svg
           install -m 755 packaging/linux/install.sh $ROOT/install.sh
           tar -czf out/$ROOT.tar.gz $ROOT
           # the bare binary is what the in-app updater downloads
-          install -m 755 /tmp/wolf-shell.stripped out/wolf-shell-linux-x86_64
+          install -m 755 /tmp/litewolf.stripped out/litewolf-linux-x86_64
 
           # With the password service, which needs an account of its own. The .tar.gz is for one
-          # user and doesn't have it: passwords are kept by WolfLite itself there.
-          packaging/linux/make-deb.sh "$VER" /tmp/wolf-shell.stripped rust/target/release/wolflite-vault out/$ROOT.deb
+          # user and doesn't have it: passwords are kept by LiteWolf itself there.
+          packaging/linux/make-deb.sh "$VER" /tmp/litewolf.stripped rust/target/release/litewolf-vault out/$ROOT.deb
           ls -l out; sha256sum out/*.tar.gz out/*.deb | tee out/SHA256SUMS
 
       - name: Install test (the README's copy-paste lines, pointed at this build)
@@ -154,25 +164,34 @@ jobs:
           for i in $(seq 1 40); do curl -fs -o /dev/null http://127.0.0.1:8765/SHA256SUMS && break; sleep 0.25; done
           URL=http://127.0.0.1:8765
           # The download button: the .deb, installed for everyone
-          wget -q -O /tmp/wolflite.deb $URL/wolflite-linux-x86_64.deb && sudo apt-get install -y /tmp/wolflite.deb
-          test -x /usr/bin/wolf-shell && test -f /usr/share/applications/wolflite.desktop
-          sudo apt-get remove -y wolflite-shell
-          test ! -e /usr/bin/wolf-shell
+          wget -q -O /tmp/litewolf.deb $URL/litewolf-linux-x86_64.deb && sudo apt-get install -y /tmp/litewolf.deb
+          test -x /usr/bin/litewolf && test -x /usr/bin/wolf-shell && test -f /usr/share/applications/litewolf.desktop
+          sudo apt-get remove -y litewolf
+          test ! -e /usr/bin/litewolf && test ! -L /usr/bin/wolf-shell
           # The line to copy and paste: the .tar.gz and its install.sh, for this user only
           export PREFIX="$RUNNER_TEMP/home/.local"
-          wget -qO- $URL/wolflite-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/wolflite-linux-x86_64/install.sh
-          test -x "$PREFIX/bin/wolf-shell"
-          grep -qx "Exec=$PREFIX/bin/wolf-shell %u" "$PREFIX/share/applications/wolflite.desktop"
-          /tmp/wolflite-linux-x86_64/install.sh --uninstall
-          test ! -e "$PREFIX/bin/wolf-shell"
+          wget -qO- $URL/litewolf-linux-x86_64.tar.gz | tar -xz -C /tmp && /tmp/litewolf-linux-x86_64/install.sh
+          test -x "$PREFIX/bin/litewolf" && test -x "$PREFIX/bin/wolf-shell"
+          grep -qx "Exec=$PREFIX/bin/litewolf %u" "$PREFIX/share/applications/litewolf.desktop"
+          grep -qx "Exec=$PREFIX/bin/litewolf %u" "$PREFIX/share/applications/wolflite.desktop"
+          /tmp/litewolf-linux-x86_64/install.sh --uninstall
+          test ! -e "$PREFIX/bin/litewolf" && test ! -L "$PREFIX/bin/wolf-shell"
           kill $SERVER
           echo "INSTALL TEST OK"
+
+      - name: Rename test (the .deb takes the place of WolfLite 0.4.3, and its data arrives)
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/wolflite-0.4.3.deb \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.4.3/wolflite-linux-x86_64.deb"
+          echo "be1f9f2d39068bf598dbe43a360e3c5130149350c2baa694a5ebf641256e401b  /tmp/wolflite-0.4.3.deb" | sha256sum -c -
+          sudo xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 packaging/linux/smoke-rename.py /tmp/wolflite-0.4.3.deb "$PWD/out/litewolf-linux-x86_64.deb"
 
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wolflite-shell-linux
+          name: litewolf-shell-linux
           path: |
             out/*
             shell.log
@@ -191,7 +210,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: wolflite-shell-linux
+          name: litewolf-shell-linux
           path: shell
       - name: Password service test (the .deb installs it, and nobody gets at its files and memory)
         run: |

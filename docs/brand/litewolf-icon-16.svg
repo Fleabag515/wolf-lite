@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="16" height="16" role="img" aria-label="WolfLite">
-  <!-- WolfLite app icon drawn for exactly 16 px: one unit inside the group is one pixel. Author: WolfLite project (own artwork). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="16" height="16" role="img" aria-label="LiteWolf">
+  <!-- LiteWolf app icon drawn for exactly 16 px: one unit inside the group is one pixel. Author: LiteWolf project (own artwork). -->
   <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#24345F"/><stop offset="1" stop-color="#0D1428"/></linearGradient></defs>
   <g transform="scale(64)">
     <rect width="16" height="16" rx="4" fill="url(#g)"/>

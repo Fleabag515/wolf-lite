@@ -15,12 +15,12 @@ import subprocess
 import sys
 import time
 
-SOCKET = "/run/wolflite-vault.sock"
-STATE = "/var/lib/wolflite-vault"
-KEY = "/var/lib/wolflite-vault-key"
-PROGRAM = "/usr/lib/wolflite/wolflite-vault"
+SOCKET = "/run/litewolf-vault.sock"
+STATE = "/var/lib/litewolf-vault"
+KEY = "/var/lib/litewolf-vault-key"
+PROGRAM = "/usr/lib/litewolf/litewolf-vault"
 MASTER = "made up master"
-OTHER = "wolflite-test"
+OTHER = "litewolf-test"
 
 
 def run(*command):
@@ -35,7 +35,7 @@ def quiet(*command):
 def check(what, good):
     print(("ok    " if good else "FAILED"), what, flush=True)
     if not good:
-        subprocess.run(["journalctl", "--no-pager", "-n", "60", "-u", "wolflite-vault.service", "-u", "wolflite-vault.socket"])
+        subprocess.run(["journalctl", "--no-pager", "-n", "60", "-u", "litewolf-vault.service", "-u", "litewolf-vault.socket"])
         sys.exit(1)
 
 
@@ -90,10 +90,10 @@ def main():
         run("useradd", "--create-home", OTHER)
 
     install(deb)
-    account = pwd.getpwnam("wolflite-vault")
+    account = pwd.getpwnam("litewolf-vault")
     check("the account can't log in", account.pw_shell == "/usr/sbin/nologin" and account.pw_uid < 1000)
-    check("the socket waits", run("systemctl", "is-active", "wolflite-vault.socket") == "active")
-    check("and will after a restart of the computer", run("systemctl", "is-enabled", "wolflite-vault.socket") == "enabled")
+    check("the socket waits", run("systemctl", "is-active", "litewolf-vault.socket") == "active")
+    check("and will after a restart of the computer", run("systemctl", "is-enabled", "litewolf-vault.socket") == "enabled")
     status = json.loads(run("runuser", "-u", user, "--", PROGRAM, "--status"))
     print(status)
     check("the service answers", status["state"] == "none" and status["protection"] == "service")
@@ -112,15 +112,15 @@ def main():
     check("another connection is locked", second.state() == "locked" and second.ask("list", filter="") == {"Err": "locked"})
     check("another user has no vault", Connection(OTHER).state() == "none")
 
-    pid = run("systemctl", "show", "-P", "MainPID", "wolflite-vault.service")
+    pid = run("systemctl", "show", "-P", "MainPID", "litewolf-vault.service")
     runs_as = int(next(l for l in open(f"/proc/{pid}/status") if l.startswith("Uid:")).split()[1])
     check("the service runs as its account", runs_as == account.pw_uid)
     for name in (user, OTHER):
         check(f"{name} can't read the files", denied(name, "ls", STATE) and denied(name, "cat", f"{STATE}/{uid}/vault"))
-        check(f"{name} can't read the device secret", denied(name, "ls", KEY) and denied(name, "ls", "/run/wolflite-vault"))
+        check(f"{name} can't read the device secret", denied(name, "ls", KEY) and denied(name, "ls", "/run/litewolf-vault"))
         check(f"{name} can't read its memory", denied(name, "head", "-c1", f"/proc/{pid}/mem") and denied(name, "cat", f"/proc/{pid}/maps"))
-    check("nor can the service's account read the device secret", denied("wolflite-vault", "ls", KEY))
-    check("it was handed over and taken away", os.listdir("/run/wolflite-vault") == [])
+    check("nor can the service's account read the device secret", denied("litewolf-vault", "ls", KEY))
+    check("it was handed over and taken away", os.listdir("/run/litewolf-vault") == [])
     modes = {f: oct(os.stat(os.path.join(d, f)).st_mode & 0o777) for d, _, fs in os.walk(STATE) for f in fs}
     check(f"files are for their owner only: {modes}", modes and set(modes.values()) == {"0o600"})
     locked = next(l for l in open(f"/proc/{pid}/status") if l.startswith("VmLck:"))
@@ -137,30 +137,30 @@ def main():
     check("and can be unlocked", mine.ask("unlock", master=MASTER) == {"Ok": "done"})
     check("with all in it", len(mine.ask("list", filter="")["Ok"]["list"]) == 1)
     check("a wrong master password has to wait", mine.ask("unlock", master="not the master") == {"Err": {"wrong_password": {"wait_seconds": 1}}})
-    run("systemctl", "kill", "-s", "KILL", "wolflite-vault.service")
+    run("systemctl", "kill", "-s", "KILL", "litewolf-vault.service")
     time.sleep(1.5)
     check("it comes back after it was killed", Connection(user).state() == "locked")
 
-    print(run("systemd-analyze", "security", "--no-pager", "wolflite-vault.service").splitlines()[-1])
-    run("apt-get", "remove", "-y", "wolflite-shell")
-    check("removing WolfLite stops it", not os.path.exists(SOCKET) and not os.path.exists(PROGRAM))
+    print(run("systemd-analyze", "security", "--no-pager", "litewolf-vault.service").splitlines()[-1])
+    run("apt-get", "remove", "-y", "litewolf")
+    check("removing LiteWolf stops it", not os.path.exists(SOCKET) and not os.path.exists(PROGRAM))
     check("and keeps the vaults", os.path.exists(f"{STATE}/{uid}/vault"))
     install(deb)
     mine = Connection(user)
     check("they open when it is installed again", mine.ask("unlock", master=MASTER) == {"Ok": "done"})
     # Another device secret, as on another computer.
-    run("systemctl", "stop", "wolflite-vault.service")
+    run("systemctl", "stop", "litewolf-vault.service")
     for name in os.listdir(KEY):
         os.remove(os.path.join(KEY, name))
     mine = Connection(user)
     check("without the device secret the master password is no use", mine.ask("unlock", master=MASTER) == {"Err": "other_device"})
     check("the recovery key is", mine.ask("unlock_with_recovery", key=recovery, new_master="another master") == {"Ok": "done"})
-    log = run("journalctl", "--no-pager", "-u", "wolflite-vault.service")
+    log = run("journalctl", "--no-pager", "-u", "litewolf-vault.service")
     print(log)
     check("nothing secret in the log", not any(w in log for w in (MASTER, "another master", "made up", recovery)))
-    run("apt-get", "purge", "-y", "wolflite-shell")
+    run("apt-get", "purge", "-y", "litewolf")
     check("purging it deletes them", not os.path.exists(STATE) and not os.path.exists(KEY))
-    check("and the account", quiet("id", "wolflite-vault") != 0)
+    check("and the account", quiet("id", "litewolf-vault") != 0)
     run("userdel", "-r", OTHER)
     print("VAULT TEST OK")
 

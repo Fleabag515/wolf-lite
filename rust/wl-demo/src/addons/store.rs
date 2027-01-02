@@ -15,7 +15,7 @@ const MOZILLA: &str = "https://addons.mozilla.org/api/v5/addons";
 const CHROME: &str = "https://clients2.google.com/service/update2/crx";
 const MAX_PACKAGE: u64 = 120 * 1024 * 1024;
 
-/// Well-known add-ons that were tried in WolfLite, offered before you search for anything.
+/// Well-known add-ons that were tried in LiteWolf, offered before you search for anything.
 pub const PICKS: &[&str] = &[
     "uBlock0@raymondhill.net",
     "addon@darkreader.org",
@@ -40,7 +40,7 @@ pub struct Found {
 
 /// A package, and what the catalogue says about it.
 pub struct Package {
-    /// Its folder name in WolfLite's data, and its name in requests.
+    /// Its folder name in LiteWolf's data, and its name in requests.
     pub key: String,
     pub guid: String,
     pub zip: Vec<u8>,

@@ -1,4 +1,4 @@
-//! WolfLite session store.
+//! LiteWolf session store.
 //!
 //! Goal: replace the hot path of Firefox's sessionstore with a small, fast,
 //! crash-safe component. Design constraints:

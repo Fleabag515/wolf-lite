@@ -1,6 +1,6 @@
-// Added by WolfLite to every add-on, before the add-on's own scripts in its background
+// Added by LiteWolf to every add-on, before the add-on's own scripts in its background
 // and on its pages. The engine is not a full browser with one window and a tab strip:
-// every WolfLite tab is a window of its own to it. And Firefox has a few functions it
+// every LiteWolf tab is a window of its own to it. And Firefox has a few functions it
 // lacks. This makes up for what add-ons trip over most.
 (() => {
   "use strict";
@@ -22,8 +22,8 @@
   };
 
   // "The tab in front" is the page you are looking at. To the engine it is whatever was
-  // clicked last, which can be this add-on's own little window or WolfLite's toolbar. And
-  // it calls every WolfLite tab a pop-up window, not a normal one.
+  // clicked last, which can be this add-on's own little window or LiteWolf's toolbar. And
+  // it calls every LiteWolf tab a pop-up window, not a normal one.
   const own = api.runtime.getURL(""), toolbar = /^http:\/\/127\.0\.0\.1(:\d+)?\/chrome$/, wolflite = /^http:\/\/127\.0\.0\.1(:\d+)?\/(chrome|start|history|settings|about|bookmarks|import|addons)([?#]|$)/;
   const inFront = async (query, q) => {
     const { currentWindow, lastFocusedWindow, windowId, ...rest } = q;
@@ -38,7 +38,7 @@
   const normal = (w) => (w && w.type === "popup" ? { ...w, type: "normal" } : w);
   replace("windows", "getAll", (native) => async () => (await native({ populate: true })).filter((w) => !(w.tabs || []).some((t) => toolbar.test(t.url || ""))).map(normal));
   for (const name of ["get", "getCurrent", "getLastFocused"]) replace("windows", name, (native) => async (...a) => normal(await native(...a)));
-  // WolfLite opens new tabs itself, so the engine has no tab to answer with.
+  // LiteWolf opens new tabs itself, so the engine has no tab to answer with.
   const opened = (url) => ({ id: -1, index: 0, windowId: -1, active: true, highlighted: true, pinned: false, incognito: false, status: "loading", url });
   replace("tabs", "create", (native) => async (o) => (await native({ ...(o && o.url ? { url: o.url } : {}) })) || opened(o && o.url));
   // A window of its own would be bare: no address bar, no ad blocking. Open a tab.
@@ -77,13 +77,13 @@
       const { icons, viewTypes, command, ...item } = o || {};
       if (item.contexts) {
         item.contexts = [].concat(item.contexts).filter((c) => places.has(c));
-        if (!item.contexts.length) return item.id;   // only for places WolfLite doesn't have
+        if (!item.contexts.length) return item.id;   // only for places LiteWolf doesn't have
       }
       return cb ? create(item, cb) : create(item);
     });
   }
 
-  // An add-on WolfLite changed or updated is given to the engine again, which calls that
+  // An add-on LiteWolf changed or updated is given to the engine again, which calls that
   // installing. To the add-on it is an update: no welcome page, and nothing is set up anew.
   const before = null;   // [its id, its version then], filled in for one you already had
   const installed = api.runtime.onInstalled;

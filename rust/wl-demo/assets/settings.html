@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WolfLite — settings</title>
+<title>LiteWolf — settings</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
   .list-row-meta { white-space: normal; }
@@ -110,12 +110,23 @@
   </header>
   <p class="page-note" id="private-note" role="status" hidden><b>This is a private window. Settings are changed in a normal window.</b> What you change here is not kept: it holds until you close this window.</p>
 
+  <h2 class="overline">Default browser</h2>
+  <div class="list">
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="list-row-title" id="def-title">LiteWolf</div>
+        <div class="list-row-meta" id="def-meta" role="status">Checking status</div>
+      </div>
+      <button class="btn btn-sm" id="def-make" hidden>Make LiteWolf my default browser</button>
+    </div>
+  </div>
+
   <h2 class="overline">Updates</h2>
   <p class="page-note">Checking fetches one small signed file from GitHub, at most once a day. Nothing about you or your browsing is sent. Updates are verified against a built-in key before they are installed.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title" id="upd-title">WolfLite</div>
+        <div class="list-row-title" id="upd-title">LiteWolf</div>
         <div class="list-row-meta" id="upd-meta">Checking status</div>
       </div>
       <button class="btn secondary btn-sm" id="upd-check">Check now</button>
@@ -131,14 +142,14 @@
     <div class="list-row" id="sm-row" hidden>
       <div class="list-row-main">
         <div class="list-row-title">Show in the Start menu</div>
-        <div class="list-row-meta" id="sm-meta">Find WolfLite by pressing the Windows key and typing its name</div>
+        <div class="list-row-meta" id="sm-meta">Find LiteWolf by pressing the Windows key and typing its name</div>
       </div>
       <label class="switch"><input type="checkbox" id="sm-on"><span class="slider"></span></label>
     </div>
   </div>
 
   <h2 class="overline">Tabs and history</h2>
-  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed WolfLite, those you had closed before, and the videos you were watching are offered on the start page the next time.</p>
+  <p class="page-note">Ctrl+Shift+T brings back the tab you closed last. The tabs that were open when you closed LiteWolf, those you had closed before, and the videos you were watching are offered on the start page the next time.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -149,7 +160,7 @@
     </div>
     <div class="list-row">
       <div class="list-row-main">
-        <div class="list-row-title">Remember tabs and history after closing WolfLite</div>
+        <div class="list-row-title">Remember tabs and history after closing LiteWolf</div>
         <div class="list-row-meta" id="tabs-meta">The pages you visited, your tabs and how far each video got, kept only on this computer. Clearing your history clears them too</div>
       </div>
       <label class="switch"><input type="checkbox" id="tabs-remember"><span class="slider"></span></label>
@@ -168,7 +179,7 @@
   </div>
 
   <h2 class="overline">Search</h2>
-  <p class="page-note">As you type in the address bar or on the start page, WolfLite suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
+  <p class="page-note">As you type in the address bar or on the start page, LiteWolf suggests sites you have visited, your bookmarks and your open tabs, and completes the address of a site you visit often. That part is worked out on your computer.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -180,7 +191,7 @@
   </div>
 
   <h2 class="overline">Display</h2>
-  <p class="page-note">The theme is for WolfLite itself, and for websites that have a dark mode of their own. Dimming softens very bright pages of any site by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. Its controls are in the toolbar too, under the arrow next to the dim button.</p>
+  <p class="page-note">The theme is for LiteWolf itself, and for websites that have a dark mode of their own. Dimming softens very bright pages of any site by lowering light backgrounds. Text colors are not changed, and images and video only if you choose. Its controls are in the toolbar too, under the arrow next to the dim button.</p>
   <div class="list">
     <div class="list-row">
       <div class="list-row-main">
@@ -188,9 +199,9 @@
         <div class="list-row-meta" id="theme-meta"></div>
       </div>
       <div class="segmented" role="group" aria-label="Theme" id="theme">
-        <button type="button" data-theme-to="system">System</button>
-        <button type="button" data-theme-to="light">Light</button>
-        <button type="button" data-theme-to="dark">Dark</button>
+        <button type="button" data-theme-to="system">System<small>follows your computer</small></button>
+        <button type="button" data-theme-to="light">BriteWolf<small>light</small></button>
+        <button type="button" data-theme-to="dark">NiteWolf<small>dark</small></button>
       </div>
     </div>
     <div class="list-row">
@@ -432,7 +443,7 @@ $('save').onclick = async () => {
 
 (async () => {
   const $ = id => document.getElementById(id), buttons = [...document.querySelectorAll('[data-theme-to]')];
-  const META = { system: "Light or dark, like your computer's setting", light: 'Always light', dark: 'Always dark' };
+  const META = { system: "Light or dark, like your computer's setting", light: 'BriteWolf: always light', dark: 'NiteWolf: always dark' };
   const show = d => {
     if (!d || !d.theme) return;
     buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeTo === d.theme)));
@@ -491,7 +502,7 @@ $('save').onclick = async () => {
   const $ = id => document.getElementById(id);
   const when = ts => ts ? new Date(ts * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : 'never';
   const show = d => {
-    $('upd-title').textContent = 'WolfLite ' + d.current;
+    $('upd-title').textContent = 'LiteWolf ' + d.current;
     $('upd-auto').checked = d.enabled;
     const inst = $('upd-install');
     if (d.busy) { $('upd-meta').textContent = 'Installing the update, the app will restart'; inst.hidden = true; return; }
@@ -504,6 +515,23 @@ $('save').onclick = async () => {
   $('upd-check').onclick = async () => { $('upd-check').disabled = true; $('upd-meta').textContent = 'Checking'; show(await api('/api/update/check')); $('upd-check').disabled = false; };
   $('upd-install').onclick = async () => { $('upd-install').disabled = true; $('upd-meta').textContent = 'Downloading and verifying'; const r = await api('/api/update/apply'); if (r.error) { $('upd-meta').textContent = r.error; $('upd-install').disabled = false; } };
   $('upd-auto').onchange = async () => show(await api('/api/update/set?enabled=' + ($('upd-auto').checked ? 1 : 0)));
+})();
+
+// Default browser
+(async () => {
+  const title = $('def-title'), meta = $('def-meta'), make = $('def-make'), windows = navigator.userAgent.includes('Windows');
+  const show = (d, clicked) => {
+    title.textContent = d.is ? 'LiteWolf is your default browser' : 'LiteWolf is not your default browser';
+    make.hidden = d.is || !!d.instead;
+    meta.textContent = d.error || (d.is ? 'Links in other programs open in it' : d.instead
+      || (!windows ? 'Links in other programs open in another browser' : clicked ? 'Now choose LiteWolf on the page of Windows that has opened' : 'Windows asks you for the last click, on a page that opens'));
+    meta.style.color = d.error ? 'var(--danger)' : '';
+  };
+  const ask = (p) => api(p).catch(() => ({ error: 'LiteWolf did not respond.' }));
+  make.onclick = async () => { make.disabled = true; show(await ask('/api/default-browser/set'), true); make.disabled = false; };
+  // Back from the settings of the system: perhaps it was chosen there.
+  window.addEventListener('focus', async () => { const d = await ask('/api/default-browser'); if (d.is) show(d); });
+  show(await ask('/api/default-browser'));
 })();
 
 (async () => {

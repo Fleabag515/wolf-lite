@@ -1,6 +1,6 @@
 [package]
 name = "wl-adblock"
-description = "WolfLite native content blocking: uBO-class filtering built into the browser"
+description = "LiteWolf native content blocking: uBO-class filtering built into the browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

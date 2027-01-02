@@ -375,7 +375,7 @@ test("ads: an XHR for video data is cleaned too, and so is a blank frame YouTube
   assert.strictEqual(other.responseText, text, "other addresses untouched");
   function rename(t) { return t.replace(/"(adPlacements|adSlots|playerAds)"/g, "!"); }
 
-  // a blank frame inside the page: WolfLite's scripts run there too, and hand its window to the page's hook
+  // a blank frame inside the page: LiteWolf's scripts run there too, and hand its window to the page's hook
   const replies = { "/youtubei/v1/player": JSON.stringify(AD_DATA) };
   const top = fetching("https://www.youtube.com/watch?v=abc", replies);
   const before = network("https://www.youtube.com/watch?v=abc", replies);
@@ -458,7 +458,7 @@ test("sound on hover previews: only for the preview under the mouse, never an au
   const p = page("https://www.youtube.com/");
   assert.ok(p.attrs.has("data-ytx-unmute"), "on by default");
   let unmutes = 0;
-  const preview = { unMute: () => unmutes++, getBoundingClientRect: () => ({ left: 100, top: 100, right: 300, bottom: 212 }) };
+  const preview = { closest: () => null, unMute: () => unmutes++, getBoundingClientRect: () => ({ left: 100, top: 100, right: 300, bottom: 212 }) };
   const play = () => { const video = { muted: true, closest: (q) => (q === "#inline-preview-player" ? preview : null) }; p.fire("playing", { target: video }); return video; };
   assert.strictEqual(play().muted, true, "an in-feed ad starts playing before the mouse has moved: stays muted");
   p.fire("pointermove", { clientX: 900, clientY: 600 });
@@ -523,4 +523,154 @@ test("the volume curve is only applied on YouTube Music", () => {
   const v = new p.ctx.HTMLMediaElement();
   v.volume = 0.5;
   assert.strictEqual(v._v, 0.5);
+});
+
+test("promotions that look like ads are hidden outside an ad's place too", () => {
+  const css = page("https://www.youtube.com/").css();
+  assert.match(css, /ytd-rich-item-renderer:has\(feed-ad-metadata-view-model, ad-button-view-model/);
+});
+
+test("Linux only: no blur under the top bar", () => {
+  const linux = page("https://www.youtube.com/", null, 1300, { WL_IPC: true }), other = page("https://www.youtube.com/", null, 1300);
+  assert.match(linux.css(), /#frosted-glass \{ backdrop-filter: none/);
+  assert.ok(!/frosted/.test(other.css()));
+  assert.ok(!/frosted/.test(page("https://music.youtube.com/", null, 0, { WL_IPC: true }).css()));
+});
+
+// The highlight behind a card reaches out of it, and while a preview lies over the card the card
+// isn't ":hover": a rule that clips cards, even "all but the one under the mouse", cuts it off.
+test("nothing clips a video's card or depends on the mouse being over it", () => {
+  for (const more of [{ WL_IPC: true }, {}]) {
+    const p = page("https://www.youtube.com/", null, 1300, more);
+    for (const rule of (p.css() + p.gridCss()).split("}")) {
+      const [cards, what] = rule.split("{");
+      if (!/ytd-rich-item-renderer/.test(cards)) continue;
+      assert.ok(!/:hover|:focus/.test(cards), cards);
+      assert.ok(!/content-visibility|contain|overflow|clip|padding/.test(what), what);
+    }
+    assert.match(p.gridCss(), /max-width: 320px !important; margin-left: 8px !important; margin-right: 8px/);
+  }
+});
+
+test("sound: a hover preview and the video you chose are never heard together", () => {
+  const p = page("https://www.youtube.com/"), later = [];
+  p.ctx.setTimeout = (fn) => later.push(fn);
+  let state = -1, unmutes = 0, mutes = 0;
+  const preview = { closest: () => null, unMute: () => unmutes++, mute: () => mutes++, getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 200 }) };
+  p.ctx.document.getElementById = (id) => (id === "movie_player" ? { getPlayerState: () => state } : id === "inline-preview-player" ? preview : null);
+  const starts = (where) => { const video = { muted: true, closest: (q) => (q === where ? preview : null) }; p.fire("playing", { target: video }); return video; };
+  p.fire("pointermove", { clientX: 50, clientY: 50 });
+  starts("#inline-preview-player");
+  assert.strictEqual(unmutes, 1);
+  state = 3; // the chosen video is loading: neither the second try nor a new preview gets sound
+  later.forEach((fn) => fn());
+  assert.strictEqual(starts("#inline-preview-player").muted, true);
+  assert.strictEqual(unmutes, 1);
+  state = 1;
+  starts("#movie_player");
+  assert.strictEqual(mutes, 1, "a preview still there goes quiet when the chosen video starts");
+});
+
+// A home page of 1920 x 1000 with YouTube's bars and one preview box lying over a card.
+function previewPage(more) {
+  const at = (left, top, width, height) => () => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const marks = new Map(), vars = {}, state = { plays: true, watch: null };
+  const video = { paused: false, currentTime: 1, muted: true };
+  const card = { kind: "card", closest: (q) => (q.startsWith("ytd-ad-slot") ? card.ad || null : card) };
+  const box = {
+    place: [920, 300, 320, 180],
+    getBoundingClientRect: () => at(...box.place)(), getClientRects: () => (box.place[2] ? [1] : []), contains: (e) => e === preview || e === box,
+    style: { setProperty: (k, v) => (vars[k] = parseFloat(v)) }, setAttribute: (k, v) => marks.set(k, v), removeAttribute: (k) => marks.delete(k),
+    querySelector: (q) => (q === "#inline-preview-player" ? preview : q === ".ytdVideoPreviewPlaying" && state.plays ? {} : null), closest: () => box,
+  };
+  const preview = { closest: (q) => (/hit-box/.test(q) ? box : q === "#inline-preview-player" ? preview : null), getBoundingClientRect: () => at(...box.place)(), querySelector: () => video };
+  const p = page("https://www.youtube.com/", null, 0, { innerHeight: 1000, MutationObserver: function (fn) { state.watch = fn; this.observe = this.disconnect = () => {}; }, ...more });
+  p.ctx.document.documentElement.clientWidth = 1920;
+  p.ctx.document.elementsFromPoint = () => [box, card];
+  p.ctx.document.getElementById = (id) => ({ "page-manager": { getBoundingClientRect: at(240, 56, 1680, 5000) }, "masthead-container": { getBoundingClientRect: at(0, 0, 1920, 56) }, "frosted-glass": { getBoundingClientRect: at(0, 0, 1920, 112) } })[id] || null;
+  const grown = () => marks.has("data-ytx-grown");
+  // where the grown box is, by what the style sheet says: 1.25 times, from --ytx-x / --ytx-y
+  const where = () => { const [l, t, w, h] = box.place, x = vars["--ytx-x"], y = vars["--ytx-y"]; return [l - x / 4, t - y / 4, w * 1.25, h * 1.25].map(Math.round); };
+  const hover = (x, y) => p.fire("pointermove", { clientX: x, clientY: y });
+  const starts = () => p.fire("playing", { target: { closest: (q) => (q === "#inline-preview-player" ? preview : null) } });
+  const over = (e) => p.fire("pointerover", { target: { closest: (q) => (/hit-box/.test(q) ? e : null) } });
+  return { ...p, box, card, video, state, grown, where, hover, starts, over };
+}
+
+test("hover previews grow once the video runs, and stay inside the page's part of the window", () => {
+  for (const [place, want] of [
+    [[920, 300, 320, 180], [880, 278, 400, 225]], // in the middle: the same on all sides
+    [[248, 300, 320, 180], [240, 278, 400, 225]], // beside the sidebar
+    [[1592, 300, 320, 180], [1520, 278, 400, 225]], // at the right edge
+    [[920, 120, 320, 180], [880, 112, 400, 225]], // below the top bar
+    [[920, 50, 320, 180], [880, 112, 400, 225]], // half under it
+    [[920, 900, 320, 180], [880, 775, 400, 225]], // half below the window
+  ]) {
+    const p = previewPage();
+    p.box.place = place;
+    p.hover(place[0] + 100, Math.min(990, place[1] + 90));
+    assert.ok(!p.grown(), "not before it plays");
+    p.starts();
+    assert.ok(p.grown());
+    assert.deepStrictEqual(p.where(), want);
+  }
+});
+
+test("hover previews don't grow without the mouse on them, for ads, for upright videos, or without room", () => {
+  const no = (why, set) => { const p = previewPage(); p.hover(1000, 350); set(p); p.starts(); assert.ok(!p.grown(), why); };
+  no("mouse elsewhere", (p) => p.hover(1500, 800));
+  no("an ad's place", (p) => (p.card.ad = {}));
+  no("upright, as Shorts are", (p) => { p.box.place = [920, 300, 180, 320]; });
+  no("no room", (p) => { p.box.place = [300, 120, 1500, 840]; });
+});
+
+test("a grown preview is small again when the mouse leaves it and before it goes to the next card", () => {
+  const p = previewPage();
+  p.hover(1000, 350);
+  p.starts();
+  p.over(p.box);
+  p.state.watch();
+  assert.ok(p.grown(), "the mouse moves about in it");
+  p.over(null);
+  assert.ok(!p.grown(), "the mouse left");
+  p.over(p.box);
+  assert.ok(p.grown(), "and came back while it plays");
+  p.state.plays = false;
+  p.state.watch();
+  assert.ok(!p.grown(), "YouTube ended the preview");
+  p.video.paused = true;
+  p.over(p.box);
+  assert.ok(!p.grown(), "nothing plays");
+});
+
+test("the queue button in a hover preview chooses \"Add to queue\" in the card's menu, and nothing else happens", async () => {
+  const make = (own, lang) => {
+    const did = [], added = [], waits = [];
+    const made = () => ({ style: {}, kids: [], setAttribute() {}, append(...k) { this.kids.push(...k); } });
+    const p = page("https://www.youtube.com/", null, 0, { CSS: { escape: (s) => s }, KeyboardEvent: function () {}, setTimeout: (fn) => { waits.push(fn); return 0; } });
+    const d = p.ctx.document, menu = { click: () => did.push("menu") };
+    const item = { offsetParent: {}, textContent: " Add to queue ", querySelector: () => ({ click: () => did.push("queued") }) };
+    const list = { querySelector: () => (own || added.length ? {} : null), append: (e) => added.push(e) };
+    const preview = { closest: (q) => (q === "ytd-video-preview" ? { querySelector: () => list } : null), getVideoData: () => ({ video_id: "abc" }) };
+    d.documentElement.lang = lang || "en";
+    d.createElement = d.createElementNS = made;
+    d.getElementById = (id) => (id === "inline-preview-player" ? preview : null);
+    d.querySelector = (q) => (/v=abc/.test(q) ? { querySelector: () => menu } : null);
+    d.querySelectorAll = (q) => (/ytd-popup-container/.test(q) ? [item] : []);
+    p.fire("playing", { target: { closest: (q) => (q === "#inline-preview-player" ? preview : null) } });
+    waits.splice(0).forEach((fn) => fn());
+    return { p, did, added };
+  };
+  const { p, did, added } = make();
+  assert.strictEqual(added.length, 1, "one button, however often it looks");
+  const btn = added[0].kids[0].kids[0];
+  assert.strictEqual(btn.title, "Add to queue");
+  let stopped = 0;
+  p.fire("click", { target: { closest: (q) => (q === ".ytx-queue-button" ? btn : null) }, preventDefault: () => stopped++, stopImmediatePropagation: () => stopped++ });
+  await tick();
+  assert.strictEqual(stopped, 2, "the click doesn't open the video");
+  assert.deepStrictEqual(did, ["menu", "queued"]);
+  assert.ok(!p.attrs.has("data-ytx-queueing"), "menus show again");
+  assert.strictEqual(make(true).added.length, 0, "not beside YouTube's own");
+  assert.strictEqual(make(false, "de").added.length, 0, "only where the menu's label is known");
 });

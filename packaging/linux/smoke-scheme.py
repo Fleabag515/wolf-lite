@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless test of WolfLite's own pages, which come from wolf://localhost (wolf-shell/src/scheme_linux.rs):
+"""Headless test of LiteWolf's own pages, which come from wolf://localhost (wolf-shell/src/scheme_linux.rs):
 that they work, and that a hostile website can neither show, read nor use them, in some 90 ways.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
@@ -90,7 +90,7 @@ SAY = "const say=(way,r)=>fetch('/said',{method:'POST',body:JSON.stringify({way,
 SMALL = "const small=(...a)=>{const w=window.open(...a,'width=300,height=300');fetch('/over').then(()=>w&&w.close());return w};"
 
 
-# ---------------------------------------------------------------- WolfLite
+# ---------------------------------------------------------------- LiteWolf
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -159,9 +159,9 @@ def has_color(part, rgb): return rgb in look(part, "-depth", "8", "-unique-color
 
 
 try:
-    check("WolfLite starts", until(lambda: tabs(), 40))
+    check("LiteWolf starts", until(lambda: tabs(), 40))
     if fails: sys.exit("SCHEME TEST FAILED")  # (the rest would only take its time to say the same)
-    until(lambda: front().get("title") == "WolfLite start", 20)
+    until(lambda: front().get("title") == "LiteWolf start", 20)
     time.sleep(2)  # (the window's first layout, and the tab that is made ahead of time)
 
     # ------------------------------------------------------------ its own pages work
@@ -169,13 +169,13 @@ try:
     check("the toolbar's icons (SVG) are drawn", all(varied(f"24x24+{a}+50") > 0.05 for a in (12, 46, 80, 114, 1244)))
     saved = lambda: json.load(open(DATA + "/settings.json"))["youtube"]["block_ads"] if os.path.exists(DATA + "/settings.json") else True
     settings = open_tab(OWN + "/settings")
-    titled(settings, "WolfLite — settings")
+    titled(settings, "LiteWolf — settings")
     time.sleep(1.2)
     click(640, 170)
     x("key", "--delay", "40", *["Tab"] * 14, "space")  # ("Block ads" on YouTube: clicking it would depend on the fonts)
     check("a switch in Settings is saved (POST)", until(lambda: saved() is False))
     settings = open_tab(OWN + "/settings")
-    titled(settings, "WolfLite — settings")
+    titled(settings, "LiteWolf — settings")
     time.sleep(1.2)
     n = len(tabs())
     click(930, 172, 2)  # (the bookmarks bar is there by now)
@@ -197,7 +197,7 @@ try:
     one = open_tab(W + "/one")
     titled(one, "a site")
     go(one, OWN + "/settings")
-    check("from a website to one of its own pages", titled(one, "WolfLite — settings"), tab(one))
+    check("from a website to one of its own pages", titled(one, "LiteWolf — settings"), tab(one))
     act = lambda w: (time.sleep(0.7), api("/api/tabs/action?action=" + w))
     act("back")
     check("back to the website", until(lambda: tab(one).get("url") == W + "/one"), tab(one))
@@ -205,7 +205,7 @@ try:
     check("and forward again", until(lambda: tab(one).get("url") == OWN + "/settings"), tab(one))
     act("reload")
     time.sleep(1)
-    check("and reloaded", titled(one, "WolfLite — settings"), tab(one))
+    check("and reloaded", titled(one, "LiteWolf — settings"), tab(one))
     go(one, W + "/one")
     until(lambda: tab(one).get("url") == W + "/one")
     api(f"/api/tabs/activate?id={one}")
@@ -214,7 +214,7 @@ try:
     check("the Home button on a website", until(lambda: tab(one).get("url") == OWN + "/start"), tab(one))
 
     page = open_tab(OWN + "/history")
-    titled(page, "WolfLite — history")
+    titled(page, "LiteWolf — history")
     time.sleep(1)
     shot("history")
     urls = [h["url"] for h in api("/api/history").get("items", [])]
@@ -222,12 +222,12 @@ try:
     click(355, 293)  # (the title of the first)
     check("a page in the history opens", until(lambda: tab(page).get("url", "").startswith(W)), tab(page))
     go(page, OWN + "/bookmarks")
-    titled(page, "WolfLite — bookmarks")
+    titled(page, "LiteWolf — bookmarks")
     check("a bookmark of one of its pages has the new address, another program's stays", OWN + "/settings" in marks() and "http://127.0.0.1:8090/ui" in marks(), marks())
     time.sleep(1)
     shot("bookmarks")
     click(130, 101)
-    check("that bookmark, on the bar, opens the page", titled(page, "WolfLite — settings"), tab(page))
+    check("that bookmark, on the bar, opens the page", titled(page, "LiteWolf — settings"), tab(page))
     go(page, OWN + "/addons")
     time.sleep(1.5)
     shot("addons")
@@ -235,12 +235,12 @@ try:
     # (its own title: the address is in the list before anything has loaded, next to the title of the page before)
     for name in ("about", "import"):
         go(page, f"{OWN}/{name}")
-        check(f"the page {name} is there", titled(page, f"WolfLite — {name}"), tab(page))
+        check(f"the page {name} is there", titled(page, f"LiteWolf — {name}"), tab(page))
     go(page, OWN + "/api/history/clear")
     time.sleep(1)
     check("nothing under /api/ can be gone to, whoever asks", len(api("/api/history").get("items", [])) >= len(urls))
 
-    # ------------------------------------------------------------ WolfLite's scripts in a website
+    # ------------------------------------------------------------ LiteWolf's scripts in a website
     Site.pages["/bridge"] = "<title>bridge</title><script>" + SAY + """
       const ask = (w, p) => __wlApi(p).then(r => say('bridge-' + w, JSON.stringify(r)));
       onload = async () => { await ask('youtube', '/api/youtube'); await ask('decision', '/api/sb/decision?video=abc&t=1'); await ask('history', '/api/history'); await ask('mark', '/api/bookmarks/add?title=bridge&url=https://bridge.got-in.invalid/');
@@ -254,7 +254,7 @@ try:
     b = open_tab(W + "/bridge")
     told = lambda: {s["way"]: s["r"] for s in said if s["way"].startswith("bridge-")}
     until(lambda: "bridge-port" in told())
-    check("a script of WolfLite's in a page can read the YouTube settings", "click" in told().get("bridge-youtube", ""), told())
+    check("a script of LiteWolf's in a page can read the YouTube settings", "click" in told().get("bridge-youtube", ""), told())
     check("and say the title of its tab", '"ok":true' in told().get("bridge-title", "") and titled(b, "Said by the page"), told())
     check("with its token only", told().get("bridge-no-token") == "null", told())
     check("SponsorBlock answers only YouTube", '"skip"' not in told().get("bridge-decision", "skip"), told())
@@ -382,7 +382,7 @@ setTimeout(() => say('done', names.join(' ')), 2500);
         new = [t for t in tabs() if t["id"] not in mine]
         wrong = [t["url"] for t in [*new, tab(hers)] if t.get("url", "").lower().startswith("wolf:")]
         # (a window that it opened has the title of the page that is in it)
-        wrong += [w for w in x("search", "--onlyvisible", "--name", "WolfLite — ")]
+        wrong += [w for w in x("search", "--onlyvisible", "--name", "LiteWolf — ")]
         if wrong: shown.append((way, wrong))
         if api("/api/state").get("popup"): guarded.append(way)
         over.set()  # (the page closes its small window)
@@ -444,7 +444,7 @@ setTimeout(() => say('done', names.join(' ')), 2500);
             ended(way)
         # From one of its own pages to a website that asks at once
         go(hers, OWN + "/about")
-        titled(hers, "WolfLite — about")
+        titled(hers, "LiteWolf — about")
         go(hers, W + "/race")
         titled(hers, "race")
         over_there("race")
@@ -467,7 +467,7 @@ setTimeout(() => say('done', names.join(' ')), 2500);
     could = [w for w, r in js().items() if "READ" in r]
     check("none could read anything", not could, could)
     check("none ended on one of its pages", not shown, shown)
-    check("WolfLite still runs", app.poll() is None and tabs())
+    check("LiteWolf still runs", app.poll() is None and tabs())
     api("/api/window/close")
     try:
         app.wait(15)

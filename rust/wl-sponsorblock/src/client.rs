@@ -14,7 +14,7 @@ pub const DEFAULT_ENDPOINT: &str = "https://sponsor.ajay.app";
 /// k-anonymity prefix length recommended by the API docs (4 hex chars).
 pub const DEFAULT_PREFIX_CHARS: usize = 4;
 /// Polite identification; the API asks clients to set a meaningful UA.
-pub const CLIENT_UA: &str = concat!("WolfLite/", env!("CARGO_PKG_VERSION"));
+pub const CLIENT_UA: &str = concat!("LiteWolf/", env!("CARGO_PKG_VERSION"));
 
 /// SHA-256 of `video_id`, hex-encoded, truncated to `chars` chars.
 pub fn hash_prefix(video_id: &str, chars: usize) -> String {

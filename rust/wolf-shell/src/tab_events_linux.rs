@@ -126,7 +126,7 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
     });
     let g = guard.clone();
     encrypted_only(&page, move || g.encrypted_instead());
-    // One of WolfLite's own pages can't be downloaded, so the menu of a link to it doesn't offer it.
+    // One of LiteWolf's own pages can't be downloaded, so the menu of a link to it doesn't offer it.
     page.connect_context_menu(|_, menu, _, on| {
         if on.link_uri().is_some_and(|u| scheme_linux::is_scheme(&u)) {
             for item in menu.items().iter().filter(|i| i.stock_action() == ContextMenuAction::DownloadLinkToDisk) {
@@ -139,7 +139,7 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
     page.connect_create(move |page, action| {
         let url = action.request().and_then(|r| r.uri()).unwrap_or_default().to_string();
         let (from, clicked, link) = (shown.borrow().clone(), action.is_user_gesture() && (action.mouse_button() != 0 || !guard.only_ours()), action.navigation_type() == NavigationType::LinkClicked);
-        // No website opens one of WolfLite's own pages. (WebKit doesn't let it get this far.)
+        // No website opens one of LiteWolf's own pages. (WebKit doesn't let it get this far.)
         // From one of them to another it is a tab, also by "Open Link in New Window" in the menu:
         // the small window below isn't one that they are shown in.
         if scheme_linux::is_scheme(&url) {
@@ -157,6 +157,21 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
         }
         Some(script_window(page, from, url, guard.clone(), open_tab.clone()).upcast())
     });
+}
+
+/// To be called when the page goes fullscreen or leaves it. WebKitGTK (seen with 2.52.6, also in
+/// its own MiniBrowser) then often lets a playing video stand still, without a word, until it is
+/// paused and played, and a paused one is black until it has another frame. So the first is
+/// done with one that says it plays, has what it needs, and doesn't get on, and a paused one is
+/// sent a thousandth of a second back (to where it is already, that helps only once).
+pub fn keep_videos(page: &WebView) {
+    const SCRIPT: &str = "setTimeout(() => { for (const v of document.querySelectorAll('video')) {
+        const ready = () => !v.ended && !v.seeking && v.readyState > 1 && v.offsetWidth, at = v.currentTime;
+        if (!ready()) continue;
+        if (v.paused) v.currentTime = Math.max(0, at - 0.001);
+        else setTimeout(() => { if (ready() && !v.paused && v.currentTime === at) { v.pause(); v.play().catch(() => {}); } }, 400);
+    } }, 400)";
+    page.evaluate_javascript(SCRIPT, Some(ICON_WORLD), None, gio::Cancellable::NONE, |_| {});
 }
 
 /// Behind Tor, whoever runs the last computer on the way could read and change what is not

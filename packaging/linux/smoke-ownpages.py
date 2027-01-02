@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless test of what WolfLite's own pages keep for you: bookmarks, changed in several windows;
+"""Headless test of what LiteWolf's own pages keep for you: bookmarks, changed in several windows;
 of the ways that lead to one of these pages; and of the addresses that they had before.
 
 Run under `xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --`, like smoke.sh:
@@ -65,7 +65,7 @@ def remove(port, name):
     return api(port, f"/api/bookmarks/remove?id={it}")
 
 
-class WolfLite:
+class LiteWolf:
     """One with a data folder of its own, and the private windows opened from it."""
 
     def __init__(self, **files):
@@ -88,7 +88,7 @@ class WolfLite:
                 "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1", "GDK_BACKEND": "x11"}
         self.app = subprocess.Popen([BIN], env=env, stdout=self.log, stderr=subprocess.STDOUT)
         if not until(lambda: api(self.port, "/api/tabs").get("tabs"), 60):
-            raise SystemExit("WolfLite does not start:\n" + self.said())
+            raise SystemExit("LiteWolf does not start:\n" + self.said())
 
     def said(self): return open(self.dir + "/log").read()
 
@@ -132,7 +132,7 @@ class WolfLite:
 
 
 def closed_opener():
-    w = WolfLite()
+    w = LiteWolf()
     try:
         add(w.port, "first"), add(w.port, "unwanted")
         one, two = w.private(), w.private()
@@ -163,13 +163,13 @@ def closed_opener():
         check("none is there twice, and the others stay", len(have) == len(set(have)) and {"first", "asked", "later", "alone"} <= set(have), have)
 
         w.start()
-        check("started again, WolfLite shows all of them", names(w.port) == have, names(w.port))
+        check("started again, LiteWolf shows all of them", names(w.port) == have, names(w.port))
     finally:
         w.end()
 
 
 def slow_opener():
-    w = WolfLite()
+    w = LiteWolf()
     try:
         add(w.port, "first")
         p = w.private()
@@ -223,14 +223,14 @@ def ways_in():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     web = f"http://127.0.0.1:{server.server_port}/"
     # (from a version that had a port)
-    w = WolfLite(bookmarks=[{"id": 1, "title": "Old settings", "url": "http://127.0.0.1:8090/settings", "ts": 1}])
+    w = LiteWolf(bookmarks=[{"id": 1, "title": "Old settings", "url": "http://127.0.0.1:8090/settings", "ts": 1}])
     tabs = lambda: api(w.port, "/api/tabs").get("tabs", [])
     front = lambda: next((t for t in tabs() if t["active"]), {})
-    titles = {"start": "WolfLite start", "": "a site"}
+    titles = {"start": "LiteWolf start", "": "a site"}
 
     def opened(url, name, **how):
         """Is a page at this address in front, and is it really there?"""
-        title = titles.get(name, "WolfLite \u2014 " + name)
+        title = titles.get(name, "LiteWolf \u2014 " + name)
         return until(lambda: front().get("url") == url and front().get("title") == title, **how)
 
     def new(url, name):
@@ -327,7 +327,7 @@ def old_addresses():
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     program = f"http://127.0.0.1:{server.server_port}"
-    w = WolfLite(port=server.server_port,
+    w = LiteWolf(port=server.server_port,
                  bookmarks=[{"id": 1, "title": "Old", "url": "http://127.0.0.1:8090/settings#dim", "ts": 1}, {"id": 2, "title": "Not a page", "url": "http://127.0.0.1:8090/ui", "ts": 1}],
                  history=[{"title": "old", "url": program + "/history", "ts": 2}, {"title": "site", "url": site("visited"), "ts": 1}])
     urls = lambda: {b["title"]: b["url"] for b in api(w.port, "/api/bookmarks").get("bookmarks", [])}

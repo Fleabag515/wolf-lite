@@ -30,7 +30,7 @@ impl Store {
                 Ok(b) => match serde_json::from_slice(&b) {
                     Ok(m) => drop(s.areas.insert(a.into(), m)),
                     Err(e) => {
-                        eprintln!("WolfLite: what an add-on kept can't be read, and is left alone: {e}");
+                        eprintln!("LiteWolf: what an add-on kept can't be read, and is left alone: {e}");
                         s.broken.push(a.into());
                     }
                 },
@@ -92,7 +92,7 @@ impl Store {
                 continue;
             }
             if let Err(e) = self.write(&a) {
-                eprintln!("WolfLite: what an add-on keeps could not be saved: {e}");
+                eprintln!("LiteWolf: what an add-on keeps could not be saved: {e}");
                 self.unsaved.push(a);
             }
         }

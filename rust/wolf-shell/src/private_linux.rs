@@ -2,7 +2,7 @@
 //! may see nothing that another window has stored.
 //!
 //! What sites leave (cookies, cache, storage, the list of sites that want encryption, ...) the
-//! web engine keeps in memory only: see [`keep_in_memory`]. What WolfLite needs as files, the
+//! web engine keeps in memory only: see [`keep_in_memory`]. What LiteWolf needs as files, the
 //! compiled ad rules and a copy of what Tor knows, is in the window's own folder: see [`folder`].
 
 use std::fs::{DirBuilder, File};
@@ -60,7 +60,7 @@ pub fn folder() -> PathBuf {
         let lock = File::create(dir.join(LOCK)).ok().filter(|f| f.try_lock().is_ok());
         Some((dir, lock))
     };
-    let nowhere = || crate::port::cant_start("There is no folder that WolfLite may use for a private window.");
+    let nowhere = || crate::port::cant_start("There is no folder that LiteWolf may use for a private window.");
     OURS.get_or_init(|| places().find_map(make).unwrap_or_else(nowhere)).0.clone()
 }
 
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_in_use_while_its_window_runs() {
-        let dir = std::env::temp_dir().join(format!("wolflite-in-use-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("litewolf-in-use-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // This process runs, but isn't a private window: it got the number of one that ended.
         let me = std::process::id();

@@ -1,5 +1,5 @@
 name: rust
-# Fast CI for the WolfLite Rust workspace.
+# Fast CI for the LiteWolf Rust workspace.
 # wolf-shell (tao/wry) needs GTK/WebKit system libs on Linux — excluded there
 # (shell-linux.yml, which installs them, runs its tests);
 # Windows compiles it with the WebView2 SDK out of the box.
@@ -36,7 +36,7 @@ jobs:
       - name: Build the app for the installer test (Windows)
         if: matrix.os == 'windows-latest'
         run: cargo build -p wolf-shell
-      - name: Installer test (installs, opens and uninstalls WolfLite the way the README says)
+      - name: Installer test (installs, opens and uninstalls LiteWolf the way the README says)
         if: matrix.os == 'windows-latest'
         run: powershell -NoProfile -ExecutionPolicy Bypass -File ../packaging/windows/test-install.ps1 -Exe target/debug/wolf-shell.exe
       - name: Injected-script tests (Node, run against the real page scripts)

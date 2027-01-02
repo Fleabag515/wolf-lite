@@ -1,3 +1,4 @@
+use crate::backup::{self, Saved, Trouble};
 use crate::device;
 use crate::protocol::{Answer, Request};
 use crate::session::{Reveals, Session};
@@ -6,10 +7,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// Where the service listens.
-pub const SOCKET: &str = "/run/wolflite-vault.sock";
+pub const SOCKET: &str = "/run/litewolf-vault.sock";
 /// There while the .deb is installed, also if the service doesn't run.
 #[cfg(target_os = "linux")]
-const INSTALLED: &str = "/usr/lib/wolflite/wolflite-vault";
+const INSTALLED: &str = "/usr/lib/litewolf/litewolf-vault";
 
 /// The password vault of this user. It starts locked, and is locked again when this is dropped.
 /// Every call may take a moment (unlocking up to a few seconds): don't make them where the
@@ -59,7 +60,7 @@ impl Vault {
         Ok(Self(Mutex::new(Backend::InProcess(Box::new(session)))))
     }
 
-    fn ask(&self, request: Request) -> Result<Answer, Error> {
+    pub(crate) fn ask(&self, request: Request) -> Result<Answer, Error> {
         match &mut *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
             #[cfg(target_os = "linux")]
             Backend::Service(connection) => connection.ask(&request),
@@ -179,6 +180,11 @@ impl Vault {
     /// The last copy couldn't be saved anywhere, so it doesn't count.
     pub fn copy_lost(&self) -> Result<(), Error> {
         self.ask(Request::CopyLost).map(drop)
+    }
+
+    /// Puts a copy into `folder`, in the place of an older one: see [`crate::backup`].
+    pub fn back_up(&self, folder: &Path, hold: Option<bool>, by_hand: bool) -> Result<Saved, Trouble> {
+        backup::save(&mut |r| self.ask(r), folder, hold, by_hand)
     }
 
     /// Makes the vault from a copy, where there is none yet or a damaged one (which is

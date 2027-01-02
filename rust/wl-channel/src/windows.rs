@@ -107,7 +107,7 @@ pub fn connect(name: &Name, _place: Option<&Path>) -> io::Result<Stream> {
         match unsafe { CreateFileW(&path(name), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, how, None) } {
             Ok(h) => {
                 let h = owned(h)?;
-                // Anybody can make a pipe of that name while no WolfLite runs.
+                // Anybody can make a pipe of that name while no LiteWolf runs.
                 if owner(&h)? != me()? {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }

@@ -1,4 +1,4 @@
-//! WolfLite SponsorBlock integration.
+//! LiteWolf SponsorBlock integration.
 //!
 //! Native crowd-sourced segment skipping (sponsor.ajay.app): a Rust component
 //! owns the API client, local cache, offline ingestion, and skip-decision

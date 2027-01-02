@@ -45,13 +45,13 @@ pub fn install(parent: isize) -> isize {
             lpfnWndProc: Some(edges_proc),
             hInstance: module.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: w!("WolfLiteResizeEdges"),
+            lpszClassName: w!("LiteWolfResizeEdges"),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let Ok(edges) = CreateWindowExW(
             WS_EX_NOACTIVATE,
-            w!("WolfLiteResizeEdges"),
+            w!("LiteWolfResizeEdges"),
             None,
             WS_CHILD | WS_CLIPSIBLINGS,
             0,

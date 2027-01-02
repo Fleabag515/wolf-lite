@@ -17,7 +17,7 @@ use wl_vault::Secret;
 use wry::WebViewExtUnix;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::passwords::{self, To};
+use crate::passwords::{self, Choose, To};
 use crate::tab_events_linux::ICON_WORLD as WORLD;
 use crate::{scheme_linux, TabEntry, Win};
 
@@ -34,9 +34,9 @@ struct Listener {
     page: glib::WeakRef<webkit2gtk::WebView>,
 }
 
-/// Lets WolfLite's own pages in this webview ask (wlVault in api.js). Any page in it can send a
+/// Lets LiteWolf's own pages in this webview ask (wlVault in api.js). Any page in it can send a
 /// message, so what counts is the address of the page that is there, and the key that is only in
-/// WolfLite's own pages: a small window that a website opened shares this with its tab.
+/// LiteWolf's own pages: a small window that a website opened shares this with its tab.
 pub fn listen(webview: &wry::WebView, win: u64, toolbar: bool) {
     let page = webview.webview();
     let Some(manager) = page.user_content_manager() else { return };
@@ -55,6 +55,13 @@ pub fn listen(webview: &wry::WebView, win: u64, toolbar: bool) {
             0,
         );
         ffi::webkit_user_content_manager_register_script_message_handler_with_reply(manager.to_glib_none().0, c"wlVault".as_ptr(), std::ptr::null());
+    }
+}
+
+/// Before it closes: what its page still says by then isn't for anybody.
+pub fn hear_no_more(webview: &wry::WebView) {
+    if let Some(m) = webview.webview().user_content_manager() {
+        m.unregister_script_message_handler("wlVault");
     }
 }
 
@@ -150,21 +157,34 @@ pub fn copy(text: Secret, keep: Duration) {
     });
 }
 
-/// `copy`: an encrypted copy of a vault, and not what another program exported.
-pub fn choose_file(w: &Win, copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+pub fn choose_file(w: &Win, what: Choose, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     use tao::platform::unix::WindowExtUnix;
-    // FOR TESTS ONLY: the file that is chosen.
-    if let Some(file) = std::env::var_os("WOLFLITE_TEST_FILE").filter(|_| crate::port::is_tested()) {
-        return done(Some(file.into()));
+    // FOR TESTS ONLY: the file that is chosen, and the file with the name of the folder in it.
+    let for_a_test = |name: &str| std::env::var_os(name).filter(|_| crate::port::is_tested()).map(PathBuf::from);
+    if what == Choose::Folder {
+        if let Some(file) = for_a_test("WOLFLITE_TEST_FOLDER") {
+            return done(std::fs::read_to_string(file).ok().filter(|f| !f.is_empty()).map(PathBuf::from));
+        }
+    } else if let Some(file) = for_a_test("WOLFLITE_TEST_FILE") {
+        return done(Some(file));
     }
     if DIALOG.with(|d| d.borrow().is_some()) {
         return done(None); // (one is open already)
     }
-    let d = gtk::FileChooserNative::new(Some(if copy { "Your encrypted copy" } else { "The file with your passwords" }), Some(w.window.gtk_window()), gtk::FileChooserAction::Open, Some("Open"), Some("Cancel"));
-    let kind = if copy { ("Encrypted copies", &["*.wolfvault"][..]) } else { ("Exported passwords", &["*.csv", "*.json", "*.zip", "*.CSV"][..]) };
-    for (name, patterns) in [kind, ("All files", &["*"])] {
+    let (title, action, open) = match what {
+        Choose::Copy => ("Your encrypted copy", gtk::FileChooserAction::Open, "Open"),
+        Choose::Passwords => ("The file with your passwords", gtk::FileChooserAction::Open, "Open"),
+        Choose::Folder => ("A folder for your backups", gtk::FileChooserAction::SelectFolder, "Choose"),
+    };
+    let d = gtk::FileChooserNative::new(Some(title), Some(w.window.gtk_window()), action, Some(open), Some("Cancel"));
+    let kinds: &[(&str, &[&str])] = match what {
+        Choose::Copy => &[("Encrypted copies", &["*.wolfvault"]), ("All files", &["*"])],
+        Choose::Passwords => &[("Exported passwords", &["*.csv", "*.json", "*.zip", "*.txt", "*.CSV", "*.TXT"]), ("All files", &["*"])],
+        Choose::Folder => &[],
+    };
+    for (name, patterns) in kinds {
         let f = gtk::FileFilter::new();
-        f.set_name(Some(name));
+        f.set_name(Some(*name));
         patterns.iter().for_each(|p| f.add_pattern(p));
         d.add_filter(f);
     }

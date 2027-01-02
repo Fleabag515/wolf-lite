@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WolfLite — import</title>
+<title>LiteWolf — import</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
   body { max-width: 720px; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-16); }
@@ -75,6 +75,7 @@ const api = (p) => wlAsk(p).then(r => r.json());
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const $ = (id) => document.getElementById(id);
 let sources = [];
+const toPasswords = ['#passwords', '#copy'].includes(location.hash);
 
 function rowFor(s, p, multi) {
   const label = multi ? `${esc(s.name)} <span class="dim">· ${esc(p.name)}</span>` : esc(s.name);
@@ -116,13 +117,14 @@ function asking(kids, main, act) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     go.disabled = true;
-    try { await act(); } catch (e) { why.textContent = e.message; why.hidden = false; }
+    try { await act(); } catch (e) { await wlWait(e, f, (text) => { why.textContent = text; why.hidden = false; }); }
     go.disabled = false;
   };
   return f;
 }
 const secret = (placeholder) => el('input', { type: 'password', autocomplete: 'off', placeholder });
 
+let backedUp = false;
 async function choosePasswords() {
   let state;
   try { state = await wlVault('state'); } catch (e) { return step(p(e.message)); }
@@ -133,11 +135,16 @@ async function choosePasswords() {
     return step(p('Unlock your vault first.'), asking([m], 'Unlock', async () => { try { await wlVault('unlock', { master: m.value }); } finally { m.value = ''; } choosePasswords(); }));
   }
   if (state.state !== 'unlocked') return step(p(state.error_text || 'Your vault needs your attention first.'), el('div', { className: 'ends' }, el('a', { className: 'btn', href: '/passwords', textContent: 'Look at it' })));
+  backedUp = state.backup_on;
+  if (location.hash === '#copy') {
+    history.replaceState(null, '', location.pathname);
+    return step(p('Choose your backup: litewolf-backup.wolfvault in your backup folder, or the one before it, or any other encrypted copy. Its logins are added to your vault, and you see how many they are before.'), el('div', { className: 'ends' }, button('Choose the copy', () => copy()), again('Back')));
+  }
   const row = (name, meta, ...act) => el('div', { className: 'list-row' }, el('span', { className: 'mono-tile', textContent: name[0] }), el('span', { className: 'list-row-main' }, el('span', { className: 'list-row-title', textContent: name, style: 'display: block' }), el('span', { className: 'list-row-meta', textContent: meta, style: 'display: block; white-space: normal' })), ...act);
   $('pw').replaceChildren(el('div', { className: 'list' },
     sources.flatMap((s) => s.profiles.map((f) => row(s.profiles.length > 1 ? `${s.name} · ${f.name}` : s.name, 'The passwords saved in this browser', button('Look for passwords', () => read(s, f), 'btn secondary btn-sm')))),
     row('File', 'An export of Proton Pass, Bitwarden, 1Password, KeePassXC, LastPass, Chrome, Edge, Firefox or Safari', button('Choose a file', () => file(), 'btn secondary btn-sm')),
-    row('WolfLite encrypted copy', 'A file that ends in .wolfvault, from this computer or another one. It takes the recovery key it was made with', button('Choose the copy', () => copy(), 'btn secondary btn-sm'))));
+    row('LiteWolf encrypted copy', 'A file that ends in .wolfvault, from this computer or another one. It takes the recovery key it was made with', button('Choose the copy', () => copy(), 'btn secondary btn-sm'))));
 }
 async function copy() {
   let r;
@@ -181,7 +188,7 @@ function stored(d, r, isFile) {
   const end = () => {
     const ends = el('div', { className: 'ends' }, el('a', { className: 'btn', href: '/passwords', textContent: 'Look at them' }), again());
     const del = isFile && el('div', { className: 'pw-step' }, p('The file you chose has all your passwords in it, and is not encrypted. Delete it as soon as you have seen that everything is here.'), el('div', { className: 'ends' }, button('Delete the file', async (e) => { try { await wlVault('import_delete_file'); del.replaceChildren(p('The file is deleted.')); } catch (x) { del.append(p(x.message, 'err')); } }, 'btn btn-danger')));
-    const safe = el('div', { className: 'pw-step' }, p('Now save an encrypted copy of your vault, in case this computer breaks.'), el('div', { className: 'ends' }, el('a', { className: 'btn secondary', href: '/passwords#recovery', textContent: 'Save encrypted copy' })));
+    const safe = backedUp ? p('Backup sync saves them to your backup folder in about a minute.', 'dim') : el('div', { className: 'pw-step' }, p('Now save an encrypted copy of your vault, in case this computer breaks. In a backup folder it stays up to date by itself.'), el('div', { className: 'ends' }, el('a', { className: 'btn secondary', href: '/passwords#backup', textContent: 'Choose a backup folder' }), el('a', { className: 'btn btn-ghost', href: '/passwords#recovery', textContent: 'Save a single copy' })));
     say.append(...[del, safe, p('Keep your old browser until you have looked at the result.', 'dim'), ends].filter(Boolean));
   };
   step(say);
@@ -218,7 +225,7 @@ $('go').onclick = async () => {
     <div class="next"><a class="btn btn-sm" href="/start">Start browsing</a><a class="btn btn-secondary btn-sm" href="/bookmarks">View bookmarks</a></div></div></div>`;
 };
 
-scan().catch(() => {}).then(choosePasswords).then(() => { if (location.hash === '#passwords') $('passwords').scrollIntoView(); });
+scan().catch(() => {}).then(choosePasswords).then(() => { if (toPasswords) $('passwords').scrollIntoView(); });
 </script>
 </body>
 </html>

@@ -34,7 +34,7 @@ pub fn passwords_from_file(bytes: &[u8], name: &str) -> Result<Passwords, String
 }
 
 fn not_known(name: &str) -> String {
-    format!("{name} is not a list of passwords WolfLite knows. It reads CSV files from Chrome, Edge, Brave, Firefox, Safari, Bitwarden, 1Password, KeePassXC, LastPass and Proton Pass, and the JSON or ZIP of Bitwarden and Proton Pass.")
+    format!("{name} is not a list of passwords LiteWolf knows. It reads CSV files from Chrome, Edge, Brave, Firefox, Safari, Bitwarden, 1Password, KeePassXC, LastPass and Proton Pass, and the JSON or ZIP of Bitwarden and Proton Pass.")
 }
 
 fn decode(bytes: &[u8]) -> Option<Zeroizing<String>> {

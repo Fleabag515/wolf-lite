@@ -1,6 +1,6 @@
 [package]
 name = "wl-session"
-description = "WolfLite session store: compact, fast, crash-safe session persistence + Firefox session import"
+description = "LiteWolf session store: compact, fast, crash-safe session persistence + Firefox session import"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WolfLite — add-ons</title>
+<title>LiteWolf — add-ons</title>
 <link rel="stylesheet" href="/ui.css">
 <style>
   body { max-width: 760px; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-16); }
@@ -34,6 +34,10 @@
   .addon.off .pic, .addon.off .list-row-main { opacity: .55; }
   .addon .have { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); font-size: var(--fs-sm); color: var(--success); }
 
+  #try { margin-top: var(--space-6); }
+  .again { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-3); padding: var(--space-4); border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--text); }
+  .again .btn { flex: 0 0 auto; }
+
   .stores { margin-top: var(--space-4); font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-3); }
   .problem { padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-base); }
 
@@ -63,8 +67,8 @@
       <a class="btn btn-ghost btn-sm" href="/settings">Settings</a>
     </nav>
   </header>
-  <p class="meta" id="lead">Add-ons made for Firefox work in WolfLite. Find one here and press Add.</p>
-  <p class="problem" id="unsupported" hidden>Add-ons only work in WolfLite for Windows so far.</p>
+  <p class="meta" id="lead">Add-ons made for Firefox work in LiteWolf. Find one here and press Add.</p>
+  <p class="problem" id="unsupported" hidden>Add-ons only work in LiteWolf for Windows so far.</p>
   <section id="try" hidden>
     <div class="list">
       <div class="list-row">
@@ -74,6 +78,10 @@
         </div>
         <label class="switch"><input type="checkbox" id="try-on" aria-label="Add-ons (experimental)"><span class="slider"></span></label>
       </div>
+    </div>
+    <div class="again" id="again" role="status" hidden>
+      <div><b>LiteWolf has to start again for that</b><div class="list-row-meta" id="again-text"></div></div>
+      <button class="btn" id="again-now">Start again now</button>
     </div>
   </section>
 
@@ -90,7 +98,7 @@
   <section id="shop">
     <h2 id="shop-title">Popular</h2>
     <div id="shop-list"></div>
-    <p class="stores">From <a href="https://addons.mozilla.org/firefox/extensions/" target="_blank" rel="noreferrer">Mozilla's add-on site</a>. Only made for Chrome? Open it in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noreferrer">Chrome Web Store</a> and press "Add to WolfLite" there.</p>
+    <p class="stores">From <a href="https://addons.mozilla.org/firefox/extensions/" target="_blank" rel="noreferrer">Mozilla's add-on site</a>. Only made for Chrome? Open it in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noreferrer">Chrome Web Store</a> and press "Add to LiteWolf" there.</p>
   </section>
 
   <dialog id="ask" aria-labelledby="ask-name">
@@ -103,7 +111,7 @@
 
 <script src="/api.js"></script>
 <script>
-const api = (p) => wlAsk(p).then(r => r.json()).catch(() => ({ error: 'WolfLite did not respond' }));
+const api = (p) => wlAsk(p).then(r => r.json()).catch(() => ({ error: 'LiteWolf did not respond' }));
 const $ = (id) => document.getElementById(id);
 const enc = encodeURIComponent;
 const icon = (n, c = '') => `<svg class="icon ${c}" aria-hidden="true"><use href="/icons.svg#${n}"/></svg>`;
@@ -120,8 +128,16 @@ const people = (n) => n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace('.0'
 let mine = [];
 $('try-on').onchange = async (e) => {
   const r = await api('/api/addons/try?on=' + (e.target.checked ? 1 : 0));
-  if (r.error) say(r.error);
-  else $('try-meta').textContent = r.restart ? 'This counts once WolfLite is closed and started again.' : 'As it was.';
+  if (r.error) $('try-meta').textContent = r.error;
+  await loadMine();
+};
+$('again-now').onclick = async () => {
+  $('again-now').disabled = true;
+  $('again-text').textContent = 'One moment. Your tabs come back.';
+  const r = await api('/api/addons/restart');
+  if (!r.error) return;
+  $('again-text').textContent = r.error + '.';
+  $('again-now').disabled = false;
 };
 /* ------------------------------------------------------------ the ones you have */
 async function loadMine() {
@@ -131,6 +147,8 @@ async function loadMine() {
   $('unsupported').hidden = d.supported !== false || choice;
   $('try').hidden = !choice;
   if (choice) $('try-on').checked = d.try;
+  $('again').hidden = !choice || d.try === d.supported;
+  if (!$('again-now').disabled) $('again-text').textContent = d.try ? 'Your tabs come back, and then you can add some here.' : 'Until then, those you have go on working. Your tabs come back.';
   for (const id of ['lead', 'find', 'shop']) $(id).hidden = d.supported === false;
   $('mine').hidden = !mine.length;
   $('mine-list').replaceChildren(...mine.map((a) => {
@@ -203,7 +221,7 @@ function mark() {
     if (on) { const h = el('span', 'have'); h.innerHTML = icon('check', 'icon-sm'); h.append('Added'); t.append(h); }
   });
 }
-// A link to an add-on in either store, as the id WolfLite uses.
+// A link to an add-on in either store, as the id LiteWolf uses.
 function idFromLink(s) {
   let u;
   try { u = new URL(s); } catch { return ''; }
@@ -271,7 +289,7 @@ $('ask').onclose = () => { if (token) api('/api/addons/cancel?token=' + enc(toke
   await loadMine();
   if ($('shop').hidden) return;
   search('');
-  // "Add to WolfLite" on a store page leads here.
+  // "Add to LiteWolf" on a store page leads here.
   const id = new URLSearchParams(location.search).get('add');
   if (id) { history.replaceState(null, '', '/addons'); ask(id); }
 })();

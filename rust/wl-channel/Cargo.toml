@@ -1,6 +1,6 @@
 [package]
 name = "wl-channel"
-description = "How WolfLite's processes on one computer talk to each other: a Unix socket or a named pipe, for this user only"
+description = "How LiteWolf's processes on one computer talk to each other: a Unix socket or a named pipe, for this user only"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

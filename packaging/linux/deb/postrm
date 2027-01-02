@@ -1,19 +1,19 @@
 #!/bin/sh
-# "remove" keeps everybody's passwords, for when WolfLite is installed again. "purge" deletes
+# "remove" keeps everybody's passwords, for when LiteWolf is installed again. "purge" deletes
 # them, and with them the secret of this computer: copies of the vaults need their recovery
 # keys from then on.
 set -e
 if [ "$1" = remove ] && [ -x /usr/bin/deb-systemd-helper ]; then
-  deb-systemd-helper mask wolflite-vault.socket >/dev/null || true
+  deb-systemd-helper mask litewolf-vault.socket >/dev/null || true
 fi
 if [ "$1" = purge ]; then
-  rm -rf /var/lib/wolflite-vault /var/lib/wolflite-vault-key
+  rm -rf /var/lib/litewolf-vault /var/lib/litewolf-vault-key
   if [ -x /usr/bin/deb-systemd-helper ]; then
-    deb-systemd-helper purge wolflite-vault.socket >/dev/null || true
-    deb-systemd-helper unmask wolflite-vault.socket >/dev/null || true
+    deb-systemd-helper purge litewolf-vault.socket >/dev/null || true
+    deb-systemd-helper unmask litewolf-vault.socket >/dev/null || true
   fi
   if command -v deluser >/dev/null 2>&1; then
-    deluser --system --quiet wolflite-vault >/dev/null 2>&1 || true
+    deluser --system --quiet litewolf-vault >/dev/null 2>&1 || true
   fi
 fi
 if [ -d /run/systemd/system ]; then

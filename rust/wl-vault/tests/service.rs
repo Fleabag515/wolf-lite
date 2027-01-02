@@ -40,11 +40,11 @@ struct Service {
 
 impl Service {
     fn new(name: &str) -> Self {
-        let at = PathBuf::from(format!("/tmp/wolflite-vault-test-{name}-{}", std::process::id()));
+        let at = PathBuf::from(format!("/tmp/litewolf-vault-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&at);
         fs::create_dir_all(at.join("home")).unwrap();
         // (where this was built may be closed to others)
-        fs::copy(env!("CARGO_BIN_EXE_wolflite-vault"), at.join("program")).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_litewolf-vault"), at.join("program")).unwrap();
         fs::write(at.join("key"), format!("key\n{}\n", "5a".repeat(32))).unwrap();
         if root() {
             std::os::unix::fs::chown(at.join("home"), Some(KEEPER), Some(KEEPER)).unwrap();

@@ -1,4 +1,4 @@
-//! What the web engine of a window that goes through Tor takes for Tor: a port that WolfLite
+//! What the web engine of a window that goes through Tor takes for Tor: a port that LiteWolf
 //! holds from before the engine starts until the process ends. A request that comes in waits
 //! until this window's own Tor is connected, and is then handed to it. If that has ended, or
 //! never got there, the request is refused.

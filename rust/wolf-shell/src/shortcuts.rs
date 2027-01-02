@@ -44,18 +44,44 @@ fn for_the_page(e: &gtk::gdk::EventKey) -> Option<&'static str> {
     })
 }
 
-/// Linux: the window sees a key before the page in it does.
+/// Linux: a key that may be for the list of logins at a field (passwords.rs). "": any other.
 #[cfg(target_os = "linux")]
-pub fn install(window: &gtk::ApplicationWindow, proxy: crate::Teller) {
+fn for_the_list(e: &gtk::gdk::EventKey) -> &'static str {
+    use gtk::gdk::{keys::constants as key, ModifierType as M};
+    if e.state().intersects(M::CONTROL_MASK | M::MOD1_MASK | M::SHIFT_MASK | M::SUPER_MASK) {
+        return "";
+    }
+    match e.keyval() {
+        key::Down | key::KP_Down => "down",
+        key::Up | key::KP_Up => "up",
+        key::Return | key::KP_Enter => "enter",
+        key::Escape => "esc",
+        _ => "",
+    }
+}
+
+/// Linux: the window sees a key before the page in it does. `toolbar`: has that the keyboard?
+#[cfg(target_os = "linux")]
+pub fn install(window: &gtk::ApplicationWindow, proxy: crate::Teller, win: u64, toolbar: impl Fn() -> bool + 'static) {
     use gtk::{gdk::ModifierType, glib::Propagation, prelude::*};
     // Holding the keys down repeats them: close one tab, not every tab.
     let held = std::rc::Rc::new(std::cell::Cell::new(None));
     let up = held.clone();
-    window.connect_key_release_event(move |_, _| {
+    let taken = std::rc::Rc::new(std::cell::Cell::new(None));
+    let t = taken.clone();
+    window.connect_key_release_event(move |_, e| {
         up.set(None);
+        if t.get() == Some(e.keyval()) {
+            t.set(None);
+            return Propagation::Stop;
+        }
         Propagation::Proceed
     });
     window.connect_key_press_event(move |_, e| {
+        if !toolbar() && crate::passwords::takes_key(win, for_the_list(e)) {
+            taken.set(Some(e.keyval()));
+            return Propagation::Stop;
+        }
         let has = |m| e.state().contains(m);
         let letter = e.keyval().to_unicode().filter(char::is_ascii).map_or(0, |c| c.to_ascii_uppercase() as u32);
         let letter = if e.keyval() == gtk::gdk::keys::constants::ISO_Left_Tab || e.keyval() == gtk::gdk::keys::constants::Tab { 9 } else { letter };

@@ -38,7 +38,7 @@ pub enum State {
     Unlocked,
     /// There is one, but the file is broken. See [`crate::Vault::use_backup`].
     Damaged,
-    /// A newer WolfLite made it.
+    /// A newer LiteWolf made it.
     Unsupported,
 }
 
@@ -166,13 +166,33 @@ pub struct Change {
 }
 
 /// How sure it is that the passwords can be brought back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recovery {
     /// When the user last showed that they have the recovery key, in seconds since 1970.
     pub key_checked: Option<u64>,
     /// When the last encrypted copy was made, and how much was changed since then.
     pub copied: Option<u64>,
     pub changes: u64,
+    pub logins: usize,
+    /// Another one whenever there is something new to back up.
+    pub state: String,
+    /// Another one when the recovery key is new, or was shown to be there.
+    pub key_state: String,
+}
+
+/// What a file is to this vault, as far as a backup must know before it takes its place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compared {
+    /// It is of this vault, and whole.
+    pub same_vault: bool,
+    /// An earlier state of this vault, or the one it has now.
+    pub earlier: bool,
+    /// Every login in it is in this vault too, as it is there or newer.
+    pub contained: bool,
+    /// Nothing was changed since.
+    pub up_to_date: bool,
+    /// It opens with the recovery key that the vault has now.
+    pub same_key: bool,
     pub logins: usize,
 }
 
@@ -262,7 +282,7 @@ pub enum Error {
     TooLarge,
     /// The service is installed, but doesn't answer.
     NoService,
-    /// The service is of another version than this WolfLite.
+    /// The service is of another version than this LiteWolf.
     OtherVersion,
     /// An answer that makes no sense.
     Protocol,
@@ -284,7 +304,7 @@ impl fmt::Display for Error {
             Error::WrongRecoveryKey => "this is not the recovery key of this vault",
             Error::OtherDevice => "this vault needs its recovery key: it was made on another computer, or this computer lost its own key",
             Error::Damaged => "the vault file is damaged; nothing was changed in it",
-            Error::Unsupported => "a newer WolfLite made this vault",
+            Error::Unsupported => "a newer LiteWolf made this vault",
             Error::WeakMaster => "the master password is too short",
             Error::NotFound => "there is no such login",
             Error::WrongSite => "this login is not for this page",
@@ -294,7 +314,7 @@ impl fmt::Display for Error {
             Error::Remote => "the vault can't be used from a remote login",
             Error::TooLarge => "too large",
             Error::NoService => "the password service doesn't answer",
-            Error::OtherVersion => "the password service is of another version; restart WolfLite",
+            Error::OtherVersion => "the password service is of another version; restart LiteWolf",
             Error::Protocol => "the password service gave an answer that makes no sense",
             Error::Io(what) => return write!(f, "{what}"),
         };

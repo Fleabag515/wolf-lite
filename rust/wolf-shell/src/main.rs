@@ -1,4 +1,4 @@
-//! WolfLite windowed browser shell v3 — the real chrome.
+//! LiteWolf windowed browser shell v3 — the real chrome.
 //!
 //! Undecorated native window; the webview draws the browser anatomy itself:
 //! tab strip with OS-style window controls (min/max/close in line with the
@@ -7,10 +7,10 @@
 //!
 //! One webview per tab, created/destroyed/shown on commands that flow from
 //! the chrome UI → local component server → tao event-loop proxy. All the
-//! WolfLite machinery rides along: per-tab engine defense + SponsorBlock,
+//! LiteWolf machinery rides along: per-tab engine defense + SponsorBlock,
 //! live history/bookmarks feeding the unified search.
 //!
-//! The embedded engine is the OS WebView2 (demo vehicle); the WolfLite
+//! The embedded engine is the OS WebView2 (demo vehicle); the LiteWolf
 //! product engine is Firefox/Gecko built in CI.
 
 // Release builds are a windowed app on Windows, so no console window opens
@@ -37,8 +37,11 @@ mod resize_edges_linux;
 mod overlay;
 #[cfg(target_os = "linux")]
 mod overlay_linux;
+#[cfg(target_os = "linux")]
+mod video_linux;
 #[cfg(windows)]
 mod start_menu;
+mod default_browser;
 #[cfg(windows)]
 mod tab_events;
 #[cfg(target_os = "linux")]
@@ -51,6 +54,8 @@ mod downloads_linux;
 mod drag_linux;
 #[cfg(target_os = "linux")]
 mod scheme_linux;
+#[cfg(target_os = "linux")]
+mod look_linux;
 #[cfg(target_os = "linux")]
 mod shown_linux;
 #[cfg(target_os = "linux")]
@@ -79,7 +84,7 @@ use std::time::{Duration, Instant};
 use wl_demo::packed;
 use wry::WebViewBuilder;
 
-/// WolfLite's own pages and settings are served on this port of this computer only.
+/// LiteWolf's own pages and settings are served on this port of this computer only.
 /// A private window runs next to the others, on any port that is free.
 /// (Linux: there is no port. See scheme_linux.rs.)
 const PORT: port::Port = port::Port;
@@ -139,7 +144,7 @@ fn make_container(_window: &tao::window::Window) -> Container {}
 ///
 /// wry registers that handler, but isn't given a function to call: it would first turn the
 /// page's address into an `http::Uri`, and any page can have one that isn't accepted there (one of
-/// more than 64 KB, say), which ended all of WolfLite.
+/// more than 64 KB, say), which ended all of LiteWolf.
 #[cfg(target_os = "linux")]
 fn install_bridge(webview: &wry::WebView, tab_id: u64, proxy: Teller, guard: std::rc::Rc<popup_guard::Guard>, server: wl_demo::ServerHandle, token: &str, shown: shown_linux::Shown) {
     use javascriptcore::ValueExt;
@@ -174,7 +179,7 @@ fn install_bridge(webview: &wry::WebView, tab_id: u64, proxy: Teller, guard: std
 /// A message to the bridge: the tab's token, then {i, p}. Gives i, p, and one more of `open`, to
 /// be kept until the request is answered. Each takes a thread and memory of the process that
 /// all windows share, so there is no answer at all to one that is longer than any script of
-/// WolfLite's sends (their longest is under 3 KB; the port has the same limit), that lacks the
+/// LiteWolf's sends (their longest is under 3 KB; the port has the same limit), that lacks the
 /// token, or that comes while many others of this tab are still open.
 #[cfg(target_os = "linux")]
 fn from_script(message: &str, token: &str, open: &std::sync::Arc<()>) -> Option<(u64, String, std::sync::Arc<()>)> {
@@ -224,18 +229,23 @@ fn drop_what_was_shared() {
     let done = wl_demo::data_dir().join("cache-was-shared");
     // (a test run with its own data folder leaves the user's files alone)
     let not_ours = std::env::var_os("WOLFLITE_DATA_DIR").is_some() && ["XDG_CACHE_HOME", "XDG_DATA_HOME"].iter().any(|v| std::env::var_os(v).is_none());
-    let Some(name) = gtk::glib::prgname().filter(|n| !n.is_empty() && !not_ours && !done.exists()) else { return };
-    let cache = gtk::glib::user_cache_dir().join(name.as_str());
-    let sites = gtk::glib::user_data_dir().join(name.as_str());
-    for d in ["WebKitCache", "CacheStorage"] {
-        let _ = std::fs::remove_dir_all(cache.join(d));
+    if not_ours || done.exists() {
+        return;
     }
-    // (the last two are SQLite's)
-    let files = ["", "-wal", "-shm"].map(|end| sites.join(format!("hsts-storage.sqlite{end}")));
-    for f in &files {
-        let _ = std::fs::remove_file(f);
+    // (until 0.4.4 the folders had the name of the program's file, whatever that was)
+    let file = wl_update::running_binary().ok().and_then(|b| b.file_name()?.to_str().map(str::to_string)).filter(|f| f != PROGRAM && f != "litewolf");
+    let mut all = Vec::new();
+    for name in [Some(PROGRAM.to_string()), file].into_iter().flatten() {
+        let cache = gtk::glib::user_cache_dir().join(&name);
+        all.extend(["WebKitCache", "CacheStorage"].map(|d| cache.join(d)));
+        // (the last two are SQLite's)
+        let sites = gtk::glib::user_data_dir().join(name);
+        all.extend(["", "-wal", "-shm"].map(|end| sites.join(format!("hsts-storage.sqlite{end}"))));
     }
-    if !files.iter().chain(&[cache.join("WebKitCache"), cache.join("CacheStorage")]).any(|f| f.exists()) {
+    for f in &all {
+        let _ = if f.is_dir() { std::fs::remove_dir_all(f) } else { std::fs::remove_file(f) };
+    }
+    if !all.iter().any(|f| f.exists()) {
         let _ = wl_demo::write_atomic(&done, b"");
     }
 }
@@ -271,7 +281,7 @@ fn forget(window: u32, tor: bool) {
 }
 
 /// How the engine is started: the same for every webview, or it refuses to make one.
-/// Add-ons are switched on, and WolfLite's own address is declared their shop: that is the
+/// Add-ons are switched on, and LiteWolf's own address is declared their shop: that is the
 /// one place the engine never lets add-ons read, change or send requests to, so they can't
 /// get at your history or settings there. Only 127.0.0.1 counts in that, not the port, and so
 /// the port isn't said: it differs from one private window to the next, and they share an
@@ -344,7 +354,7 @@ impl TabEntry {
         TabEntry { id, webview, guard, hidden: None, resting: false }
     }
 
-    /// Runs a script of WolfLite's in the page without that counting as a click. (To the page
+    /// Runs a script of LiteWolf's in the page without that counting as a click. (To the page
     /// the usual way does, and it may open windows for five seconds then. Something is run in
     /// every page once it is loaded.)
     fn run(&self, js: &str) {
@@ -390,7 +400,7 @@ impl TabEntry {
                 })
             };
             if let Err(e) = done {
-                eprintln!("WolfLite: {action} in tab {}: {e}", self.id);
+                eprintln!("LiteWolf: {action} in tab {}: {e}", self.id);
             }
         }
         #[cfg(not(any(target_os = "linux", windows)))]
@@ -464,7 +474,7 @@ fn on_page_load(
 ) -> impl Fn(wry::PageLoadEvent, String) + 'static {
     let own = std::cell::Cell::new(None);
     move |ev: wry::PageLoadEvent, url: String| {
-        // From one of WolfLite's pages to a website, or back.
+        // From one of LiteWolf's pages to a website, or back.
         let is_own = own_page(&url).is_some();
         if own.replace(Some(is_own)).is_some_and(|was| was || is_own) {
             let _ = proxy.send_event(wl_demo::ShellCommand::Backdrop { tab_id, url: url.clone() });
@@ -503,16 +513,27 @@ pub fn address_change(before: &str, now: &str) -> Option<bool> {
 /// its command line, which every user of the computer can read for as long as it runs.
 const OPEN: &str = "WOLFLITE_OPEN";
 
+/// Linux: what the program is called for the web engine and the desktop, whatever its file is
+/// called. WebKit puts a few things into folders of that name (~/.local/share/wolf-shell and
+/// ~/.cache/wolf-shell), which so stay where they always were; "litewolf" there is the data folder.
+/// Windows have it as their class (StartupWMClass in litewolf.desktop).
+#[cfg(target_os = "linux")]
+const PROGRAM: &str = "wolf-shell";
+
 fn main() {
     let to_open = std::env::var(OPEN).ok();
     std::env::remove_var(OPEN); // (not for the programs that this one starts)
     // (asked now, because later there may be another file, or none, in the program's place)
     let _ = wl_update::running_binary();
-    let args: Vec<String> = std::env::args().collect();
+    let args = launch::only_the_link(std::env::args().collect());
     if let Some(i) = args.iter().position(|a| a == "--forget") {
         return forget(args.get(i + 1).and_then(|w| w.parse().ok()).unwrap_or(0), args.iter().any(|a| a == "--tor"));
     }
-    // `--private PORT`: opened from the WolfLite on PORT, to show the address in OPEN. (A version
+    #[cfg(target_os = "linux")]
+    video_linux::choose_decoders();
+    #[cfg(target_os = "linux")]
+    gtk::glib::set_prgname(Some(PROGRAM));
+    // `--private PORT`: opened from the LiteWolf on PORT, to show the address in OPEN. (A version
     // that still runs after an update puts it here: `--private PORT URL`.) With `--tor`
     // it goes through Tor, and with `--instead PORT` it takes the place of that window.
     // `--opener-channel NAME` and `--instead-channel NAME` say how to talk to those two; a
@@ -521,11 +542,14 @@ fn main() {
     let mut private = args.iter().any(|a| a == "--private");
     let asked = launch::asked(&args);
     let after_update = args.iter().any(|a| a == "--after-update");
+    let to_addons = args.iter().any(|a| a == wl_demo::TO_ADDONS);
     let named = |flag: &str| after(flag, 1).and_then(|n| wl_channel::Name::parse(n));
     let mut opened_from: u16 = after("--private", 1).and_then(|p| p.parse().ok()).unwrap_or(0);
     let mut opener_channel = named("--opener-channel");
     let mut mine = None;
     if !private {
+        // (An update from LiteWolf: the one that it replaces is about to end.)
+        wl_demo::carry_over(Duration::from_secs(if after_update { 15 } else { 0 }));
         begin_start(&asked);
     }
     let start_is_over = || wl_update::start_is_over(&wl_demo::data_dir());
@@ -553,32 +577,32 @@ fn main() {
         #[cfg(target_os = "linux")]
         private_linux::keep_in_memory();
     }
-    if after_update && !private && !launch::the_replaced_one_ends() {
+    if after_update && !private && !launch::the_replaced_one_ends(to_addons) {
         could_not_start(&asked, &port::OLD_STAYS.into());
     }
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<wl_demo::ShellCommand>();
     let mine = match mine {
         Some(m) => Ok(m),
         None if private => port::any().map(|l| (l, None)),
-        // After an update. (WolfLite may have been started by hand in the meantime.)
+        // After an update. (LiteWolf may have been started by hand in the meantime.)
         None => match launch::start(&asked) {
             Ok(launch::Start::HandedOver) => return start_is_over(),
             Ok(launch::Start::Runs(l, channel)) => Ok((l, channel)),
             Err(e) => could_not_start(&asked, &e),
         },
     };
-    // Counted only now: a start that another WolfLite took over says nothing about this version.
+    // Counted only now: a start that another LiteWolf took over says nothing about this version.
     let probation = if private { None } else { count_start(&asked, true) };
     let (mut server, channel) = mine
         .and_then(|(l, channel)| Ok((port::serve(l, private, cmd_tx, after_update)?, channel)))
         .unwrap_or_else(|e| port::give_up(&e));
-    // Where other WolfLite processes find this one.
+    // Where other LiteWolf processes find this one.
     let serving = if private {
         let ours = launch::which().name.of_a_private_window();
         match ours.and_then(|name| wl_channel::Listener::open(&name).map(|l| (name, l))) {
             Ok((name, l)) => Some(launch::serve(name, l, server.clone())),
             Err(e) => {
-                eprintln!("WolfLite: no channel for other windows: {e}");
+                eprintln!("LiteWolf: no channel for other windows: {e}");
                 None
             }
         }
@@ -607,6 +631,9 @@ fn main() {
     if let Some(url) = &asked.url {
         server.open_first(url);
     }
+    if to_addons {
+        server.addons_first();
+    }
 
     #[cfg(target_os = "linux")]
     allow_more_files();
@@ -619,7 +646,16 @@ fn main() {
     let proxy = event_loop.create_proxy();
     passwords::begin(event_loop.create_proxy());
     #[cfg(target_os = "linux")]
-    test_linux::listen();
+    {
+        test_linux::listen();
+        let proxy = event_loop.create_proxy();
+        look_linux::begin(move || {
+            if wl_demo::Settings::load().theme == wl_demo::Theme::System {
+                let _ = proxy.send_event(wl_demo::ShellCommand::Theme { theme: wl_demo::Theme::System });
+            }
+        });
+        look_linux::set(wl_demo::Settings::load().theme);
+    }
 
     // Forward server commands into the event loop.
     std::thread::spawn(move || {
@@ -634,7 +670,7 @@ fn main() {
     // from first paint.
     let (dim, dim_media) = server.dimming();
     DIM_NOW.store(dim_key(dim, dim_media), std::sync::atomic::Ordering::Relaxed);
-    // The web engine's profile (cookies, site storage) lives in WolfLite's data
+    // The web engine's profile (cookies, site storage) lives in LiteWolf's data
     // folder, not next to the executable (which may be read-only, e.g. /usr/bin).
     // (Linux: a private window has nothing there; see private_linux::keep_in_memory)
     let profile = Some(engine_dir(private)).filter(|_| !(private && cfg!(target_os = "linux")));
@@ -649,7 +685,7 @@ fn main() {
         Win::open(target, Teller { win, proxy: tell.clone() }, making.clone(), web_context.clone(), place, first)
     };
 
-    // One window, or the ones that were open when an update restarted WolfLite.
+    // One window, or the ones that were open when an update restarted LiteWolf.
     let given = after("--at", 1).map(|a| match a.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] {
         [x, y, w, h] => Place { at: Some((x, y)), size: Some((w, h)), maximized: false },
         _ => Place { maximized: true, ..Place::default() },
@@ -678,7 +714,7 @@ fn main() {
     let instead_channel = named("--instead-channel");
     #[cfg(any(windows, target_os = "linux"))]
     let mut addons_due = true;
-    // Those that are to close, and wait for what WolfLite has said it will open.
+    // Those that are to close, and wait for what LiteWolf has said it will open.
     let mut closing: Vec<u64> = Vec::new();
 
     event_loop.run(move |event, target, control_flow| {
@@ -740,7 +776,7 @@ fn main() {
                         std::thread::spawn(move || match channel {
                             Some(c) => {
                                 if let Err(e) = wl_channel::ask(&c, &wl_channel::Command::CloseReplaced, Duration::from_secs(5)) {
-                                    eprintln!("WolfLite: the window this one replaces stays open: {e}");
+                                    eprintln!("LiteWolf: the window this one replaces stays open: {e}");
                                 }
                             }
                             None => drop(wl_net::get(&format!("http://127.0.0.1:{old}/api/window/close")).call()),
@@ -773,7 +809,7 @@ fn main() {
                         wins.push(w);
                     }
                     Err(e) => {
-                        eprintln!("WolfLite: could not open a window: {e}");
+                        eprintln!("LiteWolf: could not open a window: {e}");
                         server.window_closed(win);
                     }
                 }
@@ -790,7 +826,7 @@ fn main() {
                     C::WindowClose => close_window(&mut wins, i, &server, control_flow),
                     C::ToolbarGone => drop(wins[i].check_toolbar(true)),
                     cmd => {
-                        // (what WolfLite was started again for is in it now)
+                        // (what LiteWolf was started again for is in it now)
                         if matches!(cmd, C::WindowFront) {
                             closing.retain(|w| *w != win);
                         }
@@ -828,7 +864,7 @@ fn main() {
                 }
             }
             Event::LoopDestroyed => {
-                // (a WolfLite that is started now waits until this one has ended)
+                // (a LiteWolf that is started now waits until this one has ended)
                 if let Some(s) = &serving {
                     s.stop();
                 }
@@ -933,7 +969,7 @@ fn mouse_held() -> bool {
     false
 }
 
-/// The last one is what WolfLite ends with; what is open in it is there the next time.
+/// The last one is what LiteWolf ends with; what is open in it is there the next time.
 fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle, control_flow: &mut ControlFlow) {
     if wins.len() == 1 {
         server.ending();
@@ -943,6 +979,10 @@ fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle, c
     let w = wins.remove(i);
     w.window.set_visible(false);
     server.window_closed(w.id);
+    #[cfg(target_os = "linux")]
+    for page in w.tabs.values().map(|e| &e.webview).chain([&w.chrome]) {
+        passwords_linux::hear_no_more(page);
+    }
 }
 
 /// Where a window is and how big (physical px).
@@ -977,7 +1017,7 @@ impl Place {
         let place = Place { at: self.at.or(before.at), size: self.size.or(before.size), ..self };
         let _ = serde_json::to_vec(&place).map(|v| wl_demo::write_atomic(&Self::file(), &v));
     }
-    /// As it was when WolfLite closed, if that is still on a screen.
+    /// As it was when LiteWolf closed, if that is still on a screen.
     fn last_time<T>(screens: &tao::event_loop::EventLoopWindowTarget<T>) -> Place {
         let p: Place = wl_demo::load_json(&Self::file());
         let there = screens.available_monitors().any(|m| p.fits(m.position().into(), m.size().into()));
@@ -1040,7 +1080,7 @@ impl Win {
         (first, url, token): (u64, String, String),
     ) -> Result<Win, String> {
         let builder = WindowBuilder::new()
-            .with_title(if wl_demo::is_private() { "WolfLite (private)" } else { "WolfLite" })
+            .with_title(if wl_demo::is_private() { "LiteWolf (private)" } else { "LiteWolf" })
             .with_inner_size(LogicalSize::new(1280.0, 840.0))
             .with_decorations(false) // we draw the chrome: tabs + window controls
             .with_visible(!is_hidden() && cfg!(not(target_os = "linux"))) // (Linux: once it has its border)
@@ -1093,7 +1133,7 @@ impl Win {
             spare_due: Instant::now() + Duration::from_secs(2),
             spare_until: Instant::now() + READY_FOR,
             server,
-            split_right: None,
+            halves: None,
             active: first,
             chrome_h: CHROME_HEIGHT + if marks { MARKS_HEIGHT } else { 0 },
             dim,
@@ -1103,6 +1143,10 @@ impl Win {
             web_context,
             fullscreen: None,
             fullscreen_from_maximized: false,
+            #[cfg(target_os = "linux")]
+            becomes: None,
+            #[cfg(target_os = "linux")]
+            size_before: Default::default(),
             overlay: None,
             overlay_h: 0,
             #[cfg(target_os = "linux")]
@@ -1123,7 +1167,8 @@ impl Win {
             if let Some(tor) = wl_demo::tor::port() {
                 blocking_linux::go_through(&chrome, tor);
             }
-            shortcuts::install(window.gtk_window(), state.proxy.clone());
+            let (bar, win) = (wry::WebViewExtUnix::webview(&chrome), window.gtk_window().clone());
+            shortcuts::install(window.gtk_window(), state.proxy.clone(), state.id, move || gtk::prelude::GtkWindowExt::focused_widget(&win).is_some_and(|w| w == bar));
             drag_linux::watch_keys(window.gtk_window());
             watch_size(&state.container, state.proxy.clone());
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
@@ -1144,13 +1189,20 @@ impl Win {
         handle_command(cmd, &self.window, &self.chrome, &mut self.tabs, &mut self.state);
     }
 
+    /// Where the page of the tab in front is: left, top, right and bottom in logical px.
+    fn page_area(&self) -> [f64; 4] {
+        let (size, scale) = (layout_size(&self.window, &self.state.container), self.window.scale_factor());
+        let (x, w) = self.state.across(self.state.active, size.width, scale);
+        [x as f64 / scale, self.state.chrome_h as f64, (x + w) as f64 / scale, size.height as f64 / scale]
+    }
+
     /// Is the toolbar there? If it is gone (`crashed`: the engine says so), it gets a new one.
     /// (To load the page again isn't enough: while its old process is still on the way out,
     /// the engine takes no notice of that.)
     fn check_toolbar(&mut self, crashed: bool) -> bool {
         let there = !crashed && self.watch.check(&self.chrome);
         if if crashed { self.watch.crashed() } else { self.watch.is_gone() } {
-            eprintln!("WolfLite: the toolbar was gone; making another one");
+            eprintln!("LiteWolf: the toolbar was gone; making another one");
             self.state.server.toolbar_lost();
             // (By itself a process that hangs goes on for minutes after its page is closed.)
             #[cfg(target_os = "linux")]
@@ -1158,7 +1210,7 @@ impl Win {
             (self.state.overlay, self.state.overlay_h) = (None, 0);
             match make_toolbar(&self.window, &mut self.state) {
                 Ok(new) => self.chrome = new,
-                Err(e) => eprintln!("WolfLite: no toolbar: {e}"),
+                Err(e) => eprintln!("LiteWolf: no toolbar: {e}"),
             }
             let _ = self.chrome.set_visible(self.state.fullscreen.is_none());
             apply_layout(&self.chrome, &self.tabs, &self.state, layout_size(&self.window, &self.state.container), self.window.scale_factor());
@@ -1235,7 +1287,7 @@ fn page_script(unblocked: &[String]) -> String {
     packed!("defense.js").text().replace("/*OFF*/", &sites.join(","))
 }
 
-/// Tells page scripts where WolfLite's port is. (Linux: it has none, and see `install_bridge`.)
+/// Tells page scripts where LiteWolf's port is. (Linux: it has none, and see `install_bridge`.)
 fn port_for_scripts() -> String {
     if cfg!(target_os = "linux") { String::new() } else { format!("window.WL_PORT={PORT};") }
 }
@@ -1249,7 +1301,7 @@ fn icon_report(said: &str) -> Option<(&str, &str)> {
     said.strip_prefix(ICON_REPORT).filter(|s| s.len() < 103_000)?.split_once('\n')
 }
 
-/// Makes a tab's webview: the page at `url`, with WolfLite's page scripts.
+/// Makes a tab's webview: the page at `url`, with LiteWolf's page scripts.
 fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window::Window, state: &mut ShellState) -> wry::Result<(wry::WebView, std::rc::Rc<popup_guard::Guard>)> {
     let server = state.server.clone();
     let guard = std::rc::Rc::new(popup_guard::Guard::new(id, state.id, state.server.clone(), state.proxy.clone()));
@@ -1293,6 +1345,8 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         };
         tab_events::install(&webview, id, state.proxy.clone(), Some(guard.clone()), move |url| opens.open_in_new_tab(win, url), move |url, visit| moves.page_loads(id, url, !visit), icon, move || settles.tab_settled(id));
         blocking::install(&webview, state.server.blocker());
+        let server = state.server.clone();
+        tab_events::when_entered(&webview, move || server.half_clicked(id));
         passwords_windows::hear_logins(&webview, state.id, id);
     }
     #[cfg(target_os = "linux")]
@@ -1324,6 +1378,26 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         passwords_linux::listen(&webview, win, false);
         passwords_linux::hear_logins(&webview, id);
         blocking_linux::install(&webview);
+        {
+            use gtk::prelude::*;
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            // A page goes fullscreen, or leaves it. (false: WebKit then does so with the window.)
+            let proxy = state.proxy.clone();
+            let tell = move |page: &webkit2gtk::WebView, on| {
+                tab_events_linux::keep_videos(page);
+                let _ = proxy.send_event(wl_demo::ShellCommand::Fullscreen { tab_id: id, on });
+                false
+            };
+            let told = tell.clone();
+            webview.webview().connect_enter_fullscreen(move |page| told(page, true));
+            webview.webview().connect_leave_fullscreen(move |page| tell(page, false));
+            let server = state.server.clone();
+            webview.webview().connect_button_press_event(move |_, _| {
+                server.half_clicked(id);
+                gtk::glib::Propagation::Proceed
+            });
+        }
         // (Not `with_url`: there wry lets one page load at a time, over all tabs. The others wait
         // until it has finished, and for good if its tab is closed before that.)
         webview.load_url(url)?;
@@ -1356,11 +1430,15 @@ struct Backdrop {
 }
 
 impl Backdrop {
+    #[cfg_attr(target_os = "linux", allow(unused_variables))]
     fn of(theme: wl_demo::Theme, window: &tao::window::Window) -> Self {
         Backdrop {
             dark: match theme {
                 wl_demo::Theme::Light => false,
                 wl_demo::Theme::Dark => true,
+                #[cfg(target_os = "linux")]
+                wl_demo::Theme::System => look_linux::is_dark(),
+                #[cfg(not(target_os = "linux"))]
                 wl_demo::Theme::System => window.theme() == tao::window::Theme::Dark,
             },
         }
@@ -1374,7 +1452,7 @@ impl Backdrop {
             (false, true) => (0xf3, 0xee, 0xfd, 255),
         }
     }
-    /// The start page is a night sky; WolfLite's other pages follow the theme (--bg). Behind
+    /// The start page is a night sky; LiteWolf's other pages follow the theme (--bg). Behind
     /// a website it has to be white: many leave out to say so.
     fn page(self, url: &str) -> wry::RGBA {
         match own_page(url) {
@@ -1386,7 +1464,7 @@ impl Backdrop {
     }
 }
 
-/// The path of one of WolfLite's own pages.
+/// The path of one of LiteWolf's own pages.
 fn own_page(url: &str) -> Option<&str> {
     if cfg!(target_os = "linux") {
         return wl_demo::own::path(url);
@@ -1465,46 +1543,20 @@ fn make_ready(window: &tao::window::Window, state: &mut ShellState) {
     }
 }
 
-/// Makes WolfLite light, dark or like the system: the toolbar, its own pages, the engine's
+/// Makes LiteWolf light, dark or like the system: the toolbar, its own pages, the engine's
 /// menus, and what websites with a light and a dark look are told (prefers-color-scheme).
 #[cfg_attr(target_os = "linux", allow(unused_variables))]
 fn set_theme(theme: wl_demo::Theme, window: &tao::window::Window, chrome: &wry::WebView) {
-    use wl_demo::Theme::*;
     #[cfg(windows)]
     {
+        use wl_demo::Theme::*;
         use wry::WebViewExtWindows;
         // All tabs share the engine's profile, and this is a setting of the profile.
         let _ = chrome.set_theme(match theme { System => wry::Theme::Auto, Light => wry::Theme::Light, Dark => wry::Theme::Dark });
         window.set_theme(match theme { System => None, Light => Some(tao::window::Theme::Light), Dark => Some(tao::window::Theme::Dark) });
     }
     #[cfg(target_os = "linux")]
-    if let Some(s) = gtk::Settings::default() {
-        use gtk::prelude::*;
-        // WebKitGTK takes it for dark if the app asks for that, or if the desktop's theme has
-        // a name that ends in -dark.
-        let now = || (s.gtk_theme_name().map(|n| n.to_string()).unwrap_or_default(), s.is_gtk_application_prefer_dark_theme());
-        let set = |name: &str, dark: bool| {
-            s.set_gtk_theme_name(Some(name));
-            s.set_gtk_application_prefer_dark_theme(dark);
-        };
-        // What the desktop had set before anything was changed here.
-        static DESKTOP: std::sync::OnceLock<(String, bool)> = std::sync::OnceLock::new();
-        let first = DESKTOP.get().is_none();
-        let (name, dark) = DESKTOP.get_or_init(now);
-        match theme {
-            System if first => {} // nothing to undo: GTK follows the desktop by itself
-            System => {
-                s.reset_property("gtk-theme-name");
-                s.reset_property("gtk-application-prefer-dark-theme");
-                // That asks the desktop again, but not the file some desktops write it to.
-                if now().0 == "Adwaita" && name != "Adwaita" {
-                    set(name, *dark);
-                }
-            }
-            Dark => set(name, true),
-            Light => set(name.strip_suffix("-dark").or(name.strip_suffix("-Dark")).unwrap_or(name), false),
-        }
-    }
+    look_linux::set(theme);
 }
 
 /// Before a private window's engine starts: what one that crashed left behind goes, and
@@ -1549,7 +1601,7 @@ fn prepare_private(server: &wl_demo::ServerHandle) {
 /// In a window of its own, which nothing waits for.
 fn say_no_private_window(window: &tao::window::Window, why: &std::io::Error) {
     const TITLE: &str = "No private window";
-    let text = format!("WolfLite could not start its program again to open a private window. It may have been moved, removed or updated.\n\nClose WolfLite, start it again and try once more.\n\n({why})");
+    let text = format!("LiteWolf could not start its program again to open a private window. It may have been moved, removed or updated.\n\nClose LiteWolf, start it again and try once more.\n\n({why})");
     if is_hidden() {
         return;
     }
@@ -1583,10 +1635,16 @@ fn sync_start_menu(on: bool) {
     #[cfg(windows)]
     std::thread::spawn(move || {
         if let Err(e) = start_menu::sync(on) {
-            eprintln!("WolfLite: Start menu shortcut: {e}");
+            eprintln!("LiteWolf: Start menu shortcut: {e}");
+        }
+        if let Err(e) = start_menu::rename_what_was_installed() {
+            eprintln!("LiteWolf: what install.ps1 made: {e}");
+        }
+        if let Err(e) = default_browser::refresh() {
+            eprintln!("LiteWolf: what Windows knows of it as a browser: {e}");
         }
         if let Err(e) = jump_list::sync() {
-            eprintln!("WolfLite: the taskbar icon's menu: {e}");
+            eprintln!("LiteWolf: the taskbar icon's menu: {e}");
         }
     });
     // Linux: the .desktop file from the package or install.sh does this.
@@ -1606,7 +1664,7 @@ fn app_icon(big: bool) -> Option<tao::window::Icon> {
 }
 #[cfg(not(windows))]
 fn app_icon(_big: bool) -> Option<tao::window::Icon> {
-    tao::window::Icon::from_rgba(include_bytes!("../assets/wolflite-64.rgba").to_vec(), 64, 64).ok()
+    tao::window::Icon::from_rgba(include_bytes!("../assets/litewolf-64.rgba").to_vec(), 64, 64).ok()
 }
 
 /// Native-shell view state the web server doesn't own.
@@ -1625,9 +1683,9 @@ struct ShellState {
     spare_due: Instant,
     spare_until: Instant,
     server: wl_demo::ServerHandle,
-    /// Tab id shown in the right split pane, if split view is on.
-    split_right: Option<u64>,
-    /// The active (left pane / single-view) tab.
+    /// The tabs in the left and the right half, if split view is on.
+    halves: Option<(u64, u64)>,
+    /// The tab in front: the toolbar and the keys are for this one.
     active: u64,
     /// Chrome webview height in logical px.
     chrome_h: u32,
@@ -1645,6 +1703,13 @@ struct ShellState {
     fullscreen: Option<u64>,
     /// Whether the window was maximized when the page went fullscreen.
     fullscreen_from_maximized: bool,
+    /// The size the window is about to have, as a page goes fullscreen or leaves it, and until
+    /// when to wait for that.
+    #[cfg(target_os = "linux")]
+    becomes: Option<(tao::dpi::PhysicalSize<u32>, Instant)>,
+    /// Its size before that.
+    #[cfg(target_os = "linux")]
+    size_before: tao::dpi::PhysicalSize<u32>,
     /// What the toolbar lays over the page (x, y, w, h in logical px), while open: the
     /// address bar's suggestions, a bookmark folder or another drop-down.
     overlay: Option<[u32; 4]>,
@@ -1672,6 +1737,25 @@ struct ShellState {
     addon: Option<addons_linux::Window>,
     #[cfg(target_os = "linux")]
     addon_closed: Option<(String, std::time::Instant)>,
+}
+
+/// Between the two halves of split view, in logical px.
+const GAP: u32 = 4;
+
+impl ShellState {
+    /// Can this tab be seen (as far as no page is fullscreen)?
+    fn shows(&self, tab: u64) -> bool {
+        tab == self.active || self.halves.is_some_and(|(l, r)| (l == self.active || r == self.active) && (l == tab || r == tab))
+    }
+
+    /// Where a tab's page is, and how wide, in a window of this width (all in physical px). One that
+    /// is out of sight lies where the one in front would be without split view, or in its left half.
+    fn across(&self, tab: u64, width: u32, scale: f64) -> (u32, u32) {
+        let Some((_, right)) = self.halves else { return (0, width) };
+        let left = width.saturating_sub((GAP as f64 * scale).round() as u32) / 2;
+        let from = width - left;
+        if tab == right { (from, left) } else { (0, left) }
+    }
 }
 
 /// An add-on's little window under the toolbar.
@@ -1723,7 +1807,7 @@ fn handle_command(
                 Ok(w) => w,
                 Err(e) => {
                     // The engine refused this tab: drop it and keep the browser running.
-                    eprintln!("WolfLite: could not open tab {tab_id}: {e}");
+                    eprintln!("LiteWolf: could not open tab {tab_id}: {e}");
                     state.server.close_tab(tab_id);
                     return;
                 }
@@ -1753,7 +1837,7 @@ fn handle_command(
                     // Its page's process has ended in the meantime: it would stay empty.
                     match open_tab(tab_id, &(port::own_base() + "/start"), &state.spare_token.clone(), true, window, state) {
                         Ok(made) => ready = TabEntry::new(tab_id, made),
-                        Err(e) => eprintln!("WolfLite: tab {tab_id} is empty: {e}"),
+                        Err(e) => eprintln!("LiteWolf: tab {tab_id} is empty: {e}"),
                     }
                 }
                 state.spare_used.set(Some(Instant::now()));
@@ -1763,7 +1847,7 @@ fn handle_command(
                 apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
             }
             for e in tabs.values_mut() {
-                e.show(e.id == tab_id || state.split_right == Some(e.id));
+                e.show(state.shows(e.id));
             }
             // On Linux a tab out of sight doesn't take on another size: it would still have the
             // one from before split view ended, or before the window grew.
@@ -1785,30 +1869,35 @@ fn handle_command(
                 for e in tabs.values_mut() {
                     e.show(e.id == tab_id);
                 }
+                // On Linux WebKit asks the desktop for a fullscreen window itself, and the desktop
+                // remembers that it was maximized. Elsewhere:
                 // tao keeps a maximized window's inside area to the screen minus the
                 // taskbar, even in fullscreen, which left the taskbar's strip unpainted.
                 // So leave maximized first, staying on this monitor, and maximize again
                 // when the page leaves fullscreen.
-                let monitor = window.current_monitor();
-                state.fullscreen_from_maximized = window.is_maximized();
-                if state.fullscreen_from_maximized {
-                    window.set_maximized(false);
-                }
-                // The drop shadow needs a 1 px border on the top and left, which would
-                // show as a dark line along those edges of the screen.
-                #[cfg(windows)]
+                #[cfg(not(target_os = "linux"))]
                 {
-                    use tao::platform::windows::WindowExtWindows;
-                    window.set_undecorated_shadow(false);
+                    let monitor = window.current_monitor();
+                    state.fullscreen_from_maximized = window.is_maximized();
+                    if state.fullscreen_from_maximized {
+                        window.set_maximized(false);
+                    }
+                    // The drop shadow needs a 1 px border on the top and left, which would
+                    // show as a dark line along those edges of the screen.
+                    #[cfg(windows)]
+                    {
+                        use tao::platform::windows::WindowExtWindows;
+                        window.set_undecorated_shadow(false);
+                    }
+                    window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(monitor)));
                 }
-                window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(monitor)));
-                apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+                layout_when_sized(chrome, tabs, state, window);
             } else if !on && state.fullscreen == Some(tab_id) {
                 leave_fullscreen(window, chrome, tabs, state);
                 for e in tabs.values_mut() {
-                    e.show(e.id == state.active || state.split_right == Some(e.id));
+                    e.show(state.shows(e.id));
                 }
-                apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+                layout_when_sized(chrome, tabs, state, window);
             }
         }
 
@@ -1865,6 +1954,8 @@ fn handle_command(
             passwords::tab_closed(tab_id);
             if let Some(entry) = tabs.remove(&tab_id) {
                 let _ = entry.webview.set_visible(false);
+                #[cfg(target_os = "linux")]
+                passwords_linux::hear_no_more(&entry.webview);
                 // dropping the WebView destroys the child view
                 drop(entry.webview);
             }
@@ -1878,7 +1969,7 @@ fn handle_command(
                 entry.guard.expect(&url);
                 state.server.tab_goes_to(tab_id, &url);
                 // (by the engine, not a script in the page, whose process may be gone; on Linux
-                // it has to be known that this is WolfLite, and not the page)
+                // it has to be known that this is LiteWolf, and not the page)
                 #[cfg(target_os = "linux")]
                 addons_linux::sent(&entry.webview, &url);
                 #[cfg(target_os = "linux")]
@@ -1886,19 +1977,22 @@ fn handle_command(
                 #[cfg(not(target_os = "linux"))]
                 let sent = entry.webview.load_url(&url);
                 if let Err(e) = sent {
-                    eprintln!("WolfLite: tab {tab_id} can't go there: {e}");
+                    eprintln!("LiteWolf: tab {tab_id} can't go there: {e}");
                 }
             }
         }
 
-        wl_demo::ShellCommand::SplitLayout { left, right } => {
+        wl_demo::ShellCommand::SplitLayout { left, right, front } => {
             leave_fullscreen(window, chrome, tabs, state);
-            state.split_right = right;
-            state.active = left;
+            state.halves = right.map(|r| (left, r));
+            state.active = front;
             for e in tabs.values_mut() {
-                e.show(Some(e.id) == right || e.id == left);
+                e.show(state.shows(e.id));
             }
             apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+            if let Some(e) = tabs.get(&front) {
+                let _ = e.webview.focus();
+            }
         }
 
         wl_demo::ShellCommand::Dim { level, media } => {
@@ -1928,6 +2022,7 @@ fn handle_command(
         }
 
         wl_demo::ShellCommand::StartMenu { on } => sync_start_menu(on),
+        wl_demo::ShellCommand::DefaultBrowser { make, reply } => default_browser::answer(make, reply),
         wl_demo::ShellCommand::Theme { theme } => {
             set_theme(theme, window, chrome);
             state.backdrop = Backdrop::of(theme, window);
@@ -1965,7 +2060,7 @@ fn handle_command(
                     state.addon = Some(AddonView { webview, url, right, size: None });
                     apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
                 }
-                Err(e) => eprintln!("WolfLite: could not open an add-on's window: {e}"),
+                Err(e) => eprintln!("LiteWolf: could not open an add-on's window: {e}"),
             }
         }
         #[cfg(windows)]
@@ -2001,9 +2096,12 @@ fn handle_command(
             }
         }
         #[cfg(not(any(windows, target_os = "linux")))]
-        C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in WolfLite for Windows so far".into()))),
+        C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in LiteWolf for Windows so far".into()))),
         #[cfg(not(any(windows, target_os = "linux")))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
+        // (one of the sizes the window has on its way into fullscreen or out of it)
+        #[cfg(target_os = "linux")]
+        C::Resized if state.becomes.is_some_and(|(size, until)| Instant::now() < until && size != layout_size(window, &state.container)) => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
         C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::Kept | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone | C::Passwords => {}
@@ -2053,7 +2151,7 @@ fn handle_command(
             let open = [(OPEN, url.as_str())];
             let open = if url.is_empty() { &open[..0] } else { &open[..] };
             if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached_with(&exe, &args, open)) {
-                eprintln!("WolfLite: could not open a private window: {e}");
+                eprintln!("LiteWolf: could not open a private window: {e}");
                 say_no_private_window(window, &e);
             }
         }
@@ -2188,18 +2286,9 @@ fn apply_layout(
     #[cfg(target_os = "linux")]
     overlay_linux::clip(chrome, &state.shape, state.overlay.map(|panel| (state.chrome_h, panel)));
     let height = size.height.saturating_sub(chrome_px);
-    let (left_w, right_w) = match state.split_right {
-        Some(_) => (size.width / 2, size.width - size.width / 2),
-        None => (size.width, 0),
-    };
     for e in tabs.values() {
-        let (x, w) = if state.split_right == Some(e.id) {
-            (left_w as i32, right_w)
-        } else {
-            // the active tab takes the left pane; hidden tabs park there too
-            (0, left_w)
-        };
-        place(&state.container, &e.webview, x, chrome_px as i32, w, height, scale);
+        let (x, w) = state.across(e.id, size.width, scale);
+        place(&state.container, &e.webview, x as i32, chrome_px as i32, w, height, scale);
     }
     #[cfg(windows)]
     if let Some(a) = &state.addon {
@@ -2219,6 +2308,31 @@ fn apply_layout(
     }
     #[cfg(windows)]
     resize_edges::update(state.edges, false);
+}
+
+/// The layout after a page went fullscreen or left it.
+fn layout_when_sized(chrome: &wry::WebView, tabs: &HashMap<u64, TabEntry>, state: &mut ShellState, window: &tao::window::Window) {
+    // On Linux the desktop gives the window its new size a moment later, by way of others, and
+    // `watch_size` tells of each. The page is to change its size once. (The timer: for a window
+    // that gets another size than this, or keeps the one it has.)
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (chrome, tabs);
+        let wait = Duration::from_millis(250);
+        let size = if state.fullscreen.is_some() {
+            state.size_before = layout_size(window, &state.container);
+            window.current_monitor().map_or(state.size_before, |m| m.size())
+        } else {
+            state.size_before
+        };
+        state.becomes = Some((size, Instant::now() + wait));
+        let proxy = state.proxy.clone();
+        gtk::glib::timeout_add_local_once(wait + Duration::from_millis(10), move || {
+            let _ = proxy.send_event(wl_demo::ShellCommand::Resized);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
 }
 
 /// Takes the window out of fullscreen if a page had it there, and tells that page to

@@ -6,7 +6,7 @@ const fs = require("node:fs"), os = require("node:os"), path = require("node:pat
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Edge first: it is the same engine WolfLite uses on Windows (WebView2).
+// Edge first: it is the same engine LiteWolf uses on Windows (WebView2).
 function findBrowser() {
   const places = process.env.WL_BROWSER ? [process.env.WL_BROWSER] : process.platform === "win32"
     ? ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
@@ -20,7 +20,7 @@ async function launch() {
   const exe = findBrowser();
   if (!exe) throw new Error("No Edge or Chrome found. Set WL_BROWSER to the browser's path.");
   if (typeof WebSocket !== "function") throw new Error("Node 22 or newer is needed (for its built-in WebSocket).");
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wolflite-live-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "litewolf-live-"));
   // Without that switched off, Edge tells Windows about its tabs, and they stay in Alt+Tab and
   // the snap view as empty windows until Windows Explorer is restarted, even if it closes properly.
   // (--do-not-de-elevate: started with administrator rights, Edge would start itself again without
@@ -61,7 +61,7 @@ async function launch() {
     return {
       call,
       // Runs before any of a page's own scripts, in every frame (blank frames included):
-      // the way WolfLite's shell injects its page scripts.
+      // the way LiteWolf's shell injects its page scripts.
       addInitScript: (source) => call("Page.addScriptToEvaluateOnNewDocument", { source }),
       navigate: (url) => call("Page.navigate", { url }),
       // The value of a JavaScript expression in the page (a promise is waited for).

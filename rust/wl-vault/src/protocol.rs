@@ -1,4 +1,4 @@
-//! What is said between WolfLite and the service: each way one byte for the version, four for
+//! What is said between LiteWolf and the service: each way one byte for the version, four for
 //! the length (little endian), and JSON.
 
 use crate::format::json;
@@ -38,6 +38,7 @@ pub enum Request {
     CheckRecoveryKey { key: Secret },
     Copy,
     CopyLost,
+    Compare { copy: Copy },
     Restore { copy: Copy, key: Secret, new_master: Secret },
 }
 
@@ -57,6 +58,7 @@ pub enum Answer {
     Recovery(Recovery),
     Right(bool),
     Copy(Copy),
+    Compared(Compared),
 }
 
 pub fn send<T: Serialize>(mut to: impl Write, what: &T) -> io::Result<()> {

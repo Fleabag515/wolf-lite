@@ -1,13 +1,13 @@
-//! What is behind WolfLite's own pages (toolbar, start page, settings and so on) and
+//! What is behind LiteWolf's own pages (toolbar, start page, settings and so on) and
 //! everything it remembers: tabs, history, bookmarks, settings, add-ons.
 //!
 //! Every [`Request`] becomes a [`Response`] in one function that knows nothing of connections
-//! (`answer`). On Linux the pages come from a scheme of WolfLite's (see [`own`]), which the
+//! (`answer`). On Linux the pages come from a scheme of LiteWolf's (see [`own`]), which the
 //! shell answers with [`ServerHandle::answer_later`]: there is no port ([`in_process`]).
 //! Elsewhere they come from a port of 127.0.0.1 ([`serve`]), which answers only them.
-//! WolfLite's scripts in websites can reach the few routes in PAGE_API with the secret of
+//! LiteWolf's scripts in websites can reach the few routes in PAGE_API with the secret of
 //! their tab (on Linux by way of the shell). What is to be done with the window goes to the
-//! shell as a [`ShellCommand`], and what WolfLite's own processes ask each other for comes
+//! shell as a [`ShellCommand`], and what LiteWolf's own processes ask each other for comes
 //! over a channel (`told`).
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,6 +20,7 @@ pub mod addons;
 pub mod blocking;
 pub mod bookmarks;
 pub mod own;
+mod place;
 pub mod popups;
 pub mod suggest;
 pub mod tab_icon;
@@ -50,7 +51,7 @@ macro_rules! packed {
     };
 }
 
-/// WolfLite's own pages, and what they are made with.
+/// LiteWolf's own pages, and what they are made with.
 fn page(route: &str) -> Option<(&'static str, Packed)> {
     const HTML: &str = "text/html; charset=utf-8";
     Some(match route {
@@ -105,13 +106,13 @@ pub struct Settings {
     /// YouTube layout and player options (Settings > YouTube).
     #[serde(default)]
     pub youtube: YouTubeSettings,
-    /// Windows: keep a Start menu shortcut so WolfLite shows up in Start search.
+    /// Windows: keep a Start menu shortcut so LiteWolf shows up in Start search.
     #[serde(default = "default_true")]
     pub start_menu: bool,
     /// Address bar: search predictions from DuckDuckGo as you type (not for addresses).
     #[serde(default = "default_true")]
     pub search_suggestions: bool,
-    /// Keep the tabs that are open, and the ones closed lately, after WolfLite closes.
+    /// Keep the tabs that are open, and the ones closed lately, after LiteWolf closes.
     #[serde(default = "default_true")]
     pub remember_tabs: bool,
     /// Start with the tabs from last time (off: the start page offers them).
@@ -133,7 +134,7 @@ pub struct Settings {
     pub try_addons: bool,
 }
 
-/// How WolfLite itself looks: its toolbar, pages and menus, and what it tells websites that
+/// How LiteWolf itself looks: its toolbar, pages and menus, and what it tells websites that
 /// have a light and a dark look of their own. (Dimming is something else: see `dim_on`.)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(from = "String", into = "&'static str")]
@@ -375,10 +376,10 @@ pub enum ShellCommand {
     CloseTab { tab_id: u64 },
     /// Navigate `tab_id`'s webview to `url`.
     NavigateTab { tab_id: u64, url: String },
-    /// Split view: show `left` and `right` side-by-side; `right: None`
-    /// returns to a single visible tab (SearchBrowser-parity feature).
-    SplitLayout { left: u64, right: Option<u64> },
-    /// The tab goes from one of WolfLite's pages to a website, or back. Sent by the shell itself.
+    /// Split view: `left` and `right` next to each other, one of them in front (the toolbar and the
+    /// keys are for that one). `right: None`: only `left`, which is in front.
+    SplitLayout { left: u64, right: Option<u64>, front: u64 },
+    /// The tab goes from one of LiteWolf's pages to a website, or back. Sent by the shell itself.
     Backdrop { tab_id: u64, url: String },
     /// Again, after it has stopped.
     StartTor,
@@ -428,6 +429,8 @@ pub enum ShellCommand {
     YouTube { json: String },
     /// Add (true) or remove (false) the Windows Start menu shortcut.
     StartMenu { on: bool },
+    /// Is LiteWolf the default browser? `make`: it is to be, as far as the system lets a program do that.
+    DefaultBrowser { make: bool, reply: Sender<DefaultBrowser> },
     /// Look light, dark or like the system from now on.
     Theme { theme: Theme },
     /// The address bar's suggestions panel, in logical px of the chrome page
@@ -459,8 +462,49 @@ pub enum ShellCommand {
     Passwords,
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DefaultBrowser {
+    pub is: bool,
+    /// It can't be made so from here: what to do instead.
+    pub instead: Option<&'static str>,
+    pub error: Option<String>,
+}
+
+/// With `--after-update`: it is no update, but the same LiteWolf that was started again for the
+/// add-ons, and shows their page.
+pub const TO_ADDONS: &str = "--to-addons";
+
 /// For so long the address a tab was sent to is shown, if nothing comes of it.
 const GOING_FOR: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Half {
+    Left,
+    Right,
+}
+
+/// Two tabs next to each other in a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Halves {
+    left: u64,
+    right: u64,
+    /// The one of them that was in front last.
+    front: u64,
+}
+impl Halves {
+    fn of(&self, tab: u64) -> Option<Half> {
+        match tab {
+            t if t == self.left => Some(Half::Left),
+            t if t == self.right => Some(Half::Right),
+            _ => None,
+        }
+    }
+    /// The one next to this one.
+    fn beside(&self, tab: u64) -> u64 {
+        if tab == self.left { self.right } else { self.left }
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TabInfo {
@@ -470,9 +514,8 @@ pub struct TabInfo {
     pub url: String,
     pub title: String,
     pub active: bool,
-    /// True while this tab occupies the right split pane.
-    #[serde(default)]
-    pub split: bool,
+    /// The half of the window it has in split view.
+    pub split: Option<Half>,
     /// Brought back from last time and not looked at yet: it has no page loaded, and the
     /// shell has no webview for it, until you switch to it.
     pub asleep: bool,
@@ -485,7 +528,7 @@ pub struct TabInfo {
     pub playing: Option<String>,
     /// A page has come up in it. Until then `url` is only what it was opened with.
     pub there: bool,
-    /// WolfLite sent it to this address, and `url` is still what you see. (A page can cancel
+    /// LiteWolf sent it to this address, and `url` is still what you see. (A page can cancel
     /// that, so this is only ever shown as what it is.)
     pub going_to: Option<String>,
     #[serde(skip)]
@@ -499,7 +542,7 @@ pub struct TabInfo {
 
 impl TabInfo {
     fn start_page(id: u64, win: u64, start_url: &str) -> TabInfo {
-        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: false, asleep: false, title_url: String::new(), playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
+        TabInfo { id, win, url: start_url.to_string(), title: "New Tab".to_string(), active: true, split: None, asleep: false, title_url: String::new(), playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon: Default::default() }
     }
     /// The address to show, copy, bookmark and come back to: the video in YouTube's small
     /// player, or else the page.
@@ -639,8 +682,10 @@ pub struct Components {
     /// Per-tab secrets handed only to that tab's own page scripts. A web page
     /// cannot guess another tab's token, so it cannot act on another tab.
     pub tab_tokens: Mutex<std::collections::HashMap<u64, String>>,
-    /// For each window in split view, the tab in its right pane.
-    split_with: Mutex<std::collections::HashMap<u64, u64>>,
+    /// For each window in split view, the two tabs in it. (Locked after `tabs`, never before.)
+    split_with: Mutex<std::collections::HashMap<u64, Halves>>,
+    /// The tabs that were in front, the last one at the end.
+    recent: Mutex<Vec<u64>>,
     /// Names this run on the tabs that are dragged, so that a window of another one (a
     /// private window) leaves them alone. Any page a tab is dragged over can see it.
     run: String,
@@ -653,12 +698,12 @@ pub struct Components {
     front: std::sync::atomic::AtomicU64,
     /// Closed tabs and the tabs from last time.
     pub memory: Mutex<tabs::TabMemory>,
-    /// An update is about to restart WolfLite: what is open is written down for the new version.
+    /// An update is about to restart LiteWolf: what is open is written down for the new version.
     restarting: std::sync::atomic::AtomicBool,
     /// This run was started by an update.
     updated: bool,
     pub addons: addons::Addons,
-    /// Add-ons work in this WolfLite.
+    /// Add-ons work in this LiteWolf.
     runs_addons: bool,
     /// Persisted bookmarks; mirrored into the search index as Bookmark docs.
     pub bookmarks: Mutex<bookmarks::Bookmarks>,
@@ -677,7 +722,7 @@ pub struct Components {
     stay: Mutex<Stay>,
 }
 
-/// Whether what WolfLite is asked to open will be there.
+/// Whether what LiteWolf is asked to open will be there.
 struct Stay {
     since: std::time::Instant,
     /// The window's event loop has run. Until then it is still starting.
@@ -693,7 +738,7 @@ struct Stay {
 /// Longer than this no start takes: one that has no window then hangs.
 const TO_START: Duration = Duration::from_secs(60);
 
-/// WolfLite has said that it stays, and doesn't close before this is kept: when it is dropped,
+/// LiteWolf has said that it stays, and doesn't close before this is kept: when it is dropped,
 /// what was asked for has been sent to the window.
 #[derive(Debug)]
 pub struct Promise(Option<Sender<ShellCommand>>);
@@ -757,7 +802,7 @@ impl Components {
             memory.forget_file(); // it was only for the restart
         }
         // The tabs from last time, only the front one loaded; without them, or if one of
-        // WolfLite's own pages was in front, the start page. After an update you go on where
+        // LiteWolf's own pages was in front, the start page. After an update you go on where
         // you were, whatever the settings say.
         let again = if settings.restore_tabs || after_update && memory.last_is_fresh { memory.take_last() } else { Default::default() };
         // Each goes back to the window it was in.
@@ -772,7 +817,7 @@ impl Components {
             // (a file from before there were several windows only says which one was in front)
             let front = (t.front || again.active == Some(i)) && !open.iter().any(|o| o.win == win && o.active);
             let site_icon = tab_icon::TabIcon::remembered(&t.url, &t.icon);
-            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: false, asleep: !front, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
+            open.push(TabInfo { id: i as u64 + 1, win, title_url: t.url.clone(), url: t.url, title: t.title, active: front, split: None, asleep: !front, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
         }
         for win in 1..=windows.len().max(1) as u64 {
             if !open.iter().any(|t| t.win == win && t.active) {
@@ -793,6 +838,7 @@ impl Components {
             tabs: Mutex::new(open),
             tab_tokens: Mutex::new(Default::default()),
             split_with: Default::default(),
+            recent: Default::default(),
             run: random_name(),
             windows: Mutex::new((1..=windows.len().max(1) as u64).map(|w| (w, 0)).collect()),
             next_window: std::sync::atomic::AtomicU64::new(windows.len().max(1) as u64 + 1),
@@ -831,7 +877,7 @@ impl Components {
                     if due && c.settings.lock().unwrap().update_check {
                         run_update_check(&c);
                         if let Err(e) = c.addons.update() {
-                            eprintln!("WolfLite: could not look for newer add-ons: {e}");
+                            eprintln!("LiteWolf: could not look for newer add-ons: {e}");
                         }
                     }
                     std::thread::sleep(Duration::from_secs(3_600));
@@ -843,13 +889,13 @@ impl Components {
 
     /// Asks the window to do something with an add-on, and waits for the outcome.
     fn engine(&self, op: addons::EngineOp) -> Result<String, String> {
-        let tx = self.shell_tx.as_ref().filter(|_| self.runs_addons || cfg!(test)).ok_or("add-ons only work in WolfLite for Windows so far")?;
+        let tx = self.shell_tx.as_ref().filter(|_| self.runs_addons || cfg!(test)).ok_or("add-ons only work in LiteWolf for Windows so far")?;
         let (reply, answer) = mpsc::channel();
-        tx.send(ShellCommand::Engine { op, reply }).map_err(|_| "WolfLite is closing")?;
+        tx.send(ShellCommand::Engine { op, reply }).map_err(|_| "LiteWolf is closing")?;
         answer.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| Err("the engine didn't answer".into()))
     }
 
-    /// One of WolfLite's own pages, where they have a scheme.
+    /// One of LiteWolf's own pages, where they have a scheme.
     fn is_own_page(&self, url: &str) -> bool {
         self.start_url.starts_with(own::BASE) && own::path(url).is_some()
     }
@@ -874,7 +920,7 @@ impl Components {
         named.filter(there).or(Some(front).filter(there)).or(windows.last().map(|(w, _)| *w)).unwrap_or(1)
     }
 
-    /// Does the window answer, and is it not about to close? What opens in a WolfLite that is about
+    /// Does the window answer, and is it not about to close? What opens in a LiteWolf that is about
     /// to end is lost. Who asked is told nothing until that has happened, and then runs itself.
     ///
     /// While it is still starting nobody can answer. It is about to stay then, and what is opened
@@ -900,10 +946,10 @@ impl Components {
         said.map_err(|_| "the window does not answer")
     }
 
-    /// WolfLite was started once more: with an address, that opens in a tab of the window
+    /// LiteWolf was started once more: with an address, that opens in a tab of the window
     /// you used last; without one it gets another window.
     fn started_again(&self, win: u64, url: Option<&str>, private: bool) -> serde_json::Value {
-        let url = url.filter(|u| is_openable_url(u));
+        let url = url.filter(|u| is_openable_url(u) || is_file_page(u));
         match url {
             _ if private => {
                 self.tell(win, ShellCommand::PrivateWindow { url: url.unwrap_or("").to_string(), tor: false, instead: false });
@@ -919,7 +965,7 @@ impl Components {
         serde_json::json!({ "wolflite": APP_VERSION })
     }
 
-    /// The bookmarks, to be shown: as they are now, whichever WolfLite changed them.
+    /// The bookmarks, to be shown: as they are now, whichever LiteWolf changed them.
     fn marks(&self) -> std::sync::MutexGuard<'_, bookmarks::Bookmarks> {
         let mut bs = self.bookmarks.lock().unwrap();
         bs.refresh();
@@ -952,7 +998,7 @@ impl Components {
         {
             let mut tabs = self.tabs.lock().unwrap();
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
-            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: false, asleep: ready.is_none(), title_url: String::new(), playing: None, there: ready.is_some(), going_to: None, going_since: None, icon: None, site_icon: Default::default() });
+            tabs.push(TabInfo { id, win, url, title: "New Tab".to_string(), active: true, split: None, asleep: ready.is_none(), title_url: String::new(), playing: None, there: ready.is_some(), going_to: None, going_since: None, icon: None, site_icon: Default::default() });
         }
         self.show_tab(id);
         id
@@ -1012,17 +1058,96 @@ impl Components {
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
             (t.win, std::mem::take(&mut t.asleep).then(|| t.url.clone()))
         };
-        let Some(url) = asleep else {
-            self.tell(win, ShellCommand::ActivateTab { tab_id: id });
-            return;
-        };
-        self.tell(win, ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) });
-        // In split view a tab that is made now takes the left pane; re-assert the layout
-        // so the right pane stays visible (FIFO after NewTab).
-        let right = self.split_with.lock().unwrap().get(&win).copied();
-        if let Some(right) = right.filter(|r| *r != id) {
-            self.tell(win, ShellCommand::SplitLayout { left: id, right: Some(right) });
+        let (halves, others) = self.halves_now(win);
+        let made = asleep.is_some();
+        self.tell(win, match asleep {
+            Some(url) => ShellCommand::NewTab { tab_id: id, url, token: self.token_for(id) },
+            None => ShellCommand::ActivateTab { tab_id: id },
+        });
+        // (One that is made now fills the window at first.)
+        if let Some(h) = halves.filter(|_| made || others) {
+            self.tell(win, ShellCommand::SplitLayout { left: h.left, right: Some(h.right), front: h.front });
         }
+    }
+
+    /// The two halves of a window in split view, now that maybe another tab is in front: that one
+    /// takes the half that was in front before it. And whether they are other tabs than before.
+    fn halves_now(&self, win: u64) -> (Option<Halves>, bool) {
+        let mut tabs = self.tabs.lock().unwrap();
+        let mut split = self.split_with.lock().unwrap();
+        let before = split.get(&win).copied();
+        if let Some(front) = tabs.iter().find(|t| t.win == win && t.active).map(|t| t.id) {
+            let mut recent = self.recent.lock().unwrap();
+            recent.retain(|r| *r != front && tabs.iter().any(|t| t.id == *r));
+            recent.push(front);
+            if let Some(h) = split.get_mut(&win) {
+                match h.of(front) {
+                    Some(_) => {}
+                    None if h.front == h.right => h.right = front,
+                    None => h.left = front,
+                }
+                h.front = front;
+            }
+        }
+        let now = split.get(&win).copied();
+        tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.split = now.and_then(|h| h.of(t.id)));
+        (now, now.map(|h| (h.left, h.right)) != before.map(|h| (h.left, h.right)))
+    }
+
+    /// Puts a tab in front of its window. Gives that window.
+    fn activate(&self, id: u64) -> Option<u64> {
+        let win = {
+            let mut tabs = self.tabs.lock().unwrap();
+            // An unknown id (a tab that just closed, say) would leave no tab active and the window blank.
+            let win = tabs.iter().find(|t| t.id == id)?.win;
+            tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = t.id == id);
+            win
+        };
+        self.show_tab(id);
+        Some(win)
+    }
+
+    /// Split view on or off. `beside`: the tab that comes next to the one in front (or that leaves
+    /// it). None: the one that was in front before it, or a new one if there is no other.
+    fn split(&self, win: u64, beside: Option<u64>) -> Option<Option<u64>> {
+        let front = self.active_in(win)?;
+        let now = self.split_with.lock().unwrap().get(&win).copied();
+        if let Some(h) = now {
+            if beside.is_none_or(|b| h.of(b).is_some()) {
+                self.split_with.lock().unwrap().remove(&win);
+                self.halves_now(win);
+                self.tell(win, ShellCommand::SplitLayout { left: front, right: None, front });
+                return Some(None);
+            }
+        }
+        let other = beside.or_else(|| {
+            let tabs = self.tabs.lock().unwrap();
+            let here: Vec<u64> = tabs.iter().filter(|t| t.win == win).map(|t| t.id).collect();
+            let at = here.iter().position(|t| *t == front)?;
+            self.recent.lock().unwrap().iter().rev().chain(here.get(at + 1)).chain(here[..at].last()).copied().find(|t| *t != front && here.contains(t))
+        });
+        let Some(other) = other else {
+            // (the new one takes the right half, which nobody has yet)
+            self.split_with.lock().unwrap().insert(win, Halves { left: front, right: 0, front: 0 });
+            return Some(Some(self.open_tab(win, self.start_url.clone())));
+        };
+        if other == front || !self.tabs.lock().unwrap().iter().any(|t| t.id == other && t.win == win) {
+            return None;
+        }
+        let h = match now {
+            Some(h) if h.front == h.right => Halves { left: other, ..h },
+            Some(h) => Halves { right: other, ..h },
+            None => Halves { left: front, right: other, front },
+        };
+        self.split_with.lock().unwrap().insert(win, h);
+        self.halves_now(win);
+        // A tab that is still asleep has to be loaded before it can be shown.
+        if self.tabs.lock().unwrap().iter().any(|t| t.id == other && t.asleep) {
+            self.show_tab(other);
+        } else {
+            self.tell(win, ShellCommand::SplitLayout { left: h.left, right: Some(h.right), front });
+        }
+        Some(Some(other))
     }
 
     /// Opens saved tabs again in a window, one of them in front. The others wait, not loaded,
@@ -1042,7 +1167,7 @@ impl Components {
                 let old_place = (n == 1).then(|| tabs.iter().enumerate().filter(|(_, x)| x.win == win).nth(t.at).map(|(i, _)| i)).flatten();
                 let at = old_place.unwrap_or(tabs.len());
                 let site_icon = tab_icon::TabIcon::remembered(&t.url, &t.icon);
-                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: false, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
+                tabs.insert(at, TabInfo { id, win, title_url: t.url.clone(), url: t.url, title: t.title, active: i == front, split: None, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
             }
         }
         if let Some(id) = show {
@@ -1056,6 +1181,8 @@ impl Components {
         self.tab_tokens.lock().unwrap().remove(&id);
         self.blocked.lock().unwrap().remove(&id);
         let mut activate: Option<u64> = None;
+        // Split view ends with either of its tabs, and the other one stays.
+        let beside = self.split_with.lock().unwrap().values().find(|h| h.of(id).is_some()).map(|h| h.beside(id));
         let win = {
             let mut tabs = self.tabs.lock().unwrap();
             let i = tabs.iter().position(|t| t.id == id)?;
@@ -1070,34 +1197,24 @@ impl Components {
             if closed.active {
                 let mut others: Vec<&mut TabInfo> = tabs.iter_mut().filter(|t| t.win == win).collect();
                 let last = others.len().wrapping_sub(1);
-                if let Some(next) = others.get_mut(at.min(last)) {
+                let at = others.iter().position(|t| Some(t.id) == beside).unwrap_or(at.min(last));
+                if let Some(next) = others.get_mut(at) {
                     next.active = true;
                     activate = Some(next.id);
                 }
             }
             win
         };
-        // Split view ends with either of its tabs, also if the one shown next is the other.
-        let split_ended = {
-            let mut tabs = self.tabs.lock().unwrap(); // (always before split_with)
-            let mut sp = self.split_with.lock().unwrap();
-            let right = sp.get(&win).copied();
-            let ended = right.is_some() && (right == Some(id) || right == activate);
-            if ended {
-                sp.remove(&win);
-            }
-            let right = sp.get(&win).copied();
-            tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.split = right == Some(t.id));
-            ended
-        };
+        if beside.is_some() {
+            self.split_with.lock().unwrap().remove(&win);
+            self.halves_now(win);
+        }
         self.tell(win, ShellCommand::CloseTab { tab_id: id });
         if let Some(a) = activate {
             self.show_tab(a);
         }
-        if split_ended {
-            if let Some(left) = activate.or_else(|| self.active_in(win)) {
-                self.tell(win, ShellCommand::SplitLayout { left, right: None });
-            }
+        if let Some(front) = beside.and_then(|_| activate.or_else(|| self.active_in(win))) {
+            self.tell(win, ShellCommand::SplitLayout { left: front, right: None, front });
         }
         activate
     }
@@ -1119,7 +1236,7 @@ impl Components {
             let (from, url, title, site_icon, new) = (tabs[i].win, tabs[i].address(), tabs[i].title.clone(), tabs[i].site_icon.clone(), self.new_tab_id());
             tabs.iter_mut().filter(|t| t.win == win).for_each(|t| t.active = false);
             let at = place(&tabs);
-            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: false, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
+            tabs.insert(at, TabInfo { id: new, win, title_url: url.clone(), url, title, active: true, split: None, asleep: true, playing: None, there: false, going_to: None, going_since: None, icon: None, site_icon });
             (from, new)
         };
         self.show_tab(new);
@@ -1202,19 +1319,19 @@ impl Components {
         self.tabs.lock().unwrap().iter().find(|t| t.win == win && t.active).map(|t| t.id)
     }
 
-    /// Writes down what is open, if the setting says so (`now`: WolfLite is closing).
+    /// Writes down what is open, if the setting says so (`now`: LiteWolf is closing).
     fn save_tabs(&self, now: bool) {
         if !self.settings.lock().unwrap().remember_tabs && !self.restarting.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let (open, watched) = (self.shown_tabs(), self.watched.lock().unwrap().clone());
         if let Err(e) = self.memory.lock().unwrap().save(&open, &watched, now) {
-            eprintln!("WolfLite: could not save the open tabs: {e}");
+            eprintln!("LiteWolf: could not save the open tabs: {e}");
         }
     }
 
     /// Writes down the pages visited, if the setting says so: at most once a minute, unless
-    /// `now` (WolfLite is closing).
+    /// `now` (LiteWolf is closing).
     fn save_visits(&self, now: bool) {
         let visits = self.visits.load(std::sync::atomic::Ordering::Relaxed);
         let mut saved = self.visits_saved.lock().unwrap();
@@ -1224,7 +1341,7 @@ impl Components {
         let newest: Vec<HistoryEntry> = self.history.lock().unwrap().iter().take(HistoryFiles::VISITS_MAX).cloned().collect();
         match serde_json::to_vec(&newest).map_err(Into::into).and_then(|v| write_atomic(&HistoryFiles::visits(), &v)) {
             Ok(()) => *saved = (visits, now_secs()),
-            Err(e) => eprintln!("WolfLite: could not save the history: {e}"),
+            Err(e) => eprintln!("LiteWolf: could not save the history: {e}"),
         }
     }
 
@@ -1322,7 +1439,7 @@ impl Components {
 
     /// Record a visit. `title` is the page's title when it is already known, else the address.
     fn record_visit(&self, url: &str, title: &str) {
-        // WolfLite's own pages are not something you visited.
+        // LiteWolf's own pages are not something you visited.
         if is_private() || url.starts_with(self.start_url.trim_end_matches("start")) {
             return;
         }
@@ -1402,7 +1519,7 @@ fn query_get<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 /// Endpoints the scripts injected into *web pages* call. Everything else under
-/// /api/ is for WolfLite's own pages and the shell, and is never reachable from
+/// /api/ is for LiteWolf's own pages and the shell, and is never reachable from
 /// a web page.
 const PAGE_API: &[&str] = &["/api/sb/decision", "/api/report-title", "/api/youtube"];
 
@@ -1441,14 +1558,14 @@ fn is_local_origin(o: &str) -> bool {
 /// Who a request comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
-    /// Whoever can reach the port: WolfLite's own pages, scripts, other programs and, in a
+    /// Whoever can reach the port: LiteWolf's own pages, scripts, other programs and, in a
     /// browser, any website. The headers say which.
     Port,
-    /// A script of WolfLite's in a web page, by way of the shell and not of the port. The
+    /// A script of LiteWolf's in a web page, by way of the shell and not of the port. The
     /// shell says what page it is (`origin`), which the page can't forge.
     Page,
-    /// WolfLite's scheme (see [`own`]). `own`: the shell says that it comes from a tab, or the
-    /// toolbar, that shows one of WolfLite's own pages. `key`: it brought [`own::key`].
+    /// LiteWolf's scheme (see [`own`]). `own`: the shell says that it comes from a tab, or the
+    /// toolbar, that shows one of LiteWolf's own pages. `key`: it brought [`own::key`].
     Scheme { own: bool, key: bool },
 }
 
@@ -1468,12 +1585,12 @@ pub struct Request {
 }
 
 impl Request {
-    /// One that says nothing about who asks, as WolfLite itself does.
+    /// One that says nothing about who asks, as LiteWolf itself does.
     pub fn new(path: impl Into<String>) -> Self {
         Request { via: Via::Port, path: path.into(), host: None, origin: None, site: None, gzip: false, body: String::new() }
     }
 
-    /// From a script of WolfLite's in the page at `origin` (see [`Via::Page`]).
+    /// From a script of LiteWolf's in the page at `origin` (see [`Via::Page`]).
     pub fn from_page(path: impl Into<String>, origin: impl Into<String>) -> Self {
         Request { via: Via::Page, origin: Some(origin.into()), ..Self::new(path) }
     }
@@ -1577,7 +1694,7 @@ impl Response {
     }
 }
 
-/// Do WolfLite's scripts in web pages ask over the port? On Linux they go through the shell
+/// Do LiteWolf's scripts in web pages ask over the port? On Linux they go through the shell
 /// (`install_bridge` there), so nothing in a web page has any business with the port. Elsewhere
 /// they use fetch(), and a website that isn't local has to be let in for that.
 const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
@@ -1586,7 +1703,7 @@ const PAGES_USE_HTTP: bool = !cfg!(target_os = "linux");
 /// `cors`, let any origin read the reply); `Err` = reject with 403.
 ///
 /// - A script in a web page gets the page-facing endpoints from the shell, and nothing else.
-/// - Over the scheme, whatever does or tells something needs both: a page of WolfLite's own
+/// - Over the scheme, whatever does or tells something needs both: a page of LiteWolf's own
 ///   that it comes from, and the key that is in it. Nothing is let in for lack of a header.
 ///   The one exception is an add-on's picture, as an <img> can't send the key.
 /// - A non-local Host header is refused (DNS-rebinding defence).
@@ -1605,7 +1722,7 @@ fn gate(via: Via, pages_use_http: bool, route: &str, host: Option<&str>, origin:
     }
     if let Via::Scheme { own, key } = via {
         let may = !route.starts_with("/api/") || own && (key || route == "/api/addons/icon");
-        return if may { Ok(false) } else { Err("only for WolfLite's own pages") };
+        return if may { Ok(false) } else { Err("only for LiteWolf's own pages") };
     }
     if host.is_some_and(|h| !is_local_host(h)) {
         return Err("bad host");
@@ -1661,27 +1778,25 @@ fn is_openable_url(u: &str) -> bool {
         && !u.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// The per-user folder that holds WolfLite's data: settings, bookmarks, imported
+/// The address of a page that is a file on this computer (file:///...html). Only what LiteWolf is
+/// started with may be one: no website and no add-on opens files.
+pub fn is_file_page(u: &str) -> bool {
+    let Some(path) = url::Url::parse(u).ok().filter(|u| u.scheme() == "file" && u.host().is_none()).map(|u| u.path().to_ascii_lowercase()) else { return false };
+    // (two slashes: on Windows, another computer's)
+    !path.starts_with("//") && [".html", ".htm"].iter().any(|end| path.ends_with(end)) && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+pub use place::{carry_over, usual_data_dirs};
+
+/// The per-user folder that holds LiteWolf's data: settings, bookmarks, imported
 /// history, caches and the web engine's profile (cookies, site storage).
-///   Windows  %APPDATA%\WolfLite
-///   macOS    ~/Library/Application Support/WolfLite
-///   Linux    $XDG_DATA_HOME/wolflite  (default ~/.local/share/wolflite)
+///   Windows  %APPDATA%\LiteWolf
+///   macOS    ~/Library/Application Support/LiteWolf
+///   Linux    $XDG_DATA_HOME/litewolf  (default ~/.local/share/litewolf)
+/// (LiteWolf in there, until it is renamed; see place.rs.)
 /// `WOLFLITE_DATA_DIR` overrides it (tests, portable installs). The first call
 /// creates the folder (owner-only on Unix) and copies over data that earlier
 /// builds kept in the temp folder.
-/// Where it is if WOLFLITE_DATA_DIR says nothing else.
-pub fn usual_data_dir() -> std::path::PathBuf {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    if cfg!(windows) {
-        env("APPDATA").map(|p| p.join("WolfLite"))
-    } else if cfg!(target_os = "macos") {
-        env("HOME").map(|p| p.join("Library/Application Support/WolfLite"))
-    } else {
-        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|p| p.join("wolflite"))
-    }
-    .unwrap_or_else(|| std::env::temp_dir().join("wolflite"))
-}
-
 pub fn data_dir() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     #[cfg(test)]
@@ -1689,9 +1804,7 @@ pub fn data_dir() -> std::path::PathBuf {
     DIR.get_or_init(|| {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         let overridden = env("WOLFLITE_DATA_DIR");
-        let dir = overridden.clone().unwrap_or_else(|| {
-            usual_data_dir()
-        });
+        let dir = overridden.clone().unwrap_or_else(place::usual);
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]
         {
@@ -1766,7 +1879,7 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// Deletes a file with something WolfLite remembers. A private window leaves it alone: it
+/// Deletes a file with something LiteWolf remembers. A private window leaves it alone: it
 /// belongs to the other windows.
 pub(crate) fn remove_kept(path: &std::path::Path) {
     if !is_private() {
@@ -1786,7 +1899,7 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Pat
     match read_json(path) {
         Ok(v) => v.unwrap_or_default(),
         Err(Unreadable::Not(e)) => {
-            eprintln!("WolfLite: cannot read {}: {e}; leaving it untouched", path.display());
+            eprintln!("LiteWolf: cannot read {}: {e}; leaving it untouched", path.display());
             blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
             T::default()
         }
@@ -1838,9 +1951,9 @@ fn quarantine(path: &std::path::Path, why: &str) {
     dest.push(format!(".corrupt-{ts}"));
     let dest = std::path::PathBuf::from(dest);
     match std::fs::rename(path, &dest) {
-        Ok(()) => eprintln!("WolfLite: {} was unreadable ({why}); kept as {}", path.display(), dest.display()),
+        Ok(()) => eprintln!("LiteWolf: {} was unreadable ({why}); kept as {}", path.display(), dest.display()),
         Err(e) => {
-            eprintln!("WolfLite: {} is unreadable ({why}) and could not be set aside ({e}); not overwriting it", path.display());
+            eprintln!("LiteWolf: {} is unreadable ({why}) and could not be set aside ({e}); not overwriting it", path.display());
             blocked_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
             return;
         }
@@ -1862,12 +1975,12 @@ fn quarantine(path: &std::path::Path, why: &str) {
     }
 }
 
-/// The port of the WolfLite that a private window was opened from; 0 in any other window.
+/// The port of the LiteWolf that a private window was opened from; 0 in any other window.
 /// A private window is a process of its own. It has your settings and bookmarks, starts
 /// without your history, tabs and add-ons, and writes nothing down.
 static PRIVATE_OF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// That WolfLite, and whether it has a channel (an older version only has the port).
+/// That LiteWolf, and whether it has a channel (an older version only has the port).
 static OPENER: std::sync::OnceLock<(wl_channel::Which, bool)> = std::sync::OnceLock::new();
 
 pub fn go_private(opened_from: u16, opener: wl_channel::Which, has_channel: bool) {
@@ -1905,7 +2018,7 @@ fn ask_opener(change: &wl_channel::Bookmark, path: &str) -> Result<serde_json::V
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(serde_json::json!({ "error": "The other WolfLite window can't be reached, so your bookmarks were not changed." }))
+    Ok(serde_json::json!({ "error": "The other LiteWolf window can't be reached, so your bookmarks were not changed." }))
 }
 fn ask_port(path: &str) -> Result<serde_json::Value, wl_channel::Failed> {
     use wl_channel::Failed;
@@ -1942,7 +2055,7 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// How this WolfLite is updated (see [`wl_update::kind`]).
+/// How this LiteWolf is updated (see [`wl_update::kind`]).
 fn update_kind() -> &'static str {
     static K: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
     K.get_or_init(|| wl_update::running_binary().map_or(wl_update::current_os(), |b| wl_update::kind(&b)))
@@ -2015,7 +2128,7 @@ impl HistoryFiles {
         all.sort_by_key(|h| std::cmp::Reverse(h.ts));
         all
     }
-    /// Only for [`own::move_saved`]: takes out WolfLite's own pages with the addresses they had.
+    /// Only for [`own::move_saved`]: takes out LiteWolf's own pages with the addresses they had.
     fn leave_out(old_ports: &[u16]) -> Result<(), String> {
         for file in [Self::visits(), Self::imported()] {
             // (One that is broken is set aside when it is loaded.)
@@ -2068,7 +2181,7 @@ fn handle_client(mut stream: TcpStream, comps: &Arc<Components>) {
 }
 
 /// Requests that change nothing the toolbar shows. After any other, it looks again.
-const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon", "/api/tabs/icon", "/api/tor"];
+const QUIET: &[&str] = &["/api/state", "/api/tabs", "/api/sb/decision", "/api/suggest", "/api/suggest/web", "/api/watching", "/api/addons/icon", "/api/tabs/icon", "/api/tor", "/api/default-browser"];
 
 struct News<'a>(&'a Components);
 impl Drop for News<'_> {
@@ -2140,7 +2253,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(Result<Request, Re
     Some((Ok(req), keep))
 }
 
-/// The answer to a request, wherever it came from: everything WolfLite serves goes through
+/// The answer to a request, wherever it came from: everything LiteWolf serves goes through
 /// here. It can take a while (/api/state waits up to 25 s for news, others ask the network),
 /// so never call it where the window is run: see [`ServerHandle::answer_later`].
 fn answer(req: &Request, comps: &Arc<Components>) -> Response {
@@ -2169,7 +2282,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
     if is_private() && route.starts_with("/api/addons/") && !matches!(route, "/api/addons/open" | "/api/addons/icon") {
         return json_err("add-ons are chosen in a normal window");
     }
-    if is_private() && matches!(route, "/api/import/run" | "/api/update/apply" | "/api/start-menu/set") {
+    if is_private() && matches!(route, "/api/import/run" | "/api/update/apply" | "/api/start-menu/set" | "/api/default-browser/set") {
         return json_err("this is done in a normal window");
     }
 
@@ -2266,37 +2379,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
 
         "/api/tabs/activate" => {
             let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            // Activating the split tab swaps panes: the previous active tab
-            // takes the right pane so one tab never fills both.
-            let mut swap: Option<ShellCommand> = None;
-            let there;
-            {
-                let mut tabs = comps.tabs.lock().unwrap();
-                // An unknown id (a tab that just closed, say) would leave no tab active and the window blank.
-                let Some(of) = tabs.iter().find(|t| t.id == id).map(|t| t.win) else {
-                    drop(tabs);
-                    return json_err("no such tab");
-                };
-                there = of;
-                let prev = tabs.iter().find(|t| t.win == of && t.active).map(|t| t.id);
-                let mut sp = comps.split_with.lock().unwrap();
-                if sp.get(&of) == Some(&id) {
-                    let right = prev.filter(|p| *p != id);
-                    match right {
-                        Some(p) => sp.insert(of, p),
-                        None => sp.remove(&of),
-                    };
-                    swap = Some(ShellCommand::SplitLayout { left: id, right });
-                }
-                for t in tabs.iter_mut().filter(|t| t.win == of) {
-                    t.active = t.id == id;
-                    t.split = sp.get(&of) == Some(&t.id);
-                }
-            }
-            comps.show_tab(id);
-            if let Some(cmd) = swap {
-                comps.tell(there, cmd);
-            }
+            let Some(there) = comps.activate(id) else { return json_err("no such tab") };
             // (a tab in another window, chosen among the suggestions)
             if there != win {
                 comps.tell(there, ShellCommand::WindowFront);
@@ -2342,6 +2425,17 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 }
                 Err(e) => json_err(&format!("could not save settings: {e}")),
             }
+        }
+
+        // Starts LiteWolf again, with the tabs that are open, and the Add-ons page in front.
+        "/api/addons/restart" => {
+            let Some(tx) = comps.shell_tx.clone() else { return json_err("this is done by the desktop app") };
+            if let Err(e) = wl_update::running_binary().and_then(|exe| wl_update::spawn_detached(&exe, &["--after-update", TO_ADDONS])) {
+                return json_err(&format!("LiteWolf could not start itself again ({e}). Close it and open it again"));
+            }
+            comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
+            // (whoever asked hears of it before LiteWolf is gone)
+            json_ok(serde_json::json!({ "ok": true })).then(move || drop(tx.send(ShellCommand::Quit)))
         }
 
         // Mozilla's catalogue: ?q=words, or without them some well-known ones.
@@ -2427,7 +2521,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // ?id=N opens that one again (with &here=1 the page that asked goes there itself),
         // ?all=1 every tab from last time; without either, whatever was closed last
         // (Ctrl+Shift+T). &instead=TAB closes that tab afterwards, if it is one of
-        // WolfLite's own pages: the start page the tabs were brought back from.
+        // LiteWolf's own pages: the start page the tabs were brought back from.
         "/api/tabs/reopen" => {
             let id: Option<u64> = query_get(&params, "id").map(|v| v.parse().unwrap_or(0));
             let picked = {
@@ -2457,7 +2551,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "ok": opened > 0, "opened": opened }))
         }
 
-        // What happens to tabs when WolfLite closes: GET state, /set?remember=0|1 and/or
+        // What happens to tabs when LiteWolf closes: GET state, /set?remember=0|1 and/or
         // ?restore=0|1 to change.
         "/api/tabs/setting" | "/api/tabs/setting/set" => {
             let mut save_error: Option<String> = None;
@@ -2487,40 +2581,14 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "remember": remember, "restore": restore, "error": save_error }))
         }
 
-        // Split view toggle (SearchBrowser parity): ?tab_id=N splits the
-        // window with N in the right pane; calling again with the split tab
-        // (or any tab already split) returns to single view.
+        // Split view on or off: see `split`. ?id=TAB: with that one.
         "/api/tabs/split" => {
-            let id: u64 = query_get(&params, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let mut result = serde_json::json!({ "ok": false });
-            let mut layout: Option<ShellCommand> = None;
-            let there = comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map_or(win, |t| t.win);
-            {
-                let mut tabs = comps.tabs.lock().unwrap();
-                let active = tabs.iter().find(|t| t.win == there && t.active).map(|t| t.id);
-                let mut sp = comps.split_with.lock().unwrap();
-                if tabs.iter().filter(|t| t.win == there).count() >= 2 && tabs.iter().any(|t| t.id == id) {
-                    if sp.get(&there) == Some(&id) {
-                        sp.remove(&there); // turning split off
-                    } else if Some(id) != active {
-                        sp.insert(there, id);
-                    }
-                    let right = sp.get(&there).copied();
-                    layout = active.map(|left| ShellCommand::SplitLayout { left, right });
-                    result = serde_json::json!({ "ok": true, "split_with": right });
-                }
-                let right = sp.get(&there).copied();
-                tabs.iter_mut().filter(|t| t.win == there).for_each(|t| t.split = right == Some(t.id));
-            }
-            if let Some(cmd) = layout {
-                // A tab that is still asleep has to be loaded before it can be shown.
-                let asleep = comps.tabs.lock().unwrap().iter().any(|t| t.id == id && t.asleep && t.split);
-                if asleep {
-                    comps.show_tab(id);
-                }
-                comps.tell(there, cmd);
-            }
-            json_ok(result)
+            let id: Option<u64> = query_get(&params, "id").and_then(|v| v.parse().ok());
+            let there = id.and_then(|id| comps.tabs.lock().unwrap().iter().find(|t| t.id == id).map(|t| t.win)).unwrap_or(win);
+            json_ok(match comps.split(there, id) {
+                Some(beside) => serde_json::json!({ "ok": true, "split_with": beside }),
+                None => serde_json::json!({ "ok": false }),
+            })
         }
 
         "/api/tabs/navigate" => {
@@ -2565,7 +2633,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // of the chrome page) or closed (h=0).
         "/api/window/overlay" => {
             let n = |k: &str| query_get(&params, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-            let (x, y, w, h) = (n("x").min(8000), n("y").clamp(40, 400), n("w").min(8000), n("h").min(1200));
+            let (x, y, w, h) = (n("x").min(8000), n("y").clamp(40, 8000), n("w").min(8000), n("h").min(1200));
             let rect = (w > 0 && h > 0).then_some([x, y, w, h]);
             comps.tell(win, ShellCommand::ChromeOverlay { rect });
             let height = comps.windows.lock().unwrap().iter().find(|(w, _)| *w == win).map_or(0, |(_, h)| *h);
@@ -2606,7 +2674,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
             json_ok(serde_json::json!({ "ok": true, "win": new }))
         }
 
-        // WolfLite was started once more. (That uses the channel, see `told`; an older version this.)
+        // LiteWolf was started once more. (That uses the channel, see `told`; an older version this.)
         // (Who asks waits 5 seconds. What is said no to must not open later all the same. On Linux
         // only tests ask here: there is no port.)
         "/api/window/start" => match comps.is_staying(Duration::from_secs(4)) {
@@ -2680,7 +2748,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                     Ok(answer) => return json_ok(answer),
                     Err(Failed::NotTold(_)) => {}
                     Err(e) => {
-                        eprintln!("WolfLite: the window this one was opened from did not save a bookmark ({e}), so this one does");
+                        eprintln!("LiteWolf: the window this one was opened from did not save a bookmark ({e}), so this one does");
                         // It may have done so just now, only too late to say it.
                         let made = matches!(e, Failed::NoAnswer(_)).then(|| comps.bookmarks.lock().unwrap().made_meanwhile(&before, &change)).flatten();
                         if let Some(id) = made {
@@ -2872,7 +2940,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         }
 
         // YouTube options. Read by youtube.js on YouTube pages (only YouTube's own
-        // origin, WolfLite's pages and the shell may read them) and by Settings.
+        // origin, LiteWolf's pages and the shell may read them) and by Settings.
         "/api/youtube" => {
             let allowed = match req.origin.as_deref() {
                 None => true,
@@ -2945,6 +3013,17 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 }
             }
             json_ok(serde_json::json!({ "on": on, "supported": cfg!(windows), "error": save_error }))
+        }
+
+        // GET whether LiteWolf is the default browser, /set to make it that.
+        "/api/default-browser" | "/api/default-browser/set" => {
+            let (reply, answer) = mpsc::channel();
+            let make = route == "/api/default-browser/set";
+            let sent = comps.shell_tx.as_ref().is_some_and(|tx| tx.send(ShellCommand::DefaultBrowser { make, reply }).is_ok());
+            match answer.recv_timeout(Duration::from_secs(10)) {
+                Ok(state) if sent => json_ok(serde_json::json!(state)),
+                _ => json_err("LiteWolf could not ask the system."),
+            }
         }
 
         // Page dimming: GET state, or ?on=0|1, ?strength=5..40 and/or ?media=0|1 to change.
@@ -3040,7 +3119,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
                 return match apply_update(&u, |p| comps.update.lock().unwrap().progress = p) {
                     Ok(()) => {
                         comps.restarting.store(true, std::sync::atomic::Ordering::Relaxed);
-                        // (whoever asked hears of it before WolfLite is gone)
+                        // (whoever asked hears of it before LiteWolf is gone)
                         json_ok(serde_json::json!({ "ok": true, "restarting": true })).then(move || drop(tx.send(ShellCommand::Quit)))
                     }
                     Err(e) => {
@@ -3143,7 +3222,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         }
 
         "/api/recents" => {
-            // Recent web pages, newest first: each address once, WolfLite's own pages left out.
+            // Recent web pages, newest first: each address once, LiteWolf's own pages left out.
             let limit: usize = query_get(&params, "limit").and_then(|v| v.parse().ok()).unwrap_or(8).min(50);
             let history = comps.history.lock().unwrap();
             let mut seen = std::collections::HashSet::new();
@@ -3193,7 +3272,7 @@ impl ServerHandle {
         std::thread::spawn(move || reply(answer(&req, &comps)));
     }
 
-    /// What another WolfLite process asks for over the channel (see wl-channel).
+    /// What another LiteWolf process asks for over the channel (see wl-channel).
     pub fn told(&self, command: wl_channel::Command) -> Result<serde_json::Value, String> {
         if !matches!(command, wl_channel::Command::Open { .. }) {
             return self.told_as(is_private(), command);
@@ -3202,7 +3281,7 @@ impl ServerHandle {
         // message. On Windows no word means that it hangs: what is said to have failed must not
         // open later all the same. On Linux it mostly means that the window is busy: the print
         // dialog, which any page can open, keeps its thread for as long as it is open. So there
-        // the address waits, and only a WolfLite that is closing does not take it.
+        // the address waits, and only a LiteWolf that is closing does not take it.
         //
         // That is once the event loop has run. Until then all systems are alike: it is starting,
         // and takes everything (see `is_staying`).
@@ -3210,7 +3289,7 @@ impl ServerHandle {
             let _promise = self.comps.is_staying(Duration::from_secs(8))?;
             return self.told_as(is_private(), command);
         }
-        // What opens in a WolfLite that is about to end is lost. Who asked is told nothing until
+        // What opens in a LiteWolf that is about to end is lost. Who asked is told nothing until
         // that has happened (it doesn't wait longer than this), and then runs itself.
         let is_closing = || {
             std::thread::sleep(if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(15) });
@@ -3231,7 +3310,7 @@ impl ServerHandle {
         }
         Ok(answer)
     }
-    /// The last window was closed, WolfLite is about to end.
+    /// The last window was closed, LiteWolf is about to end.
     pub fn ending(&self) {
         self.comps.stay.lock().unwrap().ending = true;
     }
@@ -3265,7 +3344,7 @@ impl ServerHandle {
     pub fn no_window(&self) {
         self.comps.stay.lock().unwrap().failed = true;
     }
-    /// WolfLite stays until what is asked for now is open.
+    /// LiteWolf stays until what is asked for now is open.
     pub fn promise(&self) -> Promise {
         self.comps.stay.lock().unwrap().promised += 1;
         Promise(self.comps.shell_tx.clone())
@@ -3283,7 +3362,7 @@ impl ServerHandle {
         let mut stay = self.comps.stay.lock().unwrap();
         stay.promised = stay.promised.saturating_sub(1);
     }
-    /// Is something still to be opened that WolfLite has said yes to?
+    /// Is something still to be opened that LiteWolf has said yes to?
     pub fn has_promised(&self) -> bool {
         self.comps.stay.lock().unwrap().promised > 0
     }
@@ -3313,10 +3392,10 @@ impl ServerHandle {
     /// The add-ons the engine should have: its id for each, its folder, and whether it is on.
     pub fn addons(&self) -> Vec<(String, std::path::PathBuf, bool, bool)> {
         let a = &self.comps.addons;
-        a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), a.dir(&x.key), x.on, x.stale())).collect()
+        a.list.lock().unwrap().iter().map(|x| (x.engine_id.clone(), place::engine_folder(a.dir(&x.key), &x.engine_id), x.on, x.stale())).collect()
     }
 
-    /// Do add-ons work in this WolfLite?
+    /// Do add-ons work in this LiteWolf?
     pub fn runs_addons(&self) -> bool {
         self.comps.runs_addons
     }
@@ -3348,13 +3427,25 @@ impl ServerHandle {
 
     /// The first tab shows this page instead (before there is a window).
     pub fn open_first(&mut self, url: &str) {
-        if !is_openable_url(url) {
+        if !is_openable_url(url) && !is_file_page(url) {
         } else if self.first[0].2 != self.comps.start_url {
             self.comps.open_tab(self.first[0].0, url.to_string()); // the tabs from last time stay
         } else {
             let first = &mut self.first[0];
             first.2 = url.to_string();
             self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == first.1).for_each(|t| t.url = url.to_string());
+        }
+    }
+
+    /// The Add-ons page in front, in the place of a start page (see [`TO_ADDONS`]).
+    pub fn addons_first(&mut self) {
+        let url = self.comps.start_url.trim_end_matches("start").to_string() + "addons";
+        if self.first[0].2 != self.comps.start_url {
+            self.comps.open_tab(self.first[0].0, url);
+        } else {
+            let first = &mut self.first[0];
+            first.2 = url.clone();
+            self.comps.tabs.lock().unwrap().iter_mut().filter(|t| t.id == first.1).for_each(|t| t.url = url.clone());
         }
     }
 
@@ -3406,10 +3497,18 @@ impl ServerHandle {
         self.comps.icon_watch.lock().unwrap().toolbar_lost(Instant::now());
     }
     /// A link that opens a new window.
-    /// (The shell only passes on one to WolfLite's own pages if it is in one of them.)
+    /// (The shell only passes on one to LiteWolf's own pages if it is in one of them.)
     pub fn open_in_new_tab(&self, win: u64, url: String) {
         if is_openable_url(&url) || self.comps.is_addon_page(&url) || self.comps.is_own_page(&url) {
             self.comps.open_tab(win, url);
+            self.comps.touch();
+        }
+    }
+    /// A half of split view was clicked: it comes to the front.
+    pub fn half_clicked(&self, tab_id: u64) {
+        let is_half = self.comps.split_with.lock().unwrap().values().any(|h| h.of(tab_id).is_some() && h.front != tab_id);
+        if is_half {
+            self.comps.activate(tab_id);
             self.comps.touch();
         }
     }
@@ -3475,7 +3574,7 @@ impl ServerHandle {
         self.comps.marks_bar()
     }
 
-    /// WolfLite is closing: write down what is open.
+    /// LiteWolf is closing: write down what is open.
     pub fn closing(&self) {
         self.comps.save_tabs(true);
         self.comps.save_visits(true);
@@ -3489,7 +3588,7 @@ pub fn spawn(port: u16) -> std::io::Result<ServerHandle> {
 
 /// Start the component server with a channel to the native shell. The shell
 /// receives tab/window commands through `shell_tx` and applies them to its
-/// tao window + webviews. `after_update`: an update just restarted WolfLite.
+/// tao window + webviews. `after_update`: an update just restarted LiteWolf.
 pub fn spawn_with_commands(
     port: u16,
     shell_tx: Option<Sender<ShellCommand>>,
@@ -3506,7 +3605,7 @@ pub fn serve(listener: TcpListener, shell_tx: Option<Sender<ShellCommand>>, afte
     Ok(handle)
 }
 
-/// Without a port: the shell answers what WolfLite's own pages ask for (see [`own`]).
+/// Without a port: the shell answers what LiteWolf's own pages ask for (see [`own`]).
 pub fn in_process(shell_tx: Option<Sender<ShellCommand>>, after_update: bool) -> ServerHandle {
     ServerHandle::new(0, &format!("{}/start", own::BASE), shell_tx, after_update)
 }
@@ -3543,7 +3642,7 @@ pub(crate) mod tests {
     pub(crate) fn isolate() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            let d = std::env::temp_dir().join(format!("wolflite-test-data-{}", std::process::id()));
+            let d = std::env::temp_dir().join(format!("litewolf-test-data-{}", std::process::id()));
             std::env::set_var("WOLFLITE_DATA_DIR", d);
         });
     }
@@ -3620,7 +3719,7 @@ pub(crate) mod tests {
         server.page_loads(1, "wolf://localhost/settings", false);
         assert_eq!(visited().len(), 2);
         server.page_loads(1, "http://127.0.0.1:40123/settings", false);
-        assert_eq!(visited()[0], "http://127.0.0.1:40123/settings", "another program's: WolfLite has left the port");
+        assert_eq!(visited()[0], "http://127.0.0.1:40123/settings", "another program's: LiteWolf has left the port");
 
         assert_eq!(get("/api/tabs/new?url=wolf%3A%2F%2Flocalhost%2Fsettings")["ok"], true);
         for bad in ["wolf%3A%2F%2Flocalhost%2Fapi%2Fhistory%2Fclear", "wolf%3A%2F%2Felsewhere%2F", "file%3A%2F%2F%2Fetc"] {
@@ -3673,7 +3772,7 @@ pub(crate) mod tests {
         assert!(gate("/api/history", Some("localhost:8090"), None, None).is_ok());
         assert!(gate("/api/history", Some("[::1]:8090"), None, None).is_ok());
 
-        // Where they don't, those endpoints are like any other: for WolfLite's own pages.
+        // Where they don't, those endpoints are like any other: for LiteWolf's own pages.
         let gate = |route: &str, origin: Option<&str>, site: Option<&str>| super::gate(Via::Port, false, route, h, origin, site);
         for r in PAGE_API {
             assert!(gate(r, Some("https://www.youtube.com"), site).is_err(), "{r}");
@@ -4261,12 +4360,12 @@ pub(crate) mod tests {
         let late = at.saturating_duration_since(changed);
         assert!(late < Duration::from_millis(400), "{late:?}");
         get("/api/dim/set?on=0");
-        // It is for WolfLite's own toolbar only.
+        // It is for LiteWolf's own toolbar only.
         assert!(request(port, &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\n\r\n")).starts_with("HTTP/1.1 403"));
     }
 
     #[test]
-    fn bookmarks_are_kept_in_folders_by_requests_from_wolflite_only() {
+    fn bookmarks_are_kept_in_folders_by_requests_from_litewolf_only() {
         let _turn = tabs::tests::turn();
         let _ = std::fs::remove_file(data_dir().join("bookmarks.json"));
         let port = start_server();
@@ -4316,7 +4415,7 @@ pub(crate) mod tests {
         spawn_with_commands(free_port(), None, false).unwrap()
     }
 
-    /// What WolfLite's script in a page at `origin` asks for, the way it does on this system.
+    /// What LiteWolf's script in a page at `origin` asks for, the way it does on this system.
     fn by_page(server: &ServerHandle, path: &str, origin: &str) -> String {
         if PAGES_USE_HTTP {
             return request(server.port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {origin}\r\nSec-Fetch-Site: cross-site\r\n\r\n", server.port));
@@ -4492,7 +4591,18 @@ pub(crate) mod tests {
         // A tab from another window, chosen among the suggestions: that window comes forward.
         sent();
         get(port, "/api/tabs/activate?win=2&id=2");
-        assert_eq!(sent(), ["show 2", "WindowFront"]);
+        assert_eq!(sent(), ["show 2", "WindowFront"], "it is in one of the halves");
+
+        // (the halves, left and right)
+        let halves = |w: u64| ["left", "right"].map(|h| get(port, &format!("/api/tabs?win={w}"))["tabs"].as_array().unwrap().iter().find(|t| t["split"] == h).and_then(|t| t["id"].as_u64()));
+        assert_eq!(halves(1), [Some(2), Some(1)]);
+        server.half_clicked(1);
+        assert_eq!((tabs(port, 1), halves(1)), (vec!["1 127.0.0.1 (front)".into(), "2 a.test".into()], [Some(2), Some(1)]), "each stays in its place");
+        server.half_clicked(2);
+        get(port, "/api/tabs/split?win=1");
+        assert_eq!(halves(1), [None, None]);
+        get(port, "/api/tabs/split?win=1");
+        assert_eq!(halves(1), [Some(2), Some(1)], "with the one that was in front before");
 
         // Taking a tab along to a window of its own is not closing it.
         get(port, "/api/tabs/split?win=1&id=1");
@@ -4683,7 +4793,7 @@ pub(crate) mod tests {
                     ShellCommand::NewTab { tab_id, url, .. } => format!("load {tab_id} {url}"),
                     ShellCommand::ActivateTab { tab_id } => format!("show {tab_id}"),
                     ShellCommand::CloseTab { tab_id } => format!("close {tab_id}"),
-                    ShellCommand::SplitLayout { left, right } => format!("split {left} {right:?}"),
+                    ShellCommand::SplitLayout { left, right, front } => format!("split {left} {right:?} front {front}"),
                     c => format!("{c:?}"),
                 })
                 .collect()
@@ -4736,7 +4846,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tab_opened_while_wolflite_is_starting_is_loaded_once() {
+    fn a_tab_opened_while_litewolf_is_starting_is_loaded_once() {
         let _turn = tabs::tests::turn();
         // Requests are answered before the window is there and asks for its first tab.
         let (port, sent, server) = start_with_window();
@@ -4759,7 +4869,7 @@ pub(crate) mod tests {
                 .collect()
         };
 
-        // Three sites open, the middle one in front; then WolfLite closes.
+        // Three sites open, the middle one in front; then LiteWolf closes.
         let (port, sent, server) = start_with_window();
         for u in ["a", "b", "c"] {
             get(port, &format!("/api/tabs/new?url=https%3A%2F%2F{u}.test%2F"));
@@ -4793,7 +4903,7 @@ pub(crate) mod tests {
         assert_eq!(sent(), ["load 4 https://c.test/", "show 3", "show 4"]);
         // So does putting one in the right half of split view.
         get(port, "/api/tabs/split?id=2");
-        assert_eq!(sent(), ["load 2 https://a.test/", "split 4 Some(2)"]);
+        assert_eq!(sent(), ["load 2 https://a.test/", "split 4 Some(2) front 4"]);
         get(port, "/api/tabs/split?id=2");
         sent();
 
@@ -4959,6 +5069,34 @@ Sec-Fetch-Site: cross-site
     }
 
     #[test]
+    fn no_website_makes_it_the_default_browser() {
+        let _turn = tabs::tests::turn();
+        let (tx, rx) = mpsc::channel();
+        let port = serve(TcpListener::bind(("127.0.0.1", 0)).unwrap(), Some(tx), false).unwrap().port;
+        let made = std::thread::spawn(move || {
+            let mut made = vec![];
+            while let Ok(c) = rx.recv_timeout(Duration::from_secs(5)) {
+                if let ShellCommand::DefaultBrowser { make, reply } = c {
+                    made.push(make);
+                    let _ = reply.send(DefaultBrowser { is: make, ..Default::default() });
+                    if make { break; }
+                }
+            }
+            made
+        });
+        let get = |p: &str, hdr: &str| request(port, &format!("GET {p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr}\r\n"));
+        let page = "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n";
+        for path in ["/api/default-browser", "/api/default-browser/set"] {
+            assert!(get(path, page).starts_with("HTTP/1.1 403"), "{path}");
+        }
+        let local = format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n");
+        let json = |p| serde_json::from_str::<serde_json::Value>(body_of(&get(p, &local))).unwrap();
+        assert_eq!(json("/api/default-browser")["is"], false);
+        assert_eq!(json("/api/default-browser/set")["is"], true);
+        assert_eq!(made.join().unwrap(), [false, true]);
+    }
+
+    #[test]
     fn dimming_options_are_app_only_and_saved() {
         let _turn = tabs::tests::turn();
         let port = start_server();
@@ -5105,7 +5243,7 @@ Sec-Fetch-Site: cross-site
     }
 
     #[test]
-    fn recent_pages_have_real_titles_appear_once_and_leave_out_wolflites_own_pages() {
+    fn recent_pages_have_real_titles_appear_once_and_leave_out_litewolfs_own_pages() {
         let _turn = tabs::tests::turn();
         let server = start();
         let port = server.port;

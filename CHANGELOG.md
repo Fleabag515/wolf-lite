@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to WolfLite. Format loosely follows Keep a Changelog;
+All notable changes to LiteWolf. Format loosely follows Keep a Changelog;
 versions are phase-based until the first release train starts.
 
 ## [0.4.4] — 2027-01-01
@@ -8,18 +8,30 @@ versions are phase-based until the first release train starts.
 ### Added
 - Passwords: an encrypted vault on your computer, with a page of its own, a generator and one-time codes.
 - A strong password is suggested when you make a new account, as long and with what in it as you like.
-- The key in the toolbar (Ctrl+Shift+L) fills in the login for the site you are on.
-- WolfLite offers to save a login after you used it. Never in a private window.
+- The logins for the site you are on are listed right at the field to fill in, and under the key in the toolbar (Ctrl+Shift+L).
+- LiteWolf offers to save a login after you used it. Never in a private window.
 - Import passwords from other browsers, and from files of Proton Pass, Bitwarden, 1Password, KeePassXC and LastPass.
-- A recovery key to save as a text file, as a QR code on a card, or on paper. WolfLite asks you to show that you have it.
+- A recovery key to save as a text file, as a QR code on a card, or on paper. LiteWolf asks you to show that you have it.
 - Encrypted copies of your passwords: with the recovery key, one brings them back on any computer.
+- Backup sync: an encrypted copy saves itself to a folder you choose (a cloud drive, a USB stick, another disk), with a second folder for when the first isn't there.
 - Linux, from the .deb: a service with a system account of its own keeps the vault from your other programs.
-- Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part.
+- Settings has a button that makes LiteWolf your default browser, at the top. On Windows, the last click is on a page of Windows that it opens. A web page on your computer (.html) opens in LiteWolf too.
+- Linux: add-ons made for Firefox, to try out. Switch them on at the top of the Add-ons page. Some work only in part. LiteWolf starts itself again for that, with your tabs.
 
 ### Changed
+- Split view: one click puts the tab you used before next to this one, or a new one. The half you click is in front, and a line over it says so.
+- WolfLite is now called LiteWolf. The update brings all you had along: bookmarks, tabs, settings, history, add-ons and the sites you are signed in to. Shortcuts and a pinned icon go on working.
 - What drops down from the toolbar lies over the page, which keeps its size.
 - SponsorBlock skips only sponsors unless you choose more.
+- Dimming costs less time on pages that load a lot.
+- YouTube: a hover preview grows a little over its card while it plays, has a button for the queue, and is silent once the video you chose starts.
+- After a wrong master password the seconds until you can try again are counted down, and the button is off until then.
 - A site without an icon shows the wolf.
+- The light and dark looks are called BriteWolf and NiteWolf. On Linux, "System" now follows a dark desktop, also when it changes.
+
+### Fixed
+- Linux with an NVIDIA card: videos that stayed black at 0:00 play. The card was asked for a kind of decoding it doesn't have.
+- Linux: a video in full screen covers the whole screen, without the toolbar, and goes on playing afterwards.
 
 ## [0.4.3] — 2026-12-31
 

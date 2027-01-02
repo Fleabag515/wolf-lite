@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=LiteWolf
+GenericName=Web Browser
+Comment=A tiny, private, fast browser
+Exec=litewolf %u
+Icon=litewolf
+Terminal=false
+StartupNotify=true
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
+Keywords=web;browser;internet;
+StartupWMClass=wolf-shell
+Actions=new-window;new-private-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=litewolf --new-window
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Exec=litewolf --private-window

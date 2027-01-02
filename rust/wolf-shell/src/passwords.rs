@@ -1,9 +1,9 @@
-//! Passwords: what the toolbar and WolfLite's own pages ask for, filling them into a page, and
+//! Passwords: what the toolbar and LiteWolf's own pages ask for, filling them into a page, and
 //! the offer to save one. They are kept by wl-vault (docs/PASSWORDS.md).
 //!
 //! What comes in here comes straight from the web engine, which says who asks: only the toolbar,
 //! /passwords and /import are answered ([`heard`]). None of it goes through the server of
-//! WolfLite's other pages, which on Windows is a port that any program can reach.
+//! LiteWolf's other pages, which on Windows is a port that any program can reach.
 //!
 //! The vault may take seconds to answer, so it is asked on threads; whatever needs a window or a
 //! page is then handed to the event loop ([`on_ui`]). The engines' parts are in
@@ -26,6 +26,9 @@ use crate::passwords_linux as engine;
 use crate::passwords_windows as engine;
 #[cfg(not(any(windows, target_os = "linux")))]
 use none as engine;
+
+#[path = "passwords_backup.rs"]
+mod backup;
 
 /// A login that was sent is offered for this long.
 const OFFER_FOR: Duration = Duration::from_secs(120);
@@ -85,6 +88,8 @@ struct Kept {
     names: HashMap<u64, (String, String, Instant)>,
     /// The page in the tab has the cursor in a field for a new password.
     fresh: HashMap<u64, Fresh>,
+    /// ... or in a field of a login.
+    fields: HashMap<u64, Field>,
     /// The origins of the page that is in a tab, and of the one before.
     at: HashMap<u64, [String; 2]>,
     import: Option<Import>,
@@ -99,7 +104,7 @@ struct Offer {
     password: Secret,
     sent: Instant,
     ready: bool,
-    /// Made up by WolfLite.
+    /// Made up by LiteWolf.
     made: bool,
 }
 
@@ -122,6 +127,52 @@ struct Fresh {
     change: bool,
     /// Not on this page any more: it was used, or closed.
     closed: bool,
+    at: Spot,
+}
+
+/// Where the list of logins goes.
+#[derive(Default)]
+struct Field {
+    origin: String,
+    /// It is the one for the password.
+    pass: bool,
+    /// So much of the name is typed already.
+    typed: String,
+    /// Escape closed it: not on this page any more.
+    closed: bool,
+    at: Spot,
+}
+
+/// Where a field is in the page, as login.js says it.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Spot {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// The width of the whole page in the same measure.
+    full: f64,
+    /// Scrolled out of sight.
+    out: bool,
+}
+
+impl Spot {
+    fn of(v: &Value) -> Self {
+        serde_json::from_value(v["at"].clone()).unwrap_or_default()
+    }
+
+    /// For the toolbar: the field, and `area`: the page, which nothing laid at the field leaves. All
+    /// as the toolbar counts, with (left, top, right, bottom) of the page.
+    fn shown(&self, area: [f64; 4]) -> Value {
+        let [left, top, right, bottom] = area;
+        let k = (right - left) / self.full;
+        if !k.is_finite() || k <= 0.0 {
+            return Value::Null;
+        }
+        json!({ "x": left + self.x * k, "y": top + self.y * k, "w": self.w * k, "h": self.h * k, "out": self.out,
+            "area": { "left": left, "top": top, "right": right, "bottom": bottom } })
+    }
 }
 
 struct Import {
@@ -144,19 +195,22 @@ struct Prefs {
     offer: bool,
     /// Suggest a password where a new one is wanted.
     suggest: bool,
+    /// Show the logins you have at the field for them.
+    list: bool,
     never: Vec<String>,
     /// What is made up: how long, and with what in it besides small letters.
     length: u64,
     upper: bool,
     digits: bool,
     symbols: bool,
-    /// Lock after so many minutes without use. 0: only when WolfLite closes.
+    /// Lock after so many minutes without use. 0: only when LiteWolf closes.
     lock_minutes: u64,
+    backup: backup::Sync,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { offer: true, suggest: true, never: Vec::new(), length: 20, upper: true, digits: true, symbols: true, lock_minutes: 15 }
+        Prefs { offer: true, suggest: true, list: true, never: Vec::new(), length: 20, upper: true, digits: true, symbols: true, lock_minutes: 15, backup: Default::default() }
     }
 }
 
@@ -168,7 +222,12 @@ fn prefs() -> Prefs {
     kept().prefs.get_or_insert_with(|| std::fs::read(prefs_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()).clone()
 }
 
-fn set_prefs(p: Prefs) -> Result<(), Error> {
+/// One after the other: two may change different things at the same time.
+fn change_prefs(f: impl FnOnce(&mut Prefs)) -> Result<(), Error> {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    let _one = hold(&CHANGING);
+    let mut p = prefs();
+    f(&mut p);
     if !wl_demo::is_private() {
         wl_demo::write_atomic(&prefs_file(), &serde_json::to_vec_pretty(&p).unwrap_or_default())?;
     }
@@ -258,6 +317,15 @@ fn changed() {
     });
 }
 
+/// Tells the toolbar something about the tab in front of its window.
+fn tell_toolbar(tab: u64, js: impl FnOnce(&Win) -> String + Send + 'static) {
+    on_ui(move |wins| {
+        if let Some(w) = wins.iter().find(|w| w.state.active == tab && w.tabs.contains_key(&tab)) {
+            let _ = w.chrome.evaluate_script(&js(w));
+        }
+    });
+}
+
 // ---- who asks, and the answer
 
 /// Who the web engine says it is.
@@ -270,7 +338,7 @@ pub enum Asker {
     Import,
 }
 
-/// `path`: of the page that asks, if it is one of WolfLite's own (never what the page says).
+/// `path`: of the page that asks, if it is one of LiteWolf's own (never what the page says).
 pub fn asker(toolbar: bool, path: Option<&str>) -> Option<Asker> {
     match (toolbar, path?) {
         (true, "/chrome") => Some(Asker::Toolbar),
@@ -283,7 +351,7 @@ pub fn asker(toolbar: bool, path: Option<&str>) -> Option<Asker> {
 fn may_ask(who: Asker, what: &str) -> bool {
     match what {
         "state" | "unlock" => true,
-        "panel" | "fill" | "fill_new" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" => who == Asker::Toolbar,
+        "panel" | "fill" | "fill_new" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" | "field" | "field_shown" | "field_close" | "hint" | "keys" => who == Asker::Toolbar,
         "copy" | "copy_text" | "generate" => who != Asker::Import,
         "find_key" | "read_qr" => who != Asker::Toolbar,
         _ if what.starts_with("import_") => who == Asker::Import,
@@ -305,21 +373,75 @@ pub fn heard(win: u64, who: Option<Asker>, mut text: String, to: To) {
     let asked = Asked(asked);
     match &what[..] {
         "fill" | "fill_new" => on_ui(move |wins| fill(wins, win, asked, to)),
-        "panel" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" => on_ui(move |wins| {
+        // The toolbar wants the keyboard, for the master password at a field.
+        "keys" => on_ui(move |wins| {
+            if let Some(w) = wins.iter().find(|w| w.id == win) {
+                let _ = w.chrome.focus();
+            }
+            answer(to, Ok(json!({ "ok": true })));
+        }),
+        // Some keys are for the list, or not any more.
+        "field_shown" => on_ui(move |wins| {
+            *hold(&LISTED) = asked.yes("on").then_some((win, false));
+            if let Some(e) = wins.iter().find(|w| w.id == win).and_then(|w| w.tabs.get(&w.state.active)) {
+                engine::in_page(e, &format!("typeof wlLogin==='object'&&typeof wlLogin.listed==='function'&&wlLogin.listed({})", asked.yes("on")), |_| {});
+            }
+            answer(to, Ok(json!({ "ok": true })));
+        }),
+        "panel" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" | "field" | "field_close" | "hint" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
             let (tab, origin) = (w.state.active, origin_of(&engine::shown(w, w.state.active)));
-            std::thread::spawn(move || answer(to, toolbar(&what, asked, tab, origin)));
+            let at = match &what[..] {
+                "field" => kept().fields.get(&tab).map(|f| f.at),
+                "suggest" => kept().fresh.get(&tab).map(|f| f.at),
+                _ => None,
+            };
+            let at = at.map_or(Value::Null, |at| at.shown(w.page_area()));
+            std::thread::spawn(move || {
+                let done = toolbar(&what, asked, tab, origin).map(|mut v| {
+                    if !at.is_null() {
+                        v["at"] = at;
+                    }
+                    v
+                });
+                if done.is_ok() {
+                    backup::done(&what);
+                }
+                answer(to, done)
+            });
+        }),
+        "backup_folder" => on_ui(move |wins| {
+            let Some(w) = wins.iter().find(|w| w.id == win).filter(|_| !wl_demo::is_private()) else { return answer(to, Err(Failure::new("private", "Do this in a normal window."))) };
+            let second = asked.yes("second");
+            engine::choose_file(w, Choose::Folder, move |folder| drop(std::thread::spawn(move || answer(to, folder.map_or(Ok(json!({ "none": true })), |f| backup::choose(second, f))))));
         }),
         "import_file" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
-            engine::choose_file(w, false, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_file)))));
+            engine::choose_file(w, Choose::Passwords, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_file)))));
         }),
         "restore_file" | "import_copy_file" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
-            engine::choose_file(w, true, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_copy)))));
+            engine::choose_file(w, Choose::Copy, move |file| drop(std::thread::spawn(move || answer(to, file.map_or(Ok(json!({ "none": true })), read_copy)))));
         }),
-        _ => drop(std::thread::spawn(move || answer(to, page(&what, asked)))),
+        _ => drop(std::thread::spawn(move || {
+            let done = page(&what, asked);
+            if done.is_ok() {
+                backup::done(&what);
+            }
+            answer(to, done)
+        })),
     }
+}
+
+/// What kind of thing is chosen in the system's window for files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choose {
+    /// What another program exported.
+    Passwords,
+    /// An encrypted copy of a vault.
+    Copy,
+    /// For the backups.
+    Folder,
 }
 
 /// What was asked. Its texts may be passwords, and are wiped.
@@ -381,21 +503,26 @@ impl From<Error> for Failure {
             Error::WrongRecoveryKey => ("wrong_key", "This is not the recovery key of this vault.".into()),
             Error::OtherDevice => ("other_device", "This computer's own key doesn't fit your vault: it was made on another computer, or this one lost its key. Your recovery key opens it.".into()),
             Error::Damaged => ("damaged", "The file with your passwords is damaged. Nothing in it was changed.".into()),
-            Error::Unsupported => ("unsupported", "A newer WolfLite made this vault. Update WolfLite to open it.".into()),
+            Error::Unsupported => ("unsupported", "A newer LiteWolf made this vault. Update LiteWolf to open it.".into()),
             Error::WeakMaster => ("weak", format!("The master password needs at least {} characters.", wl_vault::SHORTEST_MASTER)),
             Error::NotFound => ("not_found", "This login isn't there any more.".into()),
             Error::WrongSite => ("wrong_site", "This login is not for this site.".into()),
             Error::AskFirst => ("ask_first", "This login was saved for another address of the same site.".into()),
-            Error::NotSecure => ("not_secure", "This page is not encrypted (https). WolfLite fills no passwords in here.".into()),
+            Error::NotSecure => ("not_secure", "This page is not encrypted (https). LiteWolf fills no passwords in here.".into()),
             Error::TooMany { seconds } => ("too_many", format!("That were many passwords in one minute. Wait {}.", n(*seconds))),
             Error::Remote => ("remote", "Passwords can't be used from a login over the network (ssh), only at the computer itself.".into()),
             Error::TooLarge => ("too_large", "That is too large for the vault.".into()),
-            Error::NoService => ("no_service", "The password service is installed, but doesn't answer. Restart the computer, or start it with: sudo systemctl restart wolflite-vault.socket".into()),
-            Error::OtherVersion => ("other_version", "The password service is of another version than this WolfLite. Close WolfLite and start it again.".into()),
-            Error::Protocol => ("protocol", "The password service gave an answer that makes no sense. Close WolfLite and start it again.".into()),
+            Error::NoService => ("no_service", "The password service is installed, but doesn't answer. Restart the computer, or start it with: sudo systemctl restart litewolf-vault.socket".into()),
+            Error::OtherVersion => ("other_version", "The password service is of another version than this LiteWolf. Close LiteWolf and start it again.".into()),
+            Error::Protocol => ("protocol", "The password service gave an answer that makes no sense. Close LiteWolf and start it again.".into()),
             Error::Io(what) => ("io", format!("The vault can't be read or written: {what}")),
         };
-        Failure::new(kind, text)
+        let failure = Failure::new(kind, text);
+        match e {
+            // (the page counts down, see wlWait in api.js)
+            Error::WrongPassword { wait_seconds: s } | Error::Wait { seconds: s } => failure.with(json!({ "seconds": s })),
+            _ => failure,
+        }
     }
 }
 
@@ -438,9 +565,12 @@ fn state() -> Answer {
     out["private"] = wl_demo::is_private().into();
     out["offer"] = p.offer.into();
     out["suggest"] = p.suggest.into();
+    out["list"] = p.list.into();
     out["never"] = p.never.into();
     out["lock_minutes"] = p.lock_minutes.into();
     out["shortest"] = wl_vault::SHORTEST_MASTER.into();
+    out["backup_on"] = backup::is_on().into();
+    out["backup_news"] = backup::news().into();
     out["windows"] = cfg!(windows).into();
     Ok(out)
 }
@@ -472,21 +602,28 @@ fn page(what: &str, a: Asked) -> Answer {
     if let Some(what) = what.strip_prefix("import_") {
         return import(what, &a);
     }
+    if what.starts_with("backup") {
+        return backup::page(what, &a);
+    }
     if what == "settings" {
-        let mut p = prefs();
-        if let Some(on) = a.0["offer"].as_bool() {
-            p.offer = on;
-        }
-        if let Some(on) = a.0["suggest"].as_bool() {
-            p.suggest = on;
-        }
-        if let Some(m) = a.0["lock_minutes"].as_u64() {
-            p.lock_minutes = m.min(24 * 60);
-        }
-        if let Some(site) = a.0["forget_never"].as_str() {
-            p.never.retain(|s| s != site);
-        }
-        set_prefs(p)?;
+        change_prefs(|p| {
+            if let Some(on) = a.0["offer"].as_bool() {
+                p.offer = on;
+            }
+            if let Some(on) = a.0["suggest"].as_bool() {
+                p.suggest = on;
+            }
+            if let Some(on) = a.0["list"].as_bool() {
+                p.list = on;
+            }
+            if let Some(m) = a.0["lock_minutes"].as_u64() {
+                p.lock_minutes = m.min(24 * 60);
+            }
+            if let Some(site) = a.0["forget_never"].as_str() {
+                p.never.retain(|s| s != site);
+            }
+        })?;
+        changed();
         return ok();
     }
     let v = vault()?;
@@ -564,7 +701,7 @@ fn page(what: &str, a: Asked) -> Answer {
         "delete" => v.delete(id).map_err(Failure::from).and_then(|()| ok()),
         "export" => export(&v, &a),
         "move" => move_here(&v, &a),
-        _ => Err(Failure::new("refused", "WolfLite doesn't know this.")),
+        _ => Err(Failure::new("refused", "LiteWolf doesn't know this.")),
     }
 }
 
@@ -598,7 +735,7 @@ fn generate(a: &Asked) -> Answer {
     let password = wl_vault::generate(p.length as usize, kinds)?;
     let out = json!({ "password": password.expose(), "length": p.length, "upper": p.upper, "digits": p.digits, "symbols": p.symbols });
     if a.yes("keep") {
-        let _ = set_prefs(p); // (a full disk is no reason to have no password)
+        let _ = change_prefs(|now| (now.length, now.upper, now.digits, now.symbols) = (p.length, p.upper, p.digits, p.symbols)); // (a full disk is no reason to have no password)
     }
     Ok(out)
 }
@@ -612,7 +749,7 @@ fn copy(text: Secret) -> Answer {
 fn export(v: &Vault, a: &Asked) -> Answer {
     let all = v.export(&a.secret("master"))?;
     let text = csv(&all);
-    let file = write_new("wolflite-passwords", "csv", || Ok(text.as_bytes()))?;
+    let file = write_new("litewolf-passwords", "csv", || Ok(text.as_bytes()))?;
     Ok(json!({ "file": file, "count": all.len() }))
 }
 
@@ -660,7 +797,7 @@ fn day(a: &Asked) -> &str {
 
 fn save_key(a: &Asked) -> Answer {
     let key = wl_vault::recovery_key_in(a.text("key")).ok_or(Error::RecoveryKeyTypo)?;
-    let name = format!("wolflite-recovery-key-{}", day(a));
+    let name = format!("litewolf-recovery-key-{}", day(a));
     let file = match a.text("as") {
         // (The card, as the page drew it: what is saved is what was seen.)
         "png" => {
@@ -674,7 +811,7 @@ fn save_key(a: &Asked) -> Answer {
 
 fn key_file(key: &Secret, day: &str) -> String {
     format!("\
-WolfLite recovery key
+LiteWolf recovery key
 
 {}
 
@@ -682,7 +819,7 @@ Saved on {day}. Together with an encrypted copy of your passwords
 (a file that ends in .wolfvault), this key brings them back on any computer.
 
 How to use it:
-1. Install WolfLite, open its Passwords page and choose \"Restore from an
+1. Install LiteWolf, open its Passwords page and choose \"Restore from an
    encrypted copy\".
 2. Choose your encrypted copy, and then this file (or type the key).
 3. Choose a new master password.
@@ -697,7 +834,7 @@ whoever has both has all your passwords.
 /// The vault as it is, encrypted.
 fn save_copy(v: &Vault, a: &Asked) -> Answer {
     let mut made = false;
-    let file = write_new(&format!("wolflite-passwords-{}", day(a)), "wolfvault", || {
+    let file = write_new(&format!("litewolf-passwords-{}", day(a)), "wolfvault", || {
         let copy = v.copy()?;
         made = true;
         Ok(copy)
@@ -715,8 +852,8 @@ fn no_copy() -> Failure {
 /// What goes wrong with a copy is not about the vault that is here.
 fn of_copy(e: Error) -> Failure {
     match e {
-        Error::Damaged | Error::TooLarge => Failure::new("bad_copy", "This is not an encrypted copy from WolfLite, or it is damaged. It is a file that ends in .wolfvault."),
-        Error::Unsupported => Failure::new("bad_copy", "A newer WolfLite made this copy. Update WolfLite to open it."),
+        Error::Damaged | Error::TooLarge => Failure::new("bad_copy", "This is not an encrypted copy from LiteWolf, or it is damaged. It is a file that ends in .wolfvault."),
+        Error::Unsupported => Failure::new("bad_copy", "A newer LiteWolf made this copy. Update LiteWolf to open it."),
         Error::WrongRecoveryKey => Failure::new("wrong_key", "This recovery key doesn't open this copy. If you made a new key at some time, a copy from before still needs the key from before."),
         e => e.into(),
     }
@@ -890,7 +1027,7 @@ fn import(what: &str, a: &Asked) -> Answer {
             match a.text("how") {
                 "both" => drop(v.import(logins, OnConflict::Both)?),
                 "replace" => drop(v.import(logins, OnConflict::Replace)?),
-                _ => return Err(Failure::new("refused", "WolfLite doesn't know this.")),
+                _ => return Err(Failure::new("refused", "LiteWolf doesn't know this.")),
             }
             if let Some(i) = &mut kept().import {
                 (i.logins, i.conflicts) = (vec![], vec![]);
@@ -908,7 +1045,7 @@ fn import(what: &str, a: &Asked) -> Answer {
             (k.import, k.copy) = (None, None);
             Ok(json!({ "ok": true }))
         }
-        _ => Err(Failure::new("refused", "WolfLite doesn't know this.")),
+        _ => Err(Failure::new("refused", "LiteWolf doesn't know this.")),
     }
 }
 
@@ -958,11 +1095,12 @@ fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
         "offer_never" => {
             let o = kept().offers.remove(&tab);
             if let Some(o) = o {
-                let (mut p, host) = (prefs(), host_of(&o.origin));
-                if !p.never.contains(&host) {
-                    p.never.push(host);
-                }
-                set_prefs(p)?;
+                let host = host_of(&o.origin);
+                change_prefs(|p| {
+                    if !p.never.contains(&host) {
+                        p.never.push(host);
+                    }
+                })?;
             }
             Ok(json!({ "ok": true }))
         }
@@ -974,11 +1112,69 @@ fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
             close_suggestion(tab);
             Ok(json!({ "ok": true }))
         }
+        "field" => field(tab, &origin),
+        // `page`: not on this page any more. Else until the cursor comes back.
+        "field_close" => {
+            let mut k = kept();
+            if !a.yes("page") {
+                k.fields.remove(&tab);
+            } else if let Some(f) = k.fields.get_mut(&tab) {
+                f.closed = true;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        // Are there logins for this site that no list tells of?
+        "hint" => {
+            let v = kept().vault.clone();
+            let there = v.filter(|_| !prefs().list && !origin.is_empty()).is_some_and(|v| v.status().is_ok_and(|s| s.state == State::Unlocked) && v.for_site(&origin).is_ok_and(|l| !l.is_empty()));
+            Ok(json!({ "there": there }))
+        }
         _ => {
             kept().offers.remove(&tab);
             Ok(json!({ "ok": true }))
         }
     }
+}
+
+/// The window in which the list of logins can be seen, and whether one of them is marked.
+static LISTED: Mutex<Option<(u64, bool)>> = Mutex::new(None);
+
+/// Linux: a key that was pressed while a page has the keyboard. Is it for the list? Then the page
+/// doesn't get it. (On Windows login.js takes it, and a page that listens first may see it.)
+#[cfg(target_os = "linux")]
+pub fn takes_key(win: u64, key: &'static str) -> bool {
+    {
+        let mut listed = hold(&LISTED);
+        let Some((_, marked)) = listed.as_mut().filter(|l| l.0 == win) else { return false };
+        let was_marked = std::mem::replace(marked, matches!(key, "up" | "down"));
+        if key.is_empty() || key == "enter" && !was_marked || !kept().fields.values().any(|f| !f.closed) {
+            return false;
+        }
+    }
+    on_ui(move |wins| {
+        let Some(w) = wins.iter().find(|w| w.id == win) else { return };
+        if let (true, Some(f)) = (key == "esc", kept().fields.get_mut(&w.state.active)) {
+            f.closed = true;
+        }
+        let _ = w.chrome.evaluate_script(&format!("window.__wlKey&&window.__wlKey({})", json!(key)));
+    });
+    true
+}
+
+/// The logins for the field that has the cursor. (To look at them is no use of the vault: a page can
+/// put the cursor there as often as it likes.)
+fn field(tab: u64, origin: &str) -> Answer {
+    let none = || Ok(json!({ "none": true }));
+    let there = kept().fields.get(&tab).filter(|f| !f.closed && f.origin == origin).map(|f| (f.pass, f.typed.to_lowercase()));
+    let Some((pass, typed)) = there.filter(|_| prefs().list) else { return none() };
+    let v = vault()?;
+    match v.status()?.state {
+        State::Locked => return if typed.is_empty() { Ok(json!({ "locked": true })) } else { none() },
+        State::Unlocked => {}
+        _ => return none(),
+    }
+    let logins: Vec<_> = v.for_site(origin)?.into_iter().filter(|l| l.login.username.to_lowercase().starts_with(&typed) && (pass || !l.login.username.is_empty())).collect();
+    if logins.is_empty() { none() } else { Ok(json!({ "typed": typed, "logins": logins })) }
 }
 
 fn panel(origin: &str) -> Answer {
@@ -1051,7 +1247,7 @@ fn filled(a: &Asked, win: u64, tab: u64, origin: String, mark: String, look: Val
     let here = |o: &str| url::Url::parse(o).is_ok_and(|u| u.host_str().is_some_and(|h| h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1" || h == "[::1]"));
     for t in &targets {
         if !t.starts_with("https://") && !(t.starts_with("http://") && here(t) && here(&origin)) {
-            return Err(Failure::new("target_http", format!("This form would send your password without encryption ({t}), so WolfLite doesn't fill it in.")));
+            return Err(Failure::new("target_http", format!("This form would send your password without encryption ({t}), so LiteWolf doesn't fill it in.")));
         }
         if !wl_vault::same_site(t, &origin) && a.text("other_target") != named(t) {
             return Err(Failure::new("ask_target", format!("This form sends what is in it to another site: {}.", named(t))).with(json!({ "target": named(t) })));
@@ -1087,6 +1283,9 @@ fn filled(a: &Asked, win: u64, tab: u64, origin: String, mark: String, look: Val
                 }
                 changed();
             }
+            if matches!(said.as_deref(), Some("done" | "name")) && kept().fields.remove(&tab).is_some() {
+                changed();
+            }
             answer(to, match said.as_deref() {
                 Some("done") => Ok(json!({ "ok": true })),
                 Some("name") => Ok(json!({ "ok": true, "name_only": true })),
@@ -1117,8 +1316,9 @@ pub fn watcher(page: &str, send: &str) -> Option<String> {
     }
     let origin = origin_of(page);
     let mut js = String::new();
-    if prefs().suggest && is_safe(&origin) {
-        js += &format!("wlLogin.suggest({send});");
+    let p = prefs();
+    if (p.suggest || p.list) && is_safe(&origin) {
+        js += &format!("wlLogin.fields({send},{},{});", p.list, p.suggest);
     }
     if is_offered(&origin) {
         js += &format!("wlLogin.watch({send});");
@@ -1133,6 +1333,7 @@ pub fn page_is(tab: u64, url: &str) {
     if at[0] != origin {
         *at = [origin, std::mem::take(&mut at[0])];
         k.fresh.remove(&tab);
+        k.fields.remove(&tab);
     }
 }
 
@@ -1141,6 +1342,7 @@ pub fn tab_closed(tab: u64) {
     k.offers.remove(&tab);
     k.names.remove(&tab);
     k.fresh.remove(&tab);
+    k.fields.remove(&tab);
     k.at.remove(&tab);
 }
 
@@ -1150,7 +1352,7 @@ pub fn said(tab: u64, mut text: String) {
     text.zeroize();
     let Some(v) = v.map(Asked) else { return };
     let origin = v.text("origin").to_owned();
-    let (offered, suggests) = (is_offered(&origin), prefs().suggest && is_safe(&origin));
+    let (offered, suggests, prefs_list) = (is_offered(&origin), prefs().suggest && is_safe(&origin), prefs().list);
     let mut k = kept();
     // (What was sent may be heard of only when the next page is there.)
     if !k.at.get(&tab).is_some_and(|at| !origin.is_empty() && at.contains(&origin)) {
@@ -1159,10 +1361,45 @@ pub fn said(tab: u64, mut text: String) {
     match v.text("w") {
         // Another page is there, which may have taken the place of one of the same site.
         "new" => {
-            if k.fresh.remove(&tab).is_some() {
+            if k.fresh.remove(&tab).is_some() | k.fields.remove(&tab).is_some() {
                 drop(k);
                 changed();
             }
+        }
+        // The cursor is in a field of a login, or something was typed there.
+        "field" if prefs_list && is_safe(&origin) => {
+            let f = k.fields.entry(tab).or_default();
+            if f.closed && f.origin == origin {
+                return;
+            }
+            *f = Field { origin, pass: v.yes("pass"), typed: v.text("typed").to_owned(), closed: false, at: Spot::of(&v.0) };
+            drop(k);
+            changed();
+        }
+        "off" => {
+            if k.fields.get(&tab).is_some_and(|f| !f.closed) {
+                k.fields.remove(&tab);
+                drop(k);
+                changed();
+            }
+        }
+        // The page scrolled, or was laid out anew.
+        what @ ("field_at" | "fresh_at") => {
+            let at = Spot::of(&v.0);
+            let name = if what == "field_at" { "field" } else { "fresh" };
+            match name {
+                "field" => k.fields.get_mut(&tab).filter(|f| !f.closed).map(|f| f.at = at),
+                _ => k.fresh.get_mut(&tab).filter(|f| !f.closed).map(|f| f.at = at),
+            };
+            tell_toolbar(tab, move |w| format!("window.__wlAt&&window.__wlAt({},{})", json!(name), at.shown(w.page_area())));
+        }
+        "key" => {
+            let key = v.text("key").to_owned();
+            if let (true, Some(f)) = (key == "esc", k.fields.get_mut(&tab)) {
+                f.closed = true;
+            }
+            drop(k);
+            tell_toolbar(tab, move |_| format!("window.__wlKey&&window.__wlKey({})", json!(key)));
         }
         // The field went away.
         "left" => {
@@ -1176,7 +1413,7 @@ pub fn said(tab: u64, mut text: String) {
             if k.fresh.get(&tab).is_some_and(|f| f.origin == origin) {
                 return; // (it is shown, or was closed on this page)
             }
-            k.fresh.insert(tab, Fresh { origin, change: v.yes("change"), closed: false });
+            k.fresh.insert(tab, Fresh { origin, change: v.yes("change"), closed: false, at: Spot::of(&v.0) });
             drop(k);
             changed();
         }
@@ -1268,7 +1505,7 @@ fn save(tab: u64, a: &Asked) -> Answer {
     Ok(json!({ "ok": true, "updated": there.is_some() }))
 }
 
-/// A system WolfLite has no such parts for yet.
+/// A system LiteWolf has no such parts for yet.
 #[cfg(not(any(windows, target_os = "linux")))]
 mod none {
     use super::*;
@@ -1280,7 +1517,7 @@ mod none {
     }
     pub fn reply(_: To, _: Zeroizing<String>) {}
     pub fn copy(_: Secret, _: Duration) {}
-    pub fn choose_file(_: &Win, _copy: bool, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+    pub fn choose_file(_: &Win, _: Choose, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
         done(None)
     }
     pub fn downloads() -> PathBuf {
@@ -1305,8 +1542,8 @@ mod tests {
         }
         for (who, what, may) in [
             (Asker::Toolbar, "fill", true), (Asker::Page, "fill", false), (Asker::Toolbar, "show", false), (Asker::Toolbar, "export", false), (Asker::Page, "export", true),
-            (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false), (Asker::Toolbar, "suggest", true), (Asker::Page, "suggest", false),
-            (Asker::Page, "show_recovery", true), (Asker::Page, "restore_file", true), (Asker::Import, "import_copy_file", true), (Asker::Import, "find_key", true), (Asker::Import, "show_recovery", false), (Asker::Import, "save_copy", false), (Asker::Toolbar, "show_recovery", false), (Asker::Toolbar, "read_qr", false), (Asker::Page, "import_copy", false),
+            (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false), (Asker::Toolbar, "suggest", true), (Asker::Toolbar, "field", true), (Asker::Page, "field", false), (Asker::Import, "hint", false), (Asker::Page, "suggest", false),
+            (Asker::Page, "show_recovery", true), (Asker::Page, "restore_file", true), (Asker::Import, "import_copy_file", true), (Asker::Import, "find_key", true), (Asker::Import, "show_recovery", false), (Asker::Import, "save_copy", false), (Asker::Toolbar, "show_recovery", false), (Asker::Toolbar, "read_qr", false), (Asker::Page, "import_copy", false), (Asker::Page, "backup_now", true), (Asker::Import, "backup_folder", false), (Asker::Toolbar, "backup", false),
         ] {
             assert_eq!(may_ask(who, what), may, "{who:?} {what}");
         }
@@ -1388,5 +1625,40 @@ mod tests {
         assert!(suggested(903), "another page");
         page_is(903, "https://b.test/");
         assert!(!suggested(903));
+    }
+
+    #[test]
+    fn a_list_is_at_the_field_of_the_page_that_is_there() {
+        let say = |what: Value| said(905, what.to_string());
+        let there = || kept().fields.get(&905).filter(|f| !f.closed).map(|f| (f.typed.clone(), f.at.y));
+        let field = |from: &str, typed: &str| json!({ "w": "field", "origin": from, "typed": typed, "at": { "y": 7.5, "full": 100 } });
+        page_is(905, "https://a.test/login");
+        say(field("https://b.test", ""));
+        assert_eq!(there(), None, "another site");
+        say(field("https://a.test", "an"));
+        assert_eq!(there(), Some(("an".into(), 7.5)));
+        say(json!({ "w": "field_at", "origin": "https://a.test", "at": { "y": 9 } }));
+        assert_eq!(there(), Some(("an".into(), 9.0)));
+        say(json!({ "w": "off", "origin": "https://a.test" }));
+        assert_eq!(there(), None);
+        say(field("https://a.test", ""));
+        say(json!({ "w": "key", "key": "esc", "origin": "https://a.test" }));
+        say(field("https://a.test", ""));
+        assert_eq!(there(), None, "closed for this page");
+        say(json!({ "w": "new", "origin": "https://a.test" }));
+        say(field("https://a.test", ""));
+        assert!(there().is_some(), "another page");
+        page_is(905, "http://c.test/");
+        say(field("http://c.test", ""));
+        assert_eq!(there(), None, "not encrypted");
+    }
+
+    #[test]
+    fn where_a_field_is_for_the_toolbar() {
+        // (the right half of a window, with a page at 200 %: 300 px are 600)
+        let at = Spot { x: 10.0, y: 20.0, w: 100.0, h: 15.0, full: 300.0, out: false }.shown([604.0, 84.0, 1204.0, 800.0]);
+        assert_eq!([&at["x"], &at["y"], &at["w"], &at["h"]], [624.0, 124.0, 200.0, 30.0]);
+        assert_eq!(at["area"]["left"], 604.0);
+        assert!(Spot::default().shown([0.0, 84.0, 800.0, 600.0]).is_null());
     }
 }

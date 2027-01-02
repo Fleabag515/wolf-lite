@@ -1,22 +1,13 @@
+# LiteWolf was called WolfLite before 0.4.4. Hidden, for what still goes by that name: the
+# choice of a default browser, and icons pinned to a dock or panel.
 [Desktop Entry]
 Type=Application
-Name=WolfLite
+Name=LiteWolf
 GenericName=Web Browser
-Comment=A tiny, private, fast browser
-Exec=wolf-shell %u
-Icon=wolflite
+Exec=litewolf %u
+Icon=litewolf
 Terminal=false
+NoDisplay=true
 StartupNotify=true
 Categories=Network;WebBrowser;
 MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
-Keywords=web;browser;internet;
-StartupWMClass=wolf-shell
-Actions=new-window;new-private-window;
-
-[Desktop Action new-window]
-Name=New Window
-Exec=wolf-shell --new-window
-
-[Desktop Action new-private-window]
-Name=New Private Window
-Exec=wolf-shell --private-window

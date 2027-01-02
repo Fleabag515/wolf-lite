@@ -1,6 +1,6 @@
 [package]
 name = "wl-demo"
-description = "WolfLite component server: blocking engine, SponsorBlock, unified search, session bench (lib) + CLI demo (bin)"
+description = "LiteWolf component server: blocking engine, SponsorBlock, unified search, session bench (lib) + CLI demo (bin)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

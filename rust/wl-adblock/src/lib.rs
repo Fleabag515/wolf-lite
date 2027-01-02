@@ -1,4 +1,4 @@
-//! WolfLite native content blocking.
+//! LiteWolf native content blocking.
 //!
 //! Goal: uBlock-Origin-class filtering built directly into the browser —
 //! network-layer blocking and cosmetic filtering without a WebExtension.

@@ -6,6 +6,7 @@
 use gtk::cairo::{RectangleInt, Region};
 use gtk::glib::{translate::ToGlibPtr, Propagation};
 use gtk::prelude::*;
+use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::WebViewExtUnix;
 
 /// The part that is there, in logical px of the webview. None: all of it.
@@ -14,10 +15,19 @@ pub type Shape = std::rc::Rc<std::cell::RefCell<Option<Region>>>;
 /// As round as the panels are (chrome.html).
 const RADIUS: i32 = 12;
 
+/// For a webview that lies over another. Two that the graphics card draws don't do that rightly: the
+/// page, or a black bar, came through the panel (seen with NVIDIA). So the upper one does without it.
+pub fn draw_over_others(view: &webkit2gtk::WebView) {
+    if let Some(settings) = WebViewExt::settings(view) {
+        settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
+    }
+}
+
 /// Makes a new toolbar draw only its shape. (GTK heeds a shape for the mouse, but not for what a
 /// widget inside a window draws.)
 pub fn install(chrome: &wry::WebView, shape: &Shape) {
     shape.replace(None);
+    draw_over_others(&chrome.webview());
     let shape = shape.clone();
     chrome.webview().connect_draw(move |view, cr| {
         let shape = shape.borrow();
@@ -41,6 +51,10 @@ pub fn install(chrome: &wry::WebView, shape: &Shape) {
 pub fn clip(chrome: &wry::WebView, shape: &Shape, open: Option<(u32, [u32; 4])>) {
     let view = chrome.webview();
     let region = open.map(|(bar, panel)| region(bar as i32, panel.map(|v| v as i32)));
+    if let Some(window) = view.toplevel().and_then(|t| t.window()) {
+        // SAFETY: a function that is always there, or none; it is called on this thread only.
+        unsafe { gtk::gdk::ffi::gdk_window_set_invalidate_handler(window.to_glib_none().0, region.is_some().then_some(all_of_it)) };
+    }
     if *shape.borrow() == region {
         // (a tab that was shown meanwhile is on top)
         if let (Some(_), Some(w)) = (region, view.window()) {
@@ -53,7 +67,22 @@ pub fn clip(chrome: &wry::WebView, shape: &Shape, open: Option<(u32, [u32; 4])>)
         w.raise();
     }
     shape.replace(region);
-    view.queue_draw();
+    // (all of the window: when a panel closes, this is for the last time)
+    view.toplevel().unwrap_or(view.upcast()).queue_draw();
+}
+
+/// While a panel is open, the window is always drawn anew as a whole. WebKitGTK (2.52) draws a wrong
+/// part of a page if not all of it is to be drawn: it turns its picture the right way up, but not the
+/// place of that part (AcceleratedBackingStore::Buffer::paint). The bare window showed around the panel
+/// then, until all was drawn again. That happened when only the toolbar's webview, which lies over the
+/// page, was drawn, like after a wrong master password. (What the page itself changes, like a video,
+/// always has the whole page drawn.)
+unsafe extern "C" fn all_of_it(window: *mut gtk::gdk::ffi::GdkWindow, part: *mut gtk::cairo::ffi::cairo_region_t) {
+    // SAFETY: GDK hands over its window and a region that may be changed in place.
+    unsafe {
+        let (width, height) = (gtk::gdk::ffi::gdk_window_get_width(window), gtk::gdk::ffi::gdk_window_get_height(window));
+        gtk::cairo::ffi::cairo_region_union_rectangle(part, &mut gtk::cairo::ffi::cairo_rectangle_int_t { x: 0, y: 0, width, height });
+    }
 }
 
 fn region(bar: i32, [x, y, w, h]: [i32; 4]) -> Region {
