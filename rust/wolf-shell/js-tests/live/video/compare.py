@@ -14,7 +14,10 @@ URL = os.environ.get("URL", "https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=60s")
 RELEASE = "https://github.com/Fleabag515/wolf-lite/releases/download/v0.4.3/"
 NO_CARD = ",".join(f"{d}:NONE" for d in "nvh264dec nvh265dec nvvp9dec nvvp8dec nvav1dec vulkanh264dec vulkanh265dec".split())
 CASES = [("0.4.3", "v043", 1, {}), ("0.4.3_nocard", "v043", 0, {}), ("old", "lwold", 1, {}), ("old_nocard", "lwold", 0, {}), ("new", "lwnew", 1, {}), ("new_nocard", "lwnew", 0, {}),
-         ("new_nocard_noscript", "lwnew", 0, {"NOYT": "1"}), ("new_nocard_oldbar", "lwnew", 0, {"OLDBAR": "1"})]
+         ("new_nocard_noscript", "lwnew", 0, {"NOYT": "1"}), ("new_nocard_oldbar", "lwnew", 0, {"OLDBAR": "1"}),
+         # With this user's own list of GStreamer's parts (a copy): it may name decoders that the card doesn't have.
+         ("new_mylist", "lwnew", 1, {"MYLIST": "1"}), ("new_mylist_nocardav1", "lwnew", 1, {"MYLIST": "1", "GST_PLUGIN_FEATURE_RANK": "nvav1dec:NONE"}),
+         ("new_mylist_noav1", "lwnew", 1, {"MYLIST": "1", "GST_PLUGIN_FEATURE_RANK": "nvav1dec:NONE,av1dec:NONE"}), ("new_mylist_nocard", "lwnew", 0, {"MYLIST": "1"})]
 DECODER = re.compile(r'creating element "((?:nv|vulkan|va|v4l2)\w*dec|vp[89]dec|av1dec|dav1ddec|openh264dec|avdec_(?:h26[45]|vp[89]|av1|hevc)\w*)"')
 direct = build_opener(ProxyHandler({})); signal.signal(signal.SIGTERM, lambda *a: sys.exit(1)); signal.signal(signal.SIGHUP, lambda *a: sys.exit(1))
 def out(*c, t=15):
@@ -62,6 +65,9 @@ def play(work, name, program, card, more):
             "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1", "LD_PRELOAD": work + "/shim.so", "PAGE_JS": HERE + "/page.js", "GST_REGISTRY": f"{work}/registry-{card}", "GST_DEBUG_NO_COLOR": "1",
             "GST_DEBUG": "*:1,GST_ELEMENT_FACTORY:4,nvdecoder:5,nvh264dec:4,nvvp9dec:4,nvav1dec:4,webkitmediaplayer:2,glupload:2,videodecoder:2"} | more
     if not card: env["GST_PLUGIN_FEATURE_RANK"] = NO_CARD
+    if "MYLIST" in more:
+        try: shutil.copy(os.path.expanduser("~/.cache/gstreamer-1.0/registry.x86_64.bin"), d + "/registry"); env["GST_REGISTRY"] = d + "/registry"
+        except OSError: return {"case": name, "note": "this user has no such list"}
     row = {"case": name}; log = open(d + "/log", "w"); app = None
     bus = subprocess.Popen(["dbus-daemon", "--nofork", "--config-file=" + d + "/bus.conf"], stderr=subprocess.DEVNULL)
     def api(p):

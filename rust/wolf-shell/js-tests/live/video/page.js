@@ -22,7 +22,7 @@
       var q = v.getVideoPlaybackQuality(), r = v.getBoundingClientRect(), s = {};
       try { s = m.getStatsForNerds(); } catch (e) {}
       o = { t: +v.currentTime.toFixed(2), at: Math.round(performance.now()), ready: v.readyState, size: v.videoWidth + 'x' + v.videoHeight, all: q.totalVideoFrames, lost: q.droppedVideoFrames, look: look(v),
-        box: [r.left, r.top, r.width, r.height].map(Math.round), inner: [innerWidth, innerHeight], codec: String(s.codecs || '').split(' / ')[0].trim(), ad: !!(m && m.classList.contains('ad-showing')), err: v.error ? v.error.code : 0, quiet: real.get.call(v) };
+        box: [r.left, r.top, r.width, r.height].map(Math.round), inner: [innerWidth, innerHeight], codec: String(s.codecs || '').split(' / ')[0].trim().slice(0, 12), ad: !!(m && m.classList.contains('ad-showing')), err: v.error ? v.error.code : 0, quiet: real.get.call(v) };
     }
     var e = document.querySelector('.ytp-error, yt-playability-error-supported-renderers'); if (e && e.offsetHeight) o.says = e.innerText.replace(/\s+/g, ' ').slice(0, 90);
     document.title = 'VID' + JSON.stringify(o) + '~';
