@@ -1143,6 +1143,10 @@ impl Win {
             web_context,
             fullscreen: None,
             fullscreen_from_maximized: false,
+            #[cfg(target_os = "linux")]
+            becomes: None,
+            #[cfg(target_os = "linux")]
+            size_before: Default::default(),
             overlay: None,
             overlay_h: 0,
             #[cfg(target_os = "linux")]
@@ -1376,7 +1380,18 @@ fn open_tab(id: u64, url: &str, token: &str, visible: bool, window: &tao::window
         blocking_linux::install(&webview);
         {
             use gtk::prelude::*;
+            use webkit2gtk::WebViewExt;
             use wry::WebViewExtUnix;
+            // A page goes fullscreen, or leaves it. (false: WebKit then does so with the window.)
+            let proxy = state.proxy.clone();
+            let tell = move |page: &webkit2gtk::WebView, on| {
+                tab_events_linux::keep_videos(page);
+                let _ = proxy.send_event(wl_demo::ShellCommand::Fullscreen { tab_id: id, on });
+                false
+            };
+            let told = tell.clone();
+            webview.webview().connect_enter_fullscreen(move |page| told(page, true));
+            webview.webview().connect_leave_fullscreen(move |page| tell(page, false));
             let server = state.server.clone();
             webview.webview().connect_button_press_event(move |_, _| {
                 server.half_clicked(id);
@@ -1688,6 +1703,13 @@ struct ShellState {
     fullscreen: Option<u64>,
     /// Whether the window was maximized when the page went fullscreen.
     fullscreen_from_maximized: bool,
+    /// The size the window is about to have, as a page goes fullscreen or leaves it, and until
+    /// when to wait for that.
+    #[cfg(target_os = "linux")]
+    becomes: Option<(tao::dpi::PhysicalSize<u32>, Instant)>,
+    /// Its size before that.
+    #[cfg(target_os = "linux")]
+    size_before: tao::dpi::PhysicalSize<u32>,
     /// What the toolbar lays over the page (x, y, w, h in logical px), while open: the
     /// address bar's suggestions, a bookmark folder or another drop-down.
     overlay: Option<[u32; 4]>,
@@ -1847,30 +1869,35 @@ fn handle_command(
                 for e in tabs.values_mut() {
                     e.show(e.id == tab_id);
                 }
+                // On Linux WebKit asks the desktop for a fullscreen window itself, and the desktop
+                // remembers that it was maximized. Elsewhere:
                 // tao keeps a maximized window's inside area to the screen minus the
                 // taskbar, even in fullscreen, which left the taskbar's strip unpainted.
                 // So leave maximized first, staying on this monitor, and maximize again
                 // when the page leaves fullscreen.
-                let monitor = window.current_monitor();
-                state.fullscreen_from_maximized = window.is_maximized();
-                if state.fullscreen_from_maximized {
-                    window.set_maximized(false);
-                }
-                // The drop shadow needs a 1 px border on the top and left, which would
-                // show as a dark line along those edges of the screen.
-                #[cfg(windows)]
+                #[cfg(not(target_os = "linux"))]
                 {
-                    use tao::platform::windows::WindowExtWindows;
-                    window.set_undecorated_shadow(false);
+                    let monitor = window.current_monitor();
+                    state.fullscreen_from_maximized = window.is_maximized();
+                    if state.fullscreen_from_maximized {
+                        window.set_maximized(false);
+                    }
+                    // The drop shadow needs a 1 px border on the top and left, which would
+                    // show as a dark line along those edges of the screen.
+                    #[cfg(windows)]
+                    {
+                        use tao::platform::windows::WindowExtWindows;
+                        window.set_undecorated_shadow(false);
+                    }
+                    window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(monitor)));
                 }
-                window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(monitor)));
-                apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+                layout_when_sized(chrome, tabs, state, window);
             } else if !on && state.fullscreen == Some(tab_id) {
                 leave_fullscreen(window, chrome, tabs, state);
                 for e in tabs.values_mut() {
                     e.show(state.shows(e.id));
                 }
-                apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
+                layout_when_sized(chrome, tabs, state, window);
             }
         }
 
@@ -2072,6 +2099,9 @@ fn handle_command(
         C::Engine { reply, .. } => drop(reply.send(Err("add-ons only work in LiteWolf for Windows so far".into()))),
         #[cfg(not(any(windows, target_os = "linux")))]
         C::AddonWindow { .. } | C::AddonWindowSize { .. } => {}
+        // (one of the sizes the window has on its way into fullscreen or out of it)
+        #[cfg(target_os = "linux")]
+        C::Resized if state.becomes.is_some_and(|(size, until)| Instant::now() < until && size != layout_size(window, &state.container)) => {}
         C::Resized => apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor()),
         // (the event loop's own)
         C::In { .. } | C::NewWindow { .. } | C::MouseHeld { .. } | C::Staying { .. } | C::Kept | C::WindowClose | C::Quit | C::ToolbarCheck | C::ToolbarGone | C::Passwords => {}
@@ -2278,6 +2308,31 @@ fn apply_layout(
     }
     #[cfg(windows)]
     resize_edges::update(state.edges, false);
+}
+
+/// The layout after a page went fullscreen or left it.
+fn layout_when_sized(chrome: &wry::WebView, tabs: &HashMap<u64, TabEntry>, state: &mut ShellState, window: &tao::window::Window) {
+    // On Linux the desktop gives the window its new size a moment later, by way of others, and
+    // `watch_size` tells of each. The page is to change its size once. (The timer: for a window
+    // that gets another size than this, or keeps the one it has.)
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (chrome, tabs);
+        let wait = Duration::from_millis(250);
+        let size = if state.fullscreen.is_some() {
+            state.size_before = layout_size(window, &state.container);
+            window.current_monitor().map_or(state.size_before, |m| m.size())
+        } else {
+            state.size_before
+        };
+        state.becomes = Some((size, Instant::now() + wait));
+        let proxy = state.proxy.clone();
+        gtk::glib::timeout_add_local_once(wait + Duration::from_millis(10), move || {
+            let _ = proxy.send_event(wl_demo::ShellCommand::Resized);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    apply_layout(chrome, tabs, state, layout_size(window, &state.container), window.scale_factor());
 }
 
 /// Takes the window out of fullscreen if a page had it there, and tells that page to
