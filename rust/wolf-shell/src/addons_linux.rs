@@ -810,6 +810,7 @@ impl Window {
             close();
             glib::Propagation::Stop
         });
+        crate::overlay_linux::draw_over_others(&view);
         container.put(&view, -2000, 0);
         view.set_size_request(800, 600);
         view.show();

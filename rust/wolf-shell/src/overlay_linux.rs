@@ -15,15 +15,19 @@ pub type Shape = std::rc::Rc<std::cell::RefCell<Option<Region>>>;
 /// As round as the panels are (chrome.html).
 const RADIUS: i32 = 12;
 
+/// For a webview that lies over another. Two that the graphics card draws don't do that rightly: the
+/// page, or a black bar, came through the panel (seen with NVIDIA). So the upper one does without it.
+pub fn draw_over_others(view: &webkit2gtk::WebView) {
+    if let Some(settings) = WebViewExt::settings(view) {
+        settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
+    }
+}
+
 /// Makes a new toolbar draw only its shape. (GTK heeds a shape for the mouse, but not for what a
 /// widget inside a window draws.)
 pub fn install(chrome: &wry::WebView, shape: &Shape) {
     shape.replace(None);
-    // Two webviews that the graphics card draws don't lie over each other rightly: the page, or a
-    // black bar, came through the panel (seen with NVIDIA). So the toolbar draws without it.
-    if let Some(settings) = WebViewExt::settings(&chrome.webview()) {
-        settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
-    }
+    draw_over_others(&chrome.webview());
     let shape = shape.clone();
     chrome.webview().connect_draw(move |view, cr| {
         let shape = shape.borrow();
