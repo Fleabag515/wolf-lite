@@ -12,4 +12,4 @@ node firefox.js 2
 
 `warm` watches three videos first: without a history the signed-out home page is empty. `SHIM_OFF` leaves out `dim`, `youtube`, `other` (the small scripts), `filters` (blocking) or `all`. `SHIM_DIM=FILE` and `SHIM_YOUTUBE=FILE` put another version of a script in the place of the built-in one.
 
-`first` and `full`: milliseconds until the first picture, and until every picture in view is there. `scroll`: the time between two frames while the page moves for 7 seconds.
+`first` and `full`: milliseconds until the first picture, and until every picture in view is there. `scroll`: the time between two frames while the page moves down for 7 seconds and loads more; `back`: on the way up again, where everything is there already.
