@@ -530,12 +530,43 @@ test("promotions that look like ads are hidden outside an ad's place too", () =>
   assert.match(css, /ytd-rich-item-renderer:has\(feed-ad-metadata-view-model, ad-button-view-model/);
 });
 
-test("Linux only: no blur under the top bar, cards out of view aren't drawn, and the gap is inside the card", () => {
+test("Linux only: no blur under the top bar", () => {
   const linux = page("https://www.youtube.com/", null, 1300, { WL_IPC: true }), other = page("https://www.youtube.com/", null, 1300);
   assert.match(linux.css(), /#frosted-glass \{ backdrop-filter: none/);
-  assert.match(linux.css(), /:not\(:hover, :focus-within\) \{ content-visibility: auto/);
-  assert.match(linux.gridCss(), /max-width: 320px !important; box-sizing: content-box !important; margin-left: 0 .*padding-left: 8px/);
-  assert.ok(!/content-visibility|frosted/.test(other.css()));
-  assert.match(other.gridCss(), /margin-left: 8px/);
+  assert.ok(!/frosted/.test(other.css()));
   assert.ok(!/frosted/.test(page("https://music.youtube.com/", null, 0, { WL_IPC: true }).css()));
+});
+
+// The highlight behind a card reaches out of it, and while a preview lies over the card the card
+// isn't ":hover": a rule that clips cards, even "all but the one under the mouse", cuts it off.
+test("nothing clips a video's card or depends on the mouse being over it", () => {
+  for (const more of [{ WL_IPC: true }, {}]) {
+    const p = page("https://www.youtube.com/", null, 1300, more);
+    for (const rule of (p.css() + p.gridCss()).split("}")) {
+      const [cards, what] = rule.split("{");
+      if (!/ytd-rich-item-renderer/.test(cards)) continue;
+      assert.ok(!/:hover|:focus/.test(cards), cards);
+      assert.ok(!/content-visibility|contain|overflow|clip|padding/.test(what), what);
+    }
+    assert.match(p.gridCss(), /max-width: 320px !important; margin-left: 8px !important; margin-right: 8px/);
+  }
+});
+
+test("sound: a hover preview and the video you chose are never heard together", () => {
+  const p = page("https://www.youtube.com/"), later = [];
+  p.ctx.setTimeout = (fn) => later.push(fn);
+  let state = -1, unmutes = 0, mutes = 0;
+  const preview = { unMute: () => unmutes++, mute: () => mutes++, getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 200 }) };
+  p.ctx.document.getElementById = (id) => (id === "movie_player" ? { getPlayerState: () => state } : id === "inline-preview-player" ? preview : null);
+  const starts = (where) => { const video = { muted: true, closest: (q) => (q === where ? preview : null) }; p.fire("playing", { target: video }); return video; };
+  p.fire("pointermove", { clientX: 50, clientY: 50 });
+  starts("#inline-preview-player");
+  assert.strictEqual(unmutes, 1);
+  state = 3; // the chosen video is loading: neither the second try nor a new preview gets sound
+  later.forEach((fn) => fn());
+  assert.strictEqual(starts("#inline-preview-player").muted, true);
+  assert.strictEqual(unmutes, 1);
+  state = 1;
+  starts("#movie_player");
+  assert.strictEqual(mutes, 1, "a preview still there goes quiet when the chosen video starts");
 });

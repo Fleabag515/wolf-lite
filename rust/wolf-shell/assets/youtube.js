@@ -416,14 +416,12 @@
     ".ytp-player-minimized .ytx-mini-button { display: none !important; }\n";
 
   // Linux (WebKitGTK): what makes scrolling smoother there. The bar at the top blurs what is
-  // under it, 48 px wide, again in every frame: it is plain instead (it was 90 % opaque). And a
-  // card far out of view isn't drawn or laid out. Measured with js-tests/live/speed/compare.js
-  // without a graphics card: 63 ms a frame before, 39 ms with both.
+  // under it, 48 px wide, again in every frame: it is plain instead (it was 90 % opaque).
+  // Nothing that contains or clips a card (content-visibility): a card's highlight reaches out
+  // of it, and the card isn't ":hover" any more once its preview lies over it.
   var WEBKIT = WWW && !!window.WL_IPC;
   var LIGHTER =
-    "#frosted-glass { backdrop-filter: none !important; background: var(--yt-sys-color-baseline--base-background, var(--yt-spec-base-background)) !important; }\n" +
-    // (Not for the card under the mouse or with the focus: its highlight reaches out of it.)
-    "ytd-rich-grid-renderer ytd-rich-item-renderer:not(:hover, :focus-within) { content-visibility: auto; contain-intrinsic-size: auto 320px auto 280px; }\n";
+    "#frosted-glass { backdrop-filter: none !important; background: var(--yt-sys-color-baseline--base-background, var(--yt-spec-base-background)) !important; }\n";
 
   var style = document.createElement("style");
   style.id = "wl-youtube";
@@ -511,10 +509,7 @@
       "ytd-rich-grid-renderer { --ytd-rich-grid-items-per-row: " + n + " !important; }\n" +
       "ytd-rich-grid-renderer > #contents { box-sizing: border-box !important; width: " + n * (t + GAP) + "px !important;" +
       " max-width: none !important; margin-left: auto !important; margin-right: auto !important; }\n" +
-      ITEMS + " { max-width: " + t + "px !important; " +
-      // (WEBKIT: the gap is inside the card, or the ring around a live channel's picture would be cut off)
-      (WEBKIT ? "box-sizing: content-box !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: " + GAP / 2 + "px !important; padding-right: " + GAP / 2 + "px !important; }\n"
-        : "margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n") +
+      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n" +
       (z < 1 ? CARD_PARTS + " { zoom: " + z.toFixed(3) + " !important; }\n" : "");
     if (gridStyle.textContent !== css) gridStyle.textContent = css;
     if (!gridStyle.isConnected) document.documentElement.appendChild(gridStyle);
@@ -560,11 +555,22 @@
   window.addEventListener("playing", function (e) {
     var video = e.target, preview = video.closest && video.closest("#inline-preview-player");
     if (!preview || !on("unmute") || !underPointer(preview)) return;
-    var p = player();
-    if (p && p.getPlayerState && p.getPlayerState() === 1) return;
-    var unmute = function () { if (preview.unMute) preview.unMute(); video.muted = false; };
+    var unmute = function () {
+      // (1: playing, 3: about to)
+      var p = player(), state = p && p.getPlayerState && p.getPlayerState();
+      if (state === 1 || state === 3) return;
+      if (preview.unMute) preview.unMute();
+      video.muted = false;
+    };
     unmute();
     setTimeout(unmute, 300);
+  }, true);
+  // And the other way round: a preview that is still there when the video you chose starts
+  // goes quiet, or you'd hear both.
+  window.addEventListener("playing", function (e) {
+    if (!on("unmute") || !(e.target.closest && e.target.closest("#movie_player"))) return;
+    var preview = document.getElementById("inline-preview-player");
+    if (preview && preview.mute) preview.mute();
   }, true);
 
   // Pop-out mode: the first click on a video opens it in YouTube's miniplayer in place,
