@@ -22,6 +22,7 @@ versions are phase-based until the first release train starts.
 - WolfLite is now called LiteWolf. The update brings all you had along: bookmarks, tabs, settings, history, add-ons and the sites you are signed in to. Shortcuts and a pinned icon go on working.
 - What drops down from the toolbar lies over the page, which keeps its size.
 - SponsorBlock skips only sponsors unless you choose more.
+- After a wrong master password the seconds until you can try again are counted down, and the button is off until then.
 - YouTube scrolls more smoothly on Linux, and dimming costs less time on pages that load a lot.
 - A site without an icon shows the wolf.
 - The light and dark looks are called BriteWolf and NiteWolf. On Linux, "System" now follows a dark desktop, also when it changes.

@@ -71,10 +71,12 @@ pub fn clip(chrome: &wry::WebView, shape: &Shape, open: Option<(u32, [u32; 4])>)
     view.toplevel().unwrap_or(view.upcast()).queue_draw();
 }
 
-/// While a panel is open, the window is always drawn anew as a whole. Where the page is drawn by the
-/// graphics card, GTK puts it in the wrong place if only a part of the window is drawn: too low by
-/// what is missing under that part. The bare window showed around the panel then, until all was drawn
-/// again. That happened when only the toolbar's webview was drawn, like after a wrong master password.
+/// While a panel is open, the window is always drawn anew as a whole. WebKitGTK (2.52) draws a wrong
+/// part of a page if not all of it is to be drawn: it turns its picture the right way up, but not the
+/// place of that part (AcceleratedBackingStore::Buffer::paint). The bare window showed around the panel
+/// then, until all was drawn again. That happened when only the toolbar's webview, which lies over the
+/// page, was drawn, like after a wrong master password. (What the page itself changes, like a video,
+/// always has the whole page drawn.)
 unsafe extern "C" fn all_of_it(window: *mut gtk::gdk::ffi::GdkWindow, part: *mut gtk::cairo::ffi::cairo_region_t) {
     // SAFETY: GDK hands over its window and a region that may be changed in place.
     unsafe {
