@@ -2615,7 +2615,7 @@ fn route(req: &Request, comps: &Arc<Components>) -> Response {
         // of the chrome page) or closed (h=0).
         "/api/window/overlay" => {
             let n = |k: &str| query_get(&params, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-            let (x, y, w, h) = (n("x").min(8000), n("y").clamp(40, 400), n("w").min(8000), n("h").min(1200));
+            let (x, y, w, h) = (n("x").min(8000), n("y").clamp(40, 8000), n("w").min(8000), n("h").min(1200));
             let rect = (w > 0 && h > 0).then_some([x, y, w, h]);
             comps.tell(win, ShellCommand::ChromeOverlay { rect });
             let height = comps.windows.lock().unwrap().iter().find(|(w, _)| *w == win).map_or(0, |(_, h)| *h);

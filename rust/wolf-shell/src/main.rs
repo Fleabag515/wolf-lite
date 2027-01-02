@@ -974,6 +974,10 @@ fn close_window(wins: &mut Vec<Win>, i: usize, server: &wl_demo::ServerHandle, c
     let w = wins.remove(i);
     w.window.set_visible(false);
     server.window_closed(w.id);
+    #[cfg(target_os = "linux")]
+    for page in w.tabs.values().map(|e| &e.webview).chain([&w.chrome]) {
+        passwords_linux::hear_no_more(page);
+    }
 }
 
 /// Where a window is and how big (physical px).
@@ -1154,7 +1158,8 @@ impl Win {
             if let Some(tor) = wl_demo::tor::port() {
                 blocking_linux::go_through(&chrome, tor);
             }
-            shortcuts::install(window.gtk_window(), state.proxy.clone());
+            let (bar, win) = (wry::WebViewExtUnix::webview(&chrome), window.gtk_window().clone());
+            shortcuts::install(window.gtk_window(), state.proxy.clone(), state.id, move || gtk::prelude::GtkWindowExt::focused_widget(&win).is_some_and(|w| w == bar));
             drag_linux::watch_keys(window.gtk_window());
             watch_size(&state.container, state.proxy.clone());
             static ONCE: std::sync::Once = std::sync::Once::new(); // (all windows share the web context)
@@ -1173,6 +1178,13 @@ impl Win {
 
     fn run(&mut self, cmd: wl_demo::ShellCommand) {
         handle_command(cmd, &self.window, &self.chrome, &mut self.tabs, &mut self.state);
+    }
+
+    /// Where the page of the tab in front is: left, top, right and bottom in logical px.
+    fn page_area(&self) -> [f64; 4] {
+        let (size, scale) = (layout_size(&self.window, &self.state.container), self.window.scale_factor());
+        let (x, w) = self.state.across(self.state.active, size.width, scale);
+        [x as f64 / scale, self.state.chrome_h as f64, (x + w) as f64 / scale, size.height as f64 / scale]
     }
 
     /// Is the toolbar there? If it is gone (`crashed`: the engine says so), it gets a new one.
@@ -1907,6 +1919,8 @@ fn handle_command(
             passwords::tab_closed(tab_id);
             if let Some(entry) = tabs.remove(&tab_id) {
                 let _ = entry.webview.set_visible(false);
+                #[cfg(target_os = "linux")]
+                passwords_linux::hear_no_more(&entry.webview);
                 // dropping the WebView destroys the child view
                 drop(entry.webview);
             }

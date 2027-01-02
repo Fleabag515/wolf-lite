@@ -8,7 +8,7 @@ versions are phase-based until the first release train starts.
 ### Added
 - Passwords: an encrypted vault on your computer, with a page of its own, a generator and one-time codes.
 - A strong password is suggested when you make a new account, as long and with what in it as you like.
-- The key in the toolbar (Ctrl+Shift+L) fills in the login for the site you are on.
+- The logins for the site you are on are listed right at the field to fill in, and under the key in the toolbar (Ctrl+Shift+L).
 - LiteWolf offers to save a login after you used it. Never in a private window.
 - Import passwords from other browsers, and from files of Proton Pass, Bitwarden, 1Password, KeePassXC and LastPass.
 - A recovery key to save as a text file, as a QR code on a card, or on paper. LiteWolf asks you to show that you have it.

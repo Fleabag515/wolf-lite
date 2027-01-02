@@ -152,6 +152,68 @@
     e.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
+  // ---- what the toolbar lays over the page at a field (chrome.html), which the page hears nothing of
+
+  // Where a field is in the page, in the page's own pixels. `full`: the page's width in these,
+  // by which the shell knows how large they are (zoom). `out`: it is scrolled out of sight.
+  function spot(e) {
+    const r = e.getBoundingClientRect();
+    let x = r.left, y = r.top, out = false;
+    const unseen = (w) => x + r.width / 2 < 0 || x + r.width / 2 > w.innerWidth || y + r.height / 2 < 0 || y + r.height / 2 > w.innerHeight;
+    let w = e.ownerDocument.defaultView;
+    for (; w !== window; w = w.parent) {
+      const f = w.frameElement, o = f.getBoundingClientRect(), s = f.ownerDocument.defaultView.getComputedStyle(f);
+      out = out || unseen(w);
+      x += o.left + f.clientLeft + parseFloat(s.paddingLeft), y += o.top + f.clientTop + parseFloat(s.paddingTop);
+    }
+    out = out || unseen(window);
+    const v = window.visualViewport, pinched = v && Math.abs(v.scale - 1) > 0.01, k = pinched ? v.scale : 1;
+    return { x: pinched ? (x - v.offsetLeft) * k : x, y: pinched ? (y - v.offsetTop) * k : y, w: r.width * k, h: r.height * k, full: pinched ? v.width * k : innerWidth, out };
+  }
+
+  // Says where the field is whenever that changes, and when it is gone. Gives what ends that.
+  function track(e, moved, gone) {
+    let last = JSON.stringify(spot(e)), soon = 0, missing = 0;
+    const look = () => {
+      soon = 0;
+      const now = spot(e), text = JSON.stringify(now);
+      if (text !== last) { last = text; moved(now); }
+    };
+    const later = () => { soon = soon || setTimeout(look, 40); };
+    const wins = [];
+    try { for (let w = e.ownerDocument.defaultView; ; w = w.parent) { wins.push(w); if (w === window) break; } } catch {}
+    for (const w of wins) for (const what of ["scroll", "resize"]) w.addEventListener(what, later, { capture: true, passive: true });
+    const timer = setInterval(() => {
+      missing = visible(e) ? 0 : missing + 1;
+      if (missing > 1) { stop(); gone(); } else if (!missing) look();
+    }, 300);
+    const stop = () => {
+      clearInterval(timer), clearTimeout(soon);
+      for (const w of wins) for (const what of ["scroll", "resize"]) w.removeEventListener(what, later, { capture: true });
+    };
+    return stop;
+  }
+
+  // Is this a field of a login that you have? "name" or "pass".
+  function ofLogin(e) {
+    if (e.localName !== "input" || e.value || !(e.type === "password" || isText(e))) return "";
+    const f = find(e.ownerDocument);
+    if (f.pass && (f.fresh.includes(f.pass) || wantsNew(f.pass))) return "";
+    if (e === f.pass) return "pass";
+    if (e !== f.user) return "";
+    const form = e.form;
+    return !f.pass && form && /subscri|newsletter/i.test([actionOf(form), form.id, form.textContent.slice(0, 500)].join(" ")) ? "" : "name";
+  }
+
+  // The list of logins is at this field (`field.e`) as far as this script knows. `listed`: it can be
+  // seen, so that some keys are for it. `chosen`: one of its rows is marked. `had`: the field had it,
+  // and doesn't get it again before the cursor was elsewhere.
+  let field = null, listed = false, chosen = false, had = null, filling = false;
+  function endField() {
+    if (field) field.stop();
+    field = null, listed = chosen = false;
+  }
+
   let mark = "", say = null, timer = 0, madeIn = null;
   // Tells the shell when this field is gone, and no other one for a password has come. One that
   // was made up is watched as long as the page is there, and only another new one counts.
@@ -201,30 +263,78 @@
         if (!visible(e)) return "none";
       }
       // (Setting one runs the page's scripts, which may change the others.)
+      filling = true;
+      endField();
       for (const [e, text] of what) {
         if (e.type === "password" ? !visible(e) : text === password) continue;
         put(e, text);
+        had = e;
       }
+      filling = false;
       if (kind === "new") follow(madeIn = what[0][0], true);
       return f.pass || kind === "new" ? "done" : "name";
     },
-    // Tells the shell that the cursor is in a field for a new password, and of Escape after that.
-    suggest(send) {
+    // The list of logins can be seen now, or not any more.
+    listed(on) { listed = on && !!field; chosen = false; },
+    // Tells the shell that the cursor is in a field of a login (if `lists`) or for a new password
+    // (if `suggests`), where that is, what is typed there, and of the keys that are for the list.
+    fields(send, lists, suggests) {
       const say = (what) => send(JSON.stringify({ origin: origin(), ...what }));
-      let asked = null, there = 0;
+      let asked = null, stop = null;
       const look = (e) => {
-        const kind = e && e.nodeType === 1 && e !== asked && wantsNew(e);
+        if (filling || !e || e.nodeType !== 1 || e === asked || e === had) return;
+        const fresh = suggests && wantsNew(e);
+        if (fresh) {
+          if (stop) stop();
+          asked = e;
+          stop = track(e, (at) => say({ w: "fresh_at", at }), () => { asked = null; say({ w: "left" }); });
+          return say({ w: "fresh", change: fresh === "change", at: spot(e) });
+        }
+        const kind = lists && ofLogin(e);
         if (!kind) return;
-        say({ w: "fresh", change: kind === "change" });
-        asked = e;
-        clearInterval(there);
-        there = setInterval(() => { if (!visible(e)) { clearInterval(there); asked = null; say({ w: "left" }); } }, 700);
+        endField();
+        had = e;
+        field = { e, stop: track(e, (at) => say({ w: "field_at", at }), () => { endField(); had = null; say({ w: "off" }); }) };
+        say({ w: "field", pass: kind === "pass", typed: "", at: spot(e) });
       };
+      // (The field keeps the cursor while the keyboard is with the toolbar.)
+      const left = (doc) => setTimeout(() => {
+        let at = activeOf(doc);
+        while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+        if (!had || had.ownerDocument !== doc || at === had) return;
+        had = null;
+        if (field) { endField(); say({ w: "off" }); }
+      });
       say({ w: "new" });
-      window.addEventListener("pageshow", (e) => { if (e.persisted) say({ w: "new" }); });
+      window.addEventListener("pageshow", (e) => { if (e.persisted) { endField(); had = asked = null; say({ w: "new" }); } });
+      const keys = { ArrowDown: "down", ArrowUp: "up", Enter: "enter", Escape: "esc" };
+      let down = "";
       everywhere((win, doc) => {
         win.addEventListener("focusin", (e) => look(e.composedPath()[0]), true);
-        win.addEventListener("keydown", (e) => { if (asked && e.isTrusted && e.key === "Escape") say({ w: "esc" }); }, true);
+        win.addEventListener("focusout", () => left(doc), true);
+        win.addEventListener("input", (e) => {
+          const on = e.composedPath()[0];
+          if (!e.isTrusted) return;
+          chosen = false;
+          if (field && field.e === on) {
+            if (on.type !== "password") return say({ w: "field", pass: false, typed: on.value.slice(0, 200), at: spot(on) });
+            endField();
+            say({ w: "off" });
+          } else if (on === had && !on.value) { had = null; look(on); }
+        }, true);
+        win.addEventListener("keydown", (e) => {
+          if (!e.isTrusted || e.isComposing) return;
+          const key = Object.hasOwn(keys, e.key) && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey ? keys[e.key] : "";
+          if (listed && key && (key !== "enter" || chosen)) {
+            e.preventDefault(), e.stopImmediatePropagation();
+            down = e.key;
+            if (e.repeat && key !== "down" && key !== "up") return;
+            chosen = key === "down" || key === "up";
+            say({ w: "key", key });
+            if (key === "esc") endField();
+          } else if (asked && e.key === "Escape") say({ w: "esc" });
+        }, true);
+        win.addEventListener("keyup", (e) => { if (down && e.key === down) { down = ""; e.stopImmediatePropagation(); } }, true);
         // (It may have the cursor from the start, when not all of the form is there yet.)
         const now = () => { if (doc.hasFocus()) look(activeOf(doc)); };
         if (doc.readyState === "complete") now(); else win.addEventListener("load", now, { once: true });

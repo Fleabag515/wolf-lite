@@ -88,6 +88,8 @@ struct Kept {
     names: HashMap<u64, (String, String, Instant)>,
     /// The page in the tab has the cursor in a field for a new password.
     fresh: HashMap<u64, Fresh>,
+    /// ... or in a field of a login.
+    fields: HashMap<u64, Field>,
     /// The origins of the page that is in a tab, and of the one before.
     at: HashMap<u64, [String; 2]>,
     import: Option<Import>,
@@ -125,6 +127,52 @@ struct Fresh {
     change: bool,
     /// Not on this page any more: it was used, or closed.
     closed: bool,
+    at: Spot,
+}
+
+/// Where the list of logins goes.
+#[derive(Default)]
+struct Field {
+    origin: String,
+    /// It is the one for the password.
+    pass: bool,
+    /// So much of the name is typed already.
+    typed: String,
+    /// Escape closed it: not on this page any more.
+    closed: bool,
+    at: Spot,
+}
+
+/// Where a field is in the page, as login.js says it.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Spot {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// The width of the whole page in the same measure.
+    full: f64,
+    /// Scrolled out of sight.
+    out: bool,
+}
+
+impl Spot {
+    fn of(v: &Value) -> Self {
+        serde_json::from_value(v["at"].clone()).unwrap_or_default()
+    }
+
+    /// For the toolbar: the field, and `area`: the page, which nothing laid at the field leaves. All
+    /// as the toolbar counts, with (left, top, right, bottom) of the page.
+    fn shown(&self, area: [f64; 4]) -> Value {
+        let [left, top, right, bottom] = area;
+        let k = (right - left) / self.full;
+        if !k.is_finite() || k <= 0.0 {
+            return Value::Null;
+        }
+        json!({ "x": left + self.x * k, "y": top + self.y * k, "w": self.w * k, "h": self.h * k, "out": self.out,
+            "area": { "left": left, "top": top, "right": right, "bottom": bottom } })
+    }
 }
 
 struct Import {
@@ -147,6 +195,8 @@ struct Prefs {
     offer: bool,
     /// Suggest a password where a new one is wanted.
     suggest: bool,
+    /// Show the logins you have at the field for them.
+    list: bool,
     never: Vec<String>,
     /// What is made up: how long, and with what in it besides small letters.
     length: u64,
@@ -160,7 +210,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { offer: true, suggest: true, never: Vec::new(), length: 20, upper: true, digits: true, symbols: true, lock_minutes: 15, backup: Default::default() }
+        Prefs { offer: true, suggest: true, list: true, never: Vec::new(), length: 20, upper: true, digits: true, symbols: true, lock_minutes: 15, backup: Default::default() }
     }
 }
 
@@ -267,6 +317,15 @@ fn changed() {
     });
 }
 
+/// Tells the toolbar something about the tab in front of its window.
+fn tell_toolbar(tab: u64, js: impl FnOnce(&Win) -> String + Send + 'static) {
+    on_ui(move |wins| {
+        if let Some(w) = wins.iter().find(|w| w.state.active == tab && w.tabs.contains_key(&tab)) {
+            let _ = w.chrome.evaluate_script(&js(w));
+        }
+    });
+}
+
 // ---- who asks, and the answer
 
 /// Who the web engine says it is.
@@ -292,7 +351,7 @@ pub fn asker(toolbar: bool, path: Option<&str>) -> Option<Asker> {
 fn may_ask(who: Asker, what: &str) -> bool {
     match what {
         "state" | "unlock" => true,
-        "panel" | "fill" | "fill_new" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" => who == Asker::Toolbar,
+        "panel" | "fill" | "fill_new" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" | "field" | "field_shown" | "field_close" | "hint" | "keys" => who == Asker::Toolbar,
         "copy" | "copy_text" | "generate" => who != Asker::Import,
         "find_key" | "read_qr" => who != Asker::Toolbar,
         _ if what.starts_with("import_") => who == Asker::Import,
@@ -314,11 +373,37 @@ pub fn heard(win: u64, who: Option<Asker>, mut text: String, to: To) {
     let asked = Asked(asked);
     match &what[..] {
         "fill" | "fill_new" => on_ui(move |wins| fill(wins, win, asked, to)),
-        "panel" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" => on_ui(move |wins| {
+        // The toolbar wants the keyboard, for the master password at a field.
+        "keys" => on_ui(move |wins| {
+            if let Some(w) = wins.iter().find(|w| w.id == win) {
+                let _ = w.chrome.focus();
+            }
+            answer(to, Ok(json!({ "ok": true })));
+        }),
+        // Some keys are for the list, or not any more.
+        "field_shown" => on_ui(move |wins| {
+            *hold(&LISTED) = asked.yes("on").then_some((win, false));
+            if let Some(e) = wins.iter().find(|w| w.id == win).and_then(|w| w.tabs.get(&w.state.active)) {
+                engine::in_page(e, &format!("typeof wlLogin==='object'&&typeof wlLogin.listed==='function'&&wlLogin.listed({})", asked.yes("on")), |_| {});
+            }
+            answer(to, Ok(json!({ "ok": true })));
+        }),
+        "panel" | "offer" | "offer_save" | "offer_never" | "offer_drop" | "suggest" | "suggest_close" | "field" | "field_close" | "hint" => on_ui(move |wins| {
             let Some(w) = wins.iter().find(|w| w.id == win) else { return };
             let (tab, origin) = (w.state.active, origin_of(&engine::shown(w, w.state.active)));
+            let at = match &what[..] {
+                "field" => kept().fields.get(&tab).map(|f| f.at),
+                "suggest" => kept().fresh.get(&tab).map(|f| f.at),
+                _ => None,
+            };
+            let at = at.map_or(Value::Null, |at| at.shown(w.page_area()));
             std::thread::spawn(move || {
-                let done = toolbar(&what, asked, tab, origin);
+                let done = toolbar(&what, asked, tab, origin).map(|mut v| {
+                    if !at.is_null() {
+                        v["at"] = at;
+                    }
+                    v
+                });
                 if done.is_ok() {
                     backup::done(&what);
                 }
@@ -475,6 +560,7 @@ fn state() -> Answer {
     out["private"] = wl_demo::is_private().into();
     out["offer"] = p.offer.into();
     out["suggest"] = p.suggest.into();
+    out["list"] = p.list.into();
     out["never"] = p.never.into();
     out["lock_minutes"] = p.lock_minutes.into();
     out["shortest"] = wl_vault::SHORTEST_MASTER.into();
@@ -522,6 +608,9 @@ fn page(what: &str, a: Asked) -> Answer {
             if let Some(on) = a.0["suggest"].as_bool() {
                 p.suggest = on;
             }
+            if let Some(on) = a.0["list"].as_bool() {
+                p.list = on;
+            }
             if let Some(m) = a.0["lock_minutes"].as_u64() {
                 p.lock_minutes = m.min(24 * 60);
             }
@@ -529,6 +618,7 @@ fn page(what: &str, a: Asked) -> Answer {
                 p.never.retain(|s| s != site);
             }
         })?;
+        changed();
         return ok();
     }
     let v = vault()?;
@@ -1017,11 +1107,69 @@ fn toolbar(what: &str, a: Asked, tab: u64, origin: String) -> Answer {
             close_suggestion(tab);
             Ok(json!({ "ok": true }))
         }
+        "field" => field(tab, &origin),
+        // `page`: not on this page any more. Else until the cursor comes back.
+        "field_close" => {
+            let mut k = kept();
+            if !a.yes("page") {
+                k.fields.remove(&tab);
+            } else if let Some(f) = k.fields.get_mut(&tab) {
+                f.closed = true;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        // Are there logins for this site that no list tells of?
+        "hint" => {
+            let v = kept().vault.clone();
+            let there = v.filter(|_| !prefs().list && !origin.is_empty()).is_some_and(|v| v.status().is_ok_and(|s| s.state == State::Unlocked) && v.for_site(&origin).is_ok_and(|l| !l.is_empty()));
+            Ok(json!({ "there": there }))
+        }
         _ => {
             kept().offers.remove(&tab);
             Ok(json!({ "ok": true }))
         }
     }
+}
+
+/// The window in which the list of logins can be seen, and whether one of them is marked.
+static LISTED: Mutex<Option<(u64, bool)>> = Mutex::new(None);
+
+/// Linux: a key that was pressed while a page has the keyboard. Is it for the list? Then the page
+/// doesn't get it. (On Windows login.js takes it, and a page that listens first may see it.)
+#[cfg(target_os = "linux")]
+pub fn takes_key(win: u64, key: &'static str) -> bool {
+    {
+        let mut listed = hold(&LISTED);
+        let Some((_, marked)) = listed.as_mut().filter(|l| l.0 == win) else { return false };
+        let was_marked = std::mem::replace(marked, matches!(key, "up" | "down"));
+        if key.is_empty() || key == "enter" && !was_marked || !kept().fields.values().any(|f| !f.closed) {
+            return false;
+        }
+    }
+    on_ui(move |wins| {
+        let Some(w) = wins.iter().find(|w| w.id == win) else { return };
+        if let (true, Some(f)) = (key == "esc", kept().fields.get_mut(&w.state.active)) {
+            f.closed = true;
+        }
+        let _ = w.chrome.evaluate_script(&format!("window.__wlKey&&window.__wlKey({})", json!(key)));
+    });
+    true
+}
+
+/// The logins for the field that has the cursor. (To look at them is no use of the vault: a page can
+/// put the cursor there as often as it likes.)
+fn field(tab: u64, origin: &str) -> Answer {
+    let none = || Ok(json!({ "none": true }));
+    let there = kept().fields.get(&tab).filter(|f| !f.closed && f.origin == origin).map(|f| (f.pass, f.typed.to_lowercase()));
+    let Some((pass, typed)) = there.filter(|_| prefs().list) else { return none() };
+    let v = vault()?;
+    match v.status()?.state {
+        State::Locked => return if typed.is_empty() { Ok(json!({ "locked": true })) } else { none() },
+        State::Unlocked => {}
+        _ => return none(),
+    }
+    let logins: Vec<_> = v.for_site(origin)?.into_iter().filter(|l| l.login.username.to_lowercase().starts_with(&typed) && (pass || !l.login.username.is_empty())).collect();
+    if logins.is_empty() { none() } else { Ok(json!({ "typed": typed, "logins": logins })) }
 }
 
 fn panel(origin: &str) -> Answer {
@@ -1130,6 +1278,9 @@ fn filled(a: &Asked, win: u64, tab: u64, origin: String, mark: String, look: Val
                 }
                 changed();
             }
+            if matches!(said.as_deref(), Some("done" | "name")) && kept().fields.remove(&tab).is_some() {
+                changed();
+            }
             answer(to, match said.as_deref() {
                 Some("done") => Ok(json!({ "ok": true })),
                 Some("name") => Ok(json!({ "ok": true, "name_only": true })),
@@ -1160,8 +1311,9 @@ pub fn watcher(page: &str, send: &str) -> Option<String> {
     }
     let origin = origin_of(page);
     let mut js = String::new();
-    if prefs().suggest && is_safe(&origin) {
-        js += &format!("wlLogin.suggest({send});");
+    let p = prefs();
+    if (p.suggest || p.list) && is_safe(&origin) {
+        js += &format!("wlLogin.fields({send},{},{});", p.list, p.suggest);
     }
     if is_offered(&origin) {
         js += &format!("wlLogin.watch({send});");
@@ -1176,6 +1328,7 @@ pub fn page_is(tab: u64, url: &str) {
     if at[0] != origin {
         *at = [origin, std::mem::take(&mut at[0])];
         k.fresh.remove(&tab);
+        k.fields.remove(&tab);
     }
 }
 
@@ -1184,6 +1337,7 @@ pub fn tab_closed(tab: u64) {
     k.offers.remove(&tab);
     k.names.remove(&tab);
     k.fresh.remove(&tab);
+    k.fields.remove(&tab);
     k.at.remove(&tab);
 }
 
@@ -1193,7 +1347,7 @@ pub fn said(tab: u64, mut text: String) {
     text.zeroize();
     let Some(v) = v.map(Asked) else { return };
     let origin = v.text("origin").to_owned();
-    let (offered, suggests) = (is_offered(&origin), prefs().suggest && is_safe(&origin));
+    let (offered, suggests, prefs_list) = (is_offered(&origin), prefs().suggest && is_safe(&origin), prefs().list);
     let mut k = kept();
     // (What was sent may be heard of only when the next page is there.)
     if !k.at.get(&tab).is_some_and(|at| !origin.is_empty() && at.contains(&origin)) {
@@ -1202,10 +1356,45 @@ pub fn said(tab: u64, mut text: String) {
     match v.text("w") {
         // Another page is there, which may have taken the place of one of the same site.
         "new" => {
-            if k.fresh.remove(&tab).is_some() {
+            if k.fresh.remove(&tab).is_some() | k.fields.remove(&tab).is_some() {
                 drop(k);
                 changed();
             }
+        }
+        // The cursor is in a field of a login, or something was typed there.
+        "field" if prefs_list && is_safe(&origin) => {
+            let f = k.fields.entry(tab).or_default();
+            if f.closed && f.origin == origin {
+                return;
+            }
+            *f = Field { origin, pass: v.yes("pass"), typed: v.text("typed").to_owned(), closed: false, at: Spot::of(&v.0) };
+            drop(k);
+            changed();
+        }
+        "off" => {
+            if k.fields.get(&tab).is_some_and(|f| !f.closed) {
+                k.fields.remove(&tab);
+                drop(k);
+                changed();
+            }
+        }
+        // The page scrolled, or was laid out anew.
+        what @ ("field_at" | "fresh_at") => {
+            let at = Spot::of(&v.0);
+            let name = if what == "field_at" { "field" } else { "fresh" };
+            match name {
+                "field" => k.fields.get_mut(&tab).filter(|f| !f.closed).map(|f| f.at = at),
+                _ => k.fresh.get_mut(&tab).filter(|f| !f.closed).map(|f| f.at = at),
+            };
+            tell_toolbar(tab, move |w| format!("window.__wlAt&&window.__wlAt({},{})", json!(name), at.shown(w.page_area())));
+        }
+        "key" => {
+            let key = v.text("key").to_owned();
+            if let (true, Some(f)) = (key == "esc", k.fields.get_mut(&tab)) {
+                f.closed = true;
+            }
+            drop(k);
+            tell_toolbar(tab, move |_| format!("window.__wlKey&&window.__wlKey({})", json!(key)));
         }
         // The field went away.
         "left" => {
@@ -1219,7 +1408,7 @@ pub fn said(tab: u64, mut text: String) {
             if k.fresh.get(&tab).is_some_and(|f| f.origin == origin) {
                 return; // (it is shown, or was closed on this page)
             }
-            k.fresh.insert(tab, Fresh { origin, change: v.yes("change"), closed: false });
+            k.fresh.insert(tab, Fresh { origin, change: v.yes("change"), closed: false, at: Spot::of(&v.0) });
             drop(k);
             changed();
         }
@@ -1348,7 +1537,7 @@ mod tests {
         }
         for (who, what, may) in [
             (Asker::Toolbar, "fill", true), (Asker::Page, "fill", false), (Asker::Toolbar, "show", false), (Asker::Toolbar, "export", false), (Asker::Page, "export", true),
-            (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false), (Asker::Toolbar, "suggest", true), (Asker::Page, "suggest", false),
+            (Asker::Import, "show", false), (Asker::Import, "import_store", true), (Asker::Page, "import_store", false), (Asker::Import, "list", false), (Asker::Toolbar, "offer_save", true), (Asker::Import, "copy", false), (Asker::Toolbar, "suggest", true), (Asker::Toolbar, "field", true), (Asker::Page, "field", false), (Asker::Import, "hint", false), (Asker::Page, "suggest", false),
             (Asker::Page, "show_recovery", true), (Asker::Page, "restore_file", true), (Asker::Import, "import_copy_file", true), (Asker::Import, "find_key", true), (Asker::Import, "show_recovery", false), (Asker::Import, "save_copy", false), (Asker::Toolbar, "show_recovery", false), (Asker::Toolbar, "read_qr", false), (Asker::Page, "import_copy", false), (Asker::Page, "backup_now", true), (Asker::Import, "backup_folder", false), (Asker::Toolbar, "backup", false),
         ] {
             assert_eq!(may_ask(who, what), may, "{who:?} {what}");
@@ -1431,5 +1620,40 @@ mod tests {
         assert!(suggested(903), "another page");
         page_is(903, "https://b.test/");
         assert!(!suggested(903));
+    }
+
+    #[test]
+    fn a_list_is_at_the_field_of_the_page_that_is_there() {
+        let say = |what: Value| said(905, what.to_string());
+        let there = || kept().fields.get(&905).filter(|f| !f.closed).map(|f| (f.typed.clone(), f.at.y));
+        let field = |from: &str, typed: &str| json!({ "w": "field", "origin": from, "typed": typed, "at": { "y": 7.5, "full": 100 } });
+        page_is(905, "https://a.test/login");
+        say(field("https://b.test", ""));
+        assert_eq!(there(), None, "another site");
+        say(field("https://a.test", "an"));
+        assert_eq!(there(), Some(("an".into(), 7.5)));
+        say(json!({ "w": "field_at", "origin": "https://a.test", "at": { "y": 9 } }));
+        assert_eq!(there(), Some(("an".into(), 9.0)));
+        say(json!({ "w": "off", "origin": "https://a.test" }));
+        assert_eq!(there(), None);
+        say(field("https://a.test", ""));
+        say(json!({ "w": "key", "key": "esc", "origin": "https://a.test" }));
+        say(field("https://a.test", ""));
+        assert_eq!(there(), None, "closed for this page");
+        say(json!({ "w": "new", "origin": "https://a.test" }));
+        say(field("https://a.test", ""));
+        assert!(there().is_some(), "another page");
+        page_is(905, "http://c.test/");
+        say(field("http://c.test", ""));
+        assert_eq!(there(), None, "not encrypted");
+    }
+
+    #[test]
+    fn where_a_field_is_for_the_toolbar() {
+        // (the right half of a window, with a page at 200 %: 300 px are 600)
+        let at = Spot { x: 10.0, y: 20.0, w: 100.0, h: 15.0, full: 300.0, out: false }.shown([604.0, 84.0, 1204.0, 800.0]);
+        assert_eq!([&at["x"], &at["y"], &at["w"], &at["h"]], [624.0, 124.0, 200.0, 30.0]);
+        assert_eq!(at["area"]["left"], 604.0);
+        assert!(Spot::default().shown([0.0, 84.0, 800.0, 600.0]).is_null());
     }
 }

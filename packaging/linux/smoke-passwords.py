@@ -97,8 +97,12 @@ class Site(http.server.BaseHTTPRequestHandler):
             "/signup": '<form method=post action=/welcome><h2>Create your account</h2><input name=full placeholder="Full name"><input name=mail type=email placeholder="Email"><input name=pass type=password><button>Continue</button></form>',
             "/signup-step": '<div id=a><h2>Sign up</h2><input name=mail type=email placeholder="Email"><input name=pass type=password autocomplete=new-password><button type=button onclick="document.getElementById(`a`).innerHTML = `<h2>Log in</h2><input name=user><input name=pass type=password><button>Log in</button>`">Go</button></div>',
             "/signup-login": '<form method=post action=/login><input name=user autocomplete=username><input name=pass type=password autocomplete=new-password><button>Sign up</button></form>',
+            "/field": "<script>for (const k of ['keydown', 'keyup', 'keypress']) addEventListener(k, (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: k + ' ' + e.key })), true); addEventListener('focusout', (e) => navigator.sendBeacon('/told', JSON.stringify({ heard: 'focusout' })), true)</script><div style='height:150px'></div>"
+                      + FORM.replace("{to}", "/welcome").replace(" autofocus", "") + "<div style='height:3000px'></div>",
+            "/low": "<div style='height:560px'></div>" + form(),
             "/step1": '<form method=post action=/step2><input name=user autocomplete=username autofocus><button>Next</button></form>',
             "/step2": '<form method=post action=/welcome><input name=pass type=password autofocus><button>Log in</button></form>',
+            "/steps": "<div id=a><input name=user autocomplete='username webauthn' type=email><input name=hid type=password style='position:absolute;opacity:0'></div><button type=button onclick='document.getElementById(`a`).innerHTML = `<input name=pass type=password autocomplete=current-password>`; document.querySelector(`[name=pass]`).focus()'>Next</button>",
             "/app": '<div id=a><input name=user autofocus><input name=pass type=password><button onclick="go()">Log in</button></div><script>const go = async () => { await fetch("/told", { method: "POST", body: "{}" }); document.getElementById("a").textContent = "You are in"; }</script>',
         }
         out = f"<!doctype html><title>{path}</title><body style='font:16px sans-serif;padding:40px;display:grid;gap:12px;justify-items:start'><h1>{path}</h1>{pages.get(path, '<p>Welcome</p>')}{SPY}".encode()
@@ -654,6 +658,196 @@ def suggesting(w, how):
     time.sleep(1)
 
 
+def at_the_field(w, how):
+    """The logins for a site, at the field of its page that has the cursor."""
+    box = "document.getElementById('fieldlist')"
+    look = lambda: json.loads(w.toolbar(f"const b = {box}, r = b.getBoundingClientRect(); return JSON.stringify({{ there: !b.hidden && b.style.visibility !== 'hidden', says: b.innerText, x: r.x, y: r.y, h: r.height, top: chromeH(), at: spots.field, sel: (b.querySelector('.sel') || {{}}).innerText || '' }})"))
+    opens = lambda says="anna", seconds=6: until(lambda: (lambda l: l["there"] and says in l["says"] and l)(look()), seconds)
+    shut = lambda: until(lambda: not look()["there"], 4)
+    never = lambda: (time.sleep(1.2), not look()["there"])[1]
+    front = lambda path: w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["url"].endswith(path))))
+    heard = lambda: [t["heard"] for t in told if "heard" in t]
+    filled = lambda path, user: until(lambda: any(v[0] == user and v[1].startswith("Made-Up") for v in values(path) if len(v) > 1), 6)
+
+    def go(url):
+        """Only this website's page is there, and tells where its fields are."""
+        for t in w.api("/api/tabs")["tabs"]:
+            if t["url"].startswith("http"):
+                w.api(f"/api/tabs/close?id={t['id']}")
+        w.go(url)
+        until(lambda: any("at" in t for t in told))
+
+    def row(text, wait=0.5):
+        """A click with the mouse on the row with this text."""
+        time.sleep(wait)
+        at = json.loads(w.toolbar(f"const r = [...{box}.querySelectorAll('.pw-who')].find((r) => r.innerText.includes({json.dumps(text)})).getBoundingClientRect(); return JSON.stringify([r.x + 40, r.y + r.height / 2])"))
+        mouse(*at)
+
+    def mouse(x, y): subprocess.run(["xdotool", "mousemove", str(int(x)), str(int(y)), "sleep", "0.05", "click", "1"], check=True)
+
+    def under(l, name="user"):
+        """Is it right under this field, as the page itself says where that is?"""
+        zoom = (l["at"]["area"]["right"] - l["at"]["area"]["left"]) / float(1280 if not zoomed else zoomed)
+        x, y = next(t["at"][name] for t in reversed(told) if name in t.get("at", {}))
+        return abs(l["at"]["area"]["left"] + x * zoom - l["at"]["w"] / 2 - l["x"]) < 3 and abs(l["top"] + y * zoom + l["at"]["h"] / 2 + 4 - l["y"]) < 3
+
+    zoomed = 0
+    front("/passwords")
+    w.ask("add", title="My bank", urls=[BANK + "/login"], username="bella", password="Made-Up-Two")
+    go(BANK + "/field")
+    check(f"{how}: without the cursor in a field there is no list", not look()["there"])
+    w.api("/api/tabs/activate?id=" + str(next(t["id"] for t in w.api("/api/tabs")["tabs"] if t["active"])))
+    time.sleep(0.5)
+    click(w, "user")
+    l = opens("bella")
+    time.sleep(0.6)
+    check(f"{how}: with it, the logins for the site are right under the field", l and "anna" in l["says"] and under(l), l)
+    w.shot("3-list-at-the-field")
+    check(f"{how}: the page doesn't hear of it, and keeps the keyboard", heard() == [] and not leaked("anna") and values("/field")[-1] == ["", ""], heard())
+    typed("b")
+    check(f"{how}: what is typed makes it shorter", until(lambda: "anna" not in look()["says"], 4) and "bella" in look()["says"], look())
+    typed("x")
+    check(f"{how}: and closes it if nothing fits", shut())
+    key("BackSpace")
+    opens("bella")
+    told.clear()
+    key("Down")
+    check(f"{how}: the arrow keys choose one", until(lambda: "bella" in look()["sel"], 4), look())
+    time.sleep(0.5)
+    key("Return")
+    check(f"{how}: and Enter fills it in, without sending the form", filled("/field", "bella") and shut(), told[-3:])
+    check(f"{how}: of these keys the page hears nothing", [h for h in heard() if "Down" in h or "Enter" in h] == [], heard())
+
+    go(BANK + "/field")
+    at = next(t["at"]["user"] for t in reversed(told) if "user" in t.get("at", {}))
+    top = look()["top"]
+    click(w, "user")
+    l = opens()
+    mouse(900, 700)
+    shut()
+    subprocess.run(["xdotool", "mousemove", str(at[0]), str(top + at[1]), "click", "1", "mousemove", str(int(l["x"] + 40)), str(int(l["y"] + 25)), "sleep", "0.12", "click", "1", "sleep", "0.05", "click", "1"], check=True)
+    time.sleep(1)
+    check(f"{how}: a click in its first moments does nothing", values("/field")[-1] == ["", ""] and look()["there"], (values("/field")[-1], look()))
+    row("anna")
+    check(f"{how}: a later one fills it in", filled("/field", "anna") and shut(), told[-3:])
+    check(f"{how}: and it stays closed while the cursor is there", never())
+
+    go(BANK + "/field")
+    click(w, "pass")
+    l = opens("bella")
+    time.sleep(0.6)
+    check(f"{how}: the field for the password has it too", l and under(l, "pass"), l)
+    subprocess.run(["xdotool", "mousemove", "900", "600", "click", "5"], check=True)
+    moved = until(lambda: (lambda n: n["there"] and n["y"] < l["y"] - 20 and n)(look()), 5)
+    time.sleep(1.5)
+    moved = look()
+    check(f"{how}: it goes along when the page scrolls", moved["there"] and moved["y"] < l["y"] - 20 and under(moved, "pass"), (l["y"], moved, [t for t in told if "at" in t][-2:]))
+    subprocess.run(["xdotool", "click", "--repeat", "8", "5"], check=True)
+    check(f"{how}: and is never over the toolbar: out of sight is out of sight", shut())
+    subprocess.run(["xdotool", "click", "--repeat", "12", "4"], check=True)
+    check(f"{how}: it comes back with the field", opens("bella"))
+    key("Escape")
+    check(f"{how}: Escape closes it", shut())
+    click(w, "user")
+    check(f"{how}: for as long as the page is there", never())
+
+    go(BANK + "/field")
+    for _ in range(4): key("ctrl+plus")
+    time.sleep(1)
+    zoomed = 1280 / 1.1 ** 4
+    told.clear()
+    place = until(lambda: next((t["at"]["user"] for t in told if "user" in t.get("at", {})), None))
+    mouse(place[0] * 1.1 ** 4, top + place[1] * 1.1 ** 4)
+    l = opens()
+    time.sleep(0.6)
+    check(f"{how}: with a larger page it is at the field as well", l and under(l), l)
+    w.shot("3-list-zoomed")
+    zoomed = 0
+
+    go(BANK + "/low")
+    l = opens()
+    check(f"{how}: with no room under the field it is above it, in the page", l and l["y"] + l["h"] <= l["at"]["y"] and l["y"] >= l["top"], l)
+    w.shot("3-list-above")
+    go(BANK + "/framed-own")
+    l = opens(seconds=3)
+    check(f"{how}: in a frame of the same site too", l and l["y"] > l["top"] + 60, l or look())
+    w.shot("3-list-in-a-frame")
+    go(OTHER + "/login")
+    check(f"{how}: a site without a login gets none", never())
+    go(BANK + "/signup")
+    click(w, "mail")
+    check(f"{how}: nor does a form for a new account", never())
+    click(w, "pass")
+    made = until(lambda: w.toolbar("const o = document.getElementById('passoffer'); return o.hidden ? '' : JSON.stringify([o.getBoundingClientRect().y, spots.fresh.y + spots.fresh.h + 4])"))
+    check(f"{how}: there the suggested password is at the field", made and abs(json.loads(made)[0] - json.loads(made)[1]) < 2, made)
+    time.sleep(0.5)
+    w.shot("3-suggestion-at-the-field")
+
+    go(BANK + "/step1")
+    opens()
+    row("bella")
+    named = until(lambda: ["bella"] in values("/step1"), 6)
+    key("Return")
+    until(lambda: any(t.get("page") == "/step2" for t in told))
+    l = opens("bella")
+    check(f"{how}: a login in two steps: the name, and then the password, with that login first", named and l and l["says"].strip().startswith("bella"), l)
+    w.shot("3-second-step")
+    row("bella")
+    check(f"{how}: which is filled in as well", until(lambda: ["Made-Up-Two"] in values("/step2"), 6), values("/step2"))
+
+    go(BANK + "/steps")
+    click(w, "user")
+    opens()
+    row("bella")
+    until(lambda: values("/steps")[-1][0] == "bella", 6)
+    key("Tab"), key("Tab"), key("space")  # (past the field that can't be seen)
+    opens("bella")
+    row("bella")
+    check(f"{how}: also if the page stays the same one", until(lambda: ["Made-Up-Two"] in values("/steps"), 6), values("/steps"))
+
+    go(BANK + "/login")
+    opens()
+    front("/passwords")
+    w.toolbar("api('/api/tabs/split')")   # (the login, used before it, is in the right half)
+    until(lambda: any(t["split"] == "right" for t in w.api("/api/tabs")["tabs"]))
+    time.sleep(1)
+    mouse(642 + 60, top + next(t["at"]["user"][1] for t in reversed(told) if "user" in t.get("at", {})))
+    l = opens()
+    check(f"{how}: in the right half of split view it is at its field there", l and l["x"] > 642, l or (look(), [(t["url"], t["active"], t["split"]) for t in w.api("/api/tabs")["tabs"]], [t for t in told if "at" in t][-2:]))
+    w.shot("3-list-split")
+    key("Escape")
+    w.toolbar("api('/api/tabs/split')")
+
+    front("/passwords")
+    w.ask("lock")
+    go(BANK + "/login")
+    l = opens("Unlock to fill in your login")
+    check(f"{how}: with a locked vault there is one row", l and "anna" not in l["says"], l)
+    w.shot("3-list-locked")
+    key("Down"), time.sleep(0.5), key("Return")
+    asks = until(lambda: w.toolbar(f"return String({box}.querySelector('input') === document.activeElement && document.hasFocus())") == "true", 5)
+    typed(MASTER)
+    w.shot("3-list-unlock")
+    key("Return")
+    check(f"{how}: which asks for the master password right there", asks and opens("bella", 40), look())
+    check(f"{how}: of which the page sees nothing", not leaked(MASTER) and values("/login")[-1] == ["", ""])
+    row("anna")
+    check(f"{how}: and then they are there", filled("/login", "anna"))
+
+    front("/passwords")
+    w.ask("settings", list=False)
+    dot = lambda: w.toolbar("return String(document.getElementById('passbtn').classList.contains('there'))") == "true"
+    check(f"{how}: on LiteWolf's own page the key has no dot", not dot())
+    go(BANK + "/login")
+    check(f"{how}: switched off, there is no list, and the key has a dot", never() and until(dot, 5))
+    w.shot("3-key-with-a-dot")
+    go(OTHER + "/login")
+    check(f"{how}: but not on a site without a login", until(lambda: not dot(), 5))
+    front("/passwords")
+    w.ask("settings", list=True)
+    w.ask("delete", id=w.ask("list", filter="bella")["logins"][0]["id"])
+
+
 def private(w, how):
     w.api("/api/window/private?url=" + quote(BANK + "/login", safe=""))
     told.clear()
@@ -906,6 +1100,7 @@ def in_process():
         filling(w, "alone")
         saving(w, "alone")
         suggesting(w, "alone")
+        at_the_field(w, "alone")
         private(w, "alone")
         importing(w, "alone")
         many_more(w, "alone")

@@ -65,11 +65,19 @@ a stolen disk and not against programs that run as you.
 
 ## Filling in and saving
 
-- **Nothing is filled in by itself.** You press the key in the toolbar and choose a login. The
+- **Nothing is filled in by itself.** You choose a login, in the list at the field or under the key in the toolbar. The
   web engine says which site the page is from, the vault checks that the login is for it, and the
   page is asked once more, in the same step that fills it, that it is still the same page. If it
   went elsewhere in between, nothing is filled in. Nor is it on a page that its server put in a
   sandbox (somebody's upload, say), though that has the address of the site.
+- **The list at the field.** With the cursor in a field of a login, the logins you have for the site are right under it:
+  click one, or take the arrow keys and Enter. What you type makes the list shorter, Escape closes it for that page.
+  With a locked vault there is one row, and the master password is asked for right there (LiteWolf can't know then
+  whether you have a login for the site). It is no part of the page but LiteWolf's own, laid over it: the page isn't told
+  of it, and sees nothing of what is in it. It never covers the toolbar. Only a page that is encrypted, or on your own computer, gets
+  one. A click in the first 0.4 seconds after it came or moved doesn't count, since a page could bring it under your mouse.
+  On Linux the page doesn't get the keys that are for the list; on Windows a page can notice that they were pressed.
+  Switch it off on the passwords page; then a dot at the key says that there is a login for the site (while the vault is open).
 - **Only fields that can be seen**, in the page itself or in a frame of the same origin. If the form
   says that it sends to another site, you are asked; if it would send without encryption, it is
   refused. Where a page's script sends it can't be known.
@@ -79,8 +87,8 @@ a stolen disk and not against programs that run as you.
   on, a red line says so. That is a help, not a promise: not every imitation is noticed.
 - **The offer to save** is made after a login that seems to have worked. Until you click, what you
   typed is only in LiteWolf's memory, for two minutes at most. Private windows never offer.
-- **A password for a new account** is suggested under the key in the toolbar when the cursor is in a field
-  for a new one: the page says so itself, has a field to repeat it, or calls its form "sign up" or the like.
+- **A password for a new account** is suggested right at the field when the cursor is in one
+  for a new password: the page says so itself, has a field to repeat it, or calls its form "sign up" or the like.
   Some pages are missed; "Make up a password" under the key does the same. The page sees nothing of it
   until you press "Use this password". Under "Options" you choose the length (8 to 64), capitals, numbers and
   symbols, which is remembered. Escape closes it for that page, and it can be switched off on the

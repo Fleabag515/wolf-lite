@@ -227,7 +227,16 @@
   .marks-open #half { top: 115px; }
 
   /* passwords: the panel under the key, and the offer to save one */
-  #passoffer { z-index: 41; }
+  #passoffer { z-index: 41; overflow-y: auto; }
+  /* the logins for a site, at the field of its page that has the cursor */
+  #fieldlist { position: fixed; z-index: 42; padding: 6px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-strong); overflow-y: auto; }
+  #fieldlist[hidden] { display: none; }
+  #fieldlist .pw-who { width: 100%; }
+  #fieldlist .pw-who.one { display: flex; align-items: center; justify-content: flex-start; gap: 10px; }
+  #fieldlist .pw-who .icon { width: 16px; height: 16px; flex: 0 0 auto; color: var(--accent); }
+  #fieldlist .pw-who.sel { background: var(--accent-soft); }
+  #passbtn { position: relative; }
+  #passbtn.there::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-solid); }
   .pw { padding: 10px; display: grid; gap: 10px; }
   .pw-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .pw-head b { flex: 1; min-width: 0; font-size: var(--fs-md); line-height: var(--lh-md); font-weight: var(--fw-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -358,6 +367,7 @@
   </div>
 </div>
 <div class="upd" id="passoffer" role="region" aria-live="polite" aria-label="Save password" hidden></div>
+<div id="fieldlist" role="listbox" aria-label="Logins for this site" hidden></div>
 <div id="menu" role="menu" hidden></div>
 <div class="sg" id="sg" role="listbox" aria-label="Suggestions" hidden></div>
 <script src="/api.js"></script>
@@ -695,7 +705,8 @@ function show(d) {
   renderTabs();
   if (tabDrag && !tabs.some(t => t.id === tabDrag.id)) endTabDrag();
   const a = activeTab(), news = d.marks !== marksRev;
-  if (a && a.id !== inFront) { closeDrops(); inFront = a.id; passNews(); }
+  if (a && a.id !== inFront) { closeDrops(); inFront = a.id; passNews(); fieldNews(); }
+  hintNews();
   // The address and the lock are those of the page that is there. What was asked for may be
   // shown while it loads, but without a lock: the page that is there can keep it from coming.
   // (Not LiteWolf's own pages: they come at once, and a website would look like one of them.)
@@ -916,14 +927,14 @@ function navigateActive(url) {
   shownUrl = null;
   $('url').blur();
 }
-// Panels laid over the page: the suggestions, a menu, a shelf, what was blocked, the offer to save a password, or else the pop-up about an update. Each time
+// Panels laid over the page: the suggestions, a menu, a shelf, the logins at a field, what was blocked, the offer to save a password, or else the pop-up about an update. Each time
 // the one on top opens, changes size or closes, the shell is told where it is (in order).
-const panels = { suggestions: '', menu: '', shelf: '', blocked: '', pass: '', update: '' };
+const panels = { suggestions: '', menu: '', shelf: '', field: '', blocked: '', pass: '', update: '' };
 let overlayQueue = Promise.resolve(), overlayNow = 'h=0';
 function layOver(name, r) {
   const x = r && Math.floor(r.left), y = r && Math.floor(r.top);   // (all of it, also if it begins at half a pixel)
   panels[name] = r ? `x=${x}&y=${y}&w=${Math.ceil(r.right) - x}&h=${Math.ceil(r.bottom) - y}` : '';
-  const q = panels.suggestions || panels.menu || panels.shelf || panels.blocked || panels.pass || panels.update || 'h=0';
+  const q = panels.suggestions || panels.menu || panels.shelf || panels.field || panels.blocked || panels.pass || panels.update || 'h=0';
   if (q === overlayNow) return;
   overlayNow = q;
   overlayQueue = overlayQueue.then(() => api('/api/window/overlay?' + q)).then(r => fitMenu(r.height)).catch(() => {});
@@ -932,12 +943,34 @@ function layOver(name, r) {
 function placeUpd() {
   hang('shelf', shelf === 'dim' ? $('dimshelf') : $('shelf'), shelf === 'dim' ? $('dimmore') : $('extbtn'), !shelf);
   hang('blocked', $('pop'), $('popbtn'));
-  hang('pass', $('passoffer'), $('passbtn'));
+  if (!$('passoffer').hidden && $('passoffer').dataset.fresh && spots.fresh) atField('pass', $('passoffer'), spots.fresh, 320);
+  else { $('passoffer').style.maxHeight = ''; hang('pass', $('passoffer'), $('passbtn')); }
+  atField('field', $('fieldlist'), spots.field);
   hang('update', $('upd'), $('updbtn'));
 }
+// These lie at a field of the page, under it if there is room, and never leave the page.
+const spots = { field: null, fresh: null };   // (see Spot in passwords.rs)
+function atField(name, el, at, width = Math.min(360, Math.max(240, at ? at.w : 0))) {
+  if (el.hidden || !at || at.out) { el.style.visibility = 'hidden'; el.dataset.since = ''; return layOver(name, null); }
+  const a = at.area, w = Math.min(width, a.right - a.left - 8), under = a.bottom - 8 - (at.y + at.h + 4), over = at.y - 4 - (a.top + 8);
+  el.style.width = w + 'px';
+  el.style.maxHeight = '';
+  const all = el.offsetHeight, below = all <= under || under >= over, most = Math.max(90, below ? under : over), h = Math.min(all, most);
+  const top = Math.round(Math.max(a.top + 4, Math.min(below ? at.y + at.h + 4 : at.y - 4 - h, a.bottom - 8 - h))), left = Math.round(Math.max(a.left + 4, Math.min(at.x, a.right - 4 - w)));
+  el.style.maxHeight = most + 'px';
+  // (a page could bring it under the mouse just when you click)
+  if (!el.dataset.since || el.style.top !== top + 'px' || el.style.left !== left + 'px') el.dataset.since = performance.now();
+  el.style.top = top + 'px';
+  el.style.left = left + 'px';
+  el.style.visibility = '';
+  layOver(name, el.getBoundingClientRect());
+}
+window.__wlAt = (name, at) => { if (at) { spots[name] = at; placeUpd(); } };
+const settled = (el) => el.dataset.since && performance.now() - el.dataset.since >= 400;
 function hang(name, el, button, hidden = el.hidden) {
   if (hidden) return layOver(name, null);
   const b = button.getBoundingClientRect(), right = Math.min(b.right || innerWidth, innerWidth - 8);
+  el.style.visibility = el.style.width = '';
   el.style.top = chromeH() + 4 + 'px';
   el.style.left = Math.max(8, Math.round(right) - Math.ceil(el.getBoundingClientRect().width)) + 'px';
   layOver(name, el.getBoundingClientRect());
@@ -1094,6 +1127,7 @@ function closeMenu(keep = true) {
   const done = menuDone;
   menuOf.classList.remove('open');
   if (menuOf.classList.contains('mk')) menuOf.title = menuOf.textContent;
+  if (menuOf === $('passbtn')) pwAt = undefined;
   menuOf = menuDone = null;
   $('passbtn').setAttribute('aria-expanded', false);
   $('menu').hidden = true;
@@ -1429,10 +1463,11 @@ function pwForm(kids, main, act, others = []) {
 }
 const pwMaster = () => el('input', { type: 'password', autocomplete: 'off', placeholder: 'Master password' });
 const pwPage = () => { closeMenu(); openPage('/passwords'); };
+let pwAt;         // where the panel goes, if not under the key: at the field you chose a login at
 let pwTurn = 0;   // (another one each time the panel shows something else)
 function pwShow(...kids) {
   const turn = ++pwTurn;
-  openMenu($('passbtn'), [el('div', { className: 'pw', id: 'pw' }, ...kids.filter(Boolean))], { width: 320 });
+  openMenu($('passbtn'), [el('div', { className: 'pw', id: 'pw' }, ...kids.filter(Boolean))], { width: 320, at: pwAt });
   $('passbtn').setAttribute('aria-expanded', true);
   const first = $('menu').querySelector('input, .pw-who');
   if (first) first.focus();
@@ -1441,6 +1476,7 @@ function pwShow(...kids) {
 const pwSay = (title, text, ...buttons) => pwShow(pwHead(title), el('div', { className: 'pw-text', textContent: text }), buttons.length && el('div', { className: 'pw-ends' }, ...buttons));
 async function openPasswords() {
   if (menuOf === $('passbtn')) return closeMenu();
+  closeField();
   let d;
   try { d = await wlVault('panel'); } catch (e) { return pwSay('Passwords', e.message, pwButton('Open passwords', pwPage, 'btn secondary')); }
   const warn = d.warning && el('div', { className: 'pw-warn', textContent: d.warning }), all = pwButton('All passwords', pwPage, 'btn btn-ghost left');
@@ -1467,6 +1503,8 @@ async function pwFill(what, c = 'fill') {
     const r = await wlVault(c, what);
     closeMenu();
     if (!r.name_only) return true;
+    pwLast = what.id;
+    if (pwAt) return true;   // (at the next field there is a list again)
     pwSay('Username filled in', 'This page asks for the password in a second step. Press the key again there.');
   } catch (e) {
     const again = (more) => pwButton('Fill it in all the same', () => pwFill({ ...what, ...more }, c), 'btn secondary'), no = pwButton("Don't", () => closeMenu());
@@ -1508,6 +1546,9 @@ async function passNews() {
   if (!d.none) offerTimer = setTimeout(passNews, 10000);
   else try { d = { ...await wlVault('suggest'), suggest: true, tab: inFront }; } catch {}
   if (d.none) { box.hidden = true; box.replaceChildren(); return placeUpd(); }
+  spots.fresh = d.suggest && d.at || null;
+  delete d.at;
+  box.dataset.fresh = d.suggest ? 1 : '';
   const drawn = JSON.stringify(d);
   if (!box.hidden && box.dataset.drawn === drawn) return;
   box.dataset.drawn = drawn;
@@ -1533,7 +1574,89 @@ async function passNews() {
   box.hidden = false;
   placeUpd();
 }
-window.__wlPasswords = passNews;
+
+// The logins for this site, at the field that has the cursor. The keyboard stays with the page:
+// login.js hands over the keys that are for the list.
+let fieldTurn = 0, pwLast = null, marked = -1;
+const fieldRows = () => [...$('fieldlist').querySelectorAll('.pw-who')];
+function markRow(i) {
+  marked = i;
+  fieldRows().forEach((r, n) => { r.classList.toggle('sel', n === i); r.setAttribute('aria-selected', n === i); if (n === i) r.scrollIntoView({ block: 'nearest' }); });
+}
+async function fieldNews() {
+  const turn = ++fieldTurn, tab = inFront, box = $('fieldlist');
+  let d = { none: true };
+  try { d = await wlVault('field'); } catch {}
+  if (turn !== fieldTurn) return;
+  spots.field = d.at || null;
+  if (d.none || !d.at) {
+    if (!box.hidden) { box.hidden = true; box.dataset.drawn = ''; box.replaceChildren(); wlVault('field_shown', { on: false }).catch(() => {}); }
+    return placeUpd();
+  }
+  const drawn = JSON.stringify([tab, d.locked, d.typed, d.logins]);
+  if (box.dataset.drawn === drawn) return placeUpd();
+  box.dataset.drawn = drawn;
+  const rowOf = (cls, act, ...kids) => { const b = el('button', { className: 'pw-who ' + cls, type: 'button', tabIndex: -1, onclick: act }, ...kids); b.setAttribute('role', 'option'); return b; };
+  if (d.locked) box.replaceChildren(rowOf('one', unlockAtField, svg('key'), el('span', { textContent: 'Unlock to fill in your login' })));
+  else {
+    const first = ({ login: l }) => l.id === pwLast ? 0 : 1;   // (the one whose name you chose a step before)
+    box.replaceChildren(...d.logins.sort((a, b) => first(a) - first(b)).map(({ login: l, fits }) => rowOf('', () => fillAtField(l.id),
+      el('span', { textContent: l.username || l.title }), el('span', { className: 'sub', textContent: fits === 'same' ? l.title : `Saved for ${pwHost(l)}` }))));
+  }
+  marked = -1;
+  box.hidden = false;
+  placeUpd();
+  wlVault('field_shown', { on: true }).catch(() => {});
+}
+// Until the cursor comes to a field again.
+function closeField() {
+  if ($('fieldlist').hidden) return;
+  wlVault('field_close').then(fieldNews, () => {});
+}
+async function fillAtField(id) {
+  const at = spots.field;
+  pwAt = at && { left: at.x, bottom: at.y + at.h };
+  await pwFill({ id });
+  if (!menuOf) pwAt = undefined;
+}
+async function unlockAtField() {
+  const m = pwMaster(), box = $('fieldlist');
+  box.replaceChildren(el('div', { className: 'pw', style: 'padding: 4px' }, pwForm([m], 'Unlock', async () => {
+    try { await wlVault('unlock', { master: m.value }); } finally { m.value = ''; }
+    await keysToPage();
+  })));
+  wlVault('field_shown', { on: false }).catch(() => {});
+  placeUpd();
+  await wlVault('keys').catch(() => {});
+  m.focus();
+}
+const keysToPage = () => api('/api/tabs/activate?id=' + inFront);
+window.__wlKey = (key) => {
+  const rows = fieldRows(), n = rows.length;
+  if (key === 'esc') return fieldNews();
+  if (!n || $('fieldlist').hidden) return;
+  if (key === 'enter') { if (marked >= 0 && settled($('fieldlist'))) rows[marked].click(); }
+  else markRow(key === 'down' ? (marked + 1) % n : (marked <= 0 ? n : marked) - 1);
+};
+// What lies at a field takes no click in its first moments, and none that began before.
+for (const box of [$('fieldlist'), $('passoffer')]) {
+  let early = false;
+  const atAField = () => box === $('fieldlist') || box.dataset.fresh && spots.fresh;
+  box.addEventListener('mousedown', (e) => { if (early = atAField() && !settled(box)) e.preventDefault(); }, true);
+  box.addEventListener('click', (e) => { if (e.isTrusted && e.detail && (early || atAField() && !settled(box))) { e.preventDefault(); e.stopPropagation(); } }, true);
+}
+document.addEventListener('mousedown', (e) => { if (!$('fieldlist').contains(e.target)) closeField(); }, true);
+// A dot at the key: there are logins for this site, and no list at the field says so.
+let hintFor = '';
+async function hintNews(again) {
+  const a = activeTab(), at = a ? [a.id, a.there, favOrigin(a.url)].join(' ') : '';   // (not before its page is there)
+  if (at === hintFor && !again) return;
+  hintFor = at;
+  let d = {};
+  try { d = await wlVault('hint'); } catch {}
+  if (at === hintFor) { $('passbtn').classList.toggle('there', !!d.there); $('passbtn').title = d.there ? 'You have a login for this site (Ctrl+Shift+L)' : 'Passwords (Ctrl+Shift+L)'; }
+}
+window.__wlPasswords = () => { passNews(); fieldNews(); hintNews(true); };
 
 /* shelves (extensions, dimming): one at a time, under their button, over the page. */
 // Your add-ons. A click opens the add-on's window below its button, or its settings if it
@@ -1656,6 +1779,7 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && !e.altKey && shortcut(e.shiftKey ? { t: 'reopen', b: 'bar', l: 'pass', n: 'private', p: 'private', tab: 'prev' }[k] : k === 'tab' ? 'next' : k)) e.preventDefault();
   if (k === 'f5' || (e.ctrlKey && k === 'r')) { e.preventDefault(); $('reload').onclick(); }
   if (k === 'escape' && closeDrops(false)) toPage = true;
+  else if (k === 'escape' && $('fieldlist').contains(e.target)) { wlVault('field_close', { page: true }).then(fieldNews, () => {}); toPage = true; }
   else if (k === 'escape' && $('passoffer').contains(e.target)) { wlVault('suggest_close').then(passNews, () => {}); toPage = true; }
 });
 // After Escape the keys go back to the page. Not before it is let go: WebKitGTK would think that

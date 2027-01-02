@@ -58,6 +58,13 @@ pub fn listen(webview: &wry::WebView, win: u64, toolbar: bool) {
     }
 }
 
+/// Before it closes: what its page still says by then isn't for anybody.
+pub fn hear_no_more(webview: &wry::WebView) {
+    if let Some(m) = webview.webview().user_content_manager() {
+        m.unregister_script_message_handler("wlVault");
+    }
+}
+
 unsafe extern "C" fn asked(
     _: *mut ffi::WebKitUserContentManager,
     message: *mut javascriptcore_rs_sys::JSCValue,
