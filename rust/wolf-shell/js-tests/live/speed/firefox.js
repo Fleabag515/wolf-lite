@@ -11,14 +11,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let n = 0; const wait = new Map(); ws.onmessage = (m) => { const d = JSON.parse(m.data); if (wait.has(d.id)) { wait.get(d.id)(d); wait.delete(d.id); } };
     const call = (method, params) => new Promise((r) => { wait.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
     await call('session.new', { capabilities: {} });
-    await call('script.addPreloadScript', { functionDeclaration: '() => {' + fs.readFileSync(path.join(__dirname, 'measure.js'), 'utf8') + '}' });
+    await call('script.addPreloadScript', { functionDeclaration: '() => {' + fs.readFileSync(path.join(__dirname, process.env.SHIM_JS || 'measure.js'), 'utf8') + '}' });
     const ctx = (await call('browsingContext.getTree', {})).result.contexts[0].context;
     const go = (url) => call('browsingContext.navigate', { context: ctx, url, wait: 'none' });
     for (const v of ['dQw4w9WgXcQ', '9bZkp7q19f0']) { await go('https://www.youtube.com/watch?v=' + v); await sleep(11000); }
     for (let k = 0; k < (+process.argv[2] || 1); k++) {
       await go('https://www.youtube.com/'); await sleep(1500);
-      let a; for (let i = 0; i < 40 && !a; i++) { await sleep(700); const r = await call('script.evaluate', { expression: 'window.__done || ""', target: { context: ctx }, awaitPromise: false }); a = r.result && r.result.result && r.result.result.value; }
-      console.log('firefox', a || 'no answer');
+      let a; for (let i = 0; i < 70 && !a; i++) { await sleep(700); const r = await call('script.evaluate', { expression: 'window.__done || ""', target: { context: ctx }, awaitPromise: false }); a = r.result && r.result.result && r.result.result.value; }
+      console.log('firefox', a || 'no answer ' + JSON.stringify((await call('script.evaluate', { expression: '[document.title, document.visibilityState, document.querySelectorAll("ytd-rich-item-renderer").length].join()', target: { context: ctx }, awaitPromise: false })).result));
     }
     await Promise.race([call('browser.close', {}), sleep(3000)]);
   } finally { p.kill(); await sleep(1500); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 5 }); process.exit(); }

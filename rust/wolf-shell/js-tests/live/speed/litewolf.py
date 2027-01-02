@@ -5,10 +5,11 @@ from urllib.request import ProxyHandler, build_opener
 H = os.path.dirname(os.path.abspath(__file__)); BIN = sys.argv[1]
 direct = build_opener(ProxyHandler({}))
 def busy():
-    """What the graphics card is doing (%), and the processor time our processes used so far (s)."""
+    """What the graphics card is doing now (%). (Not asked while measuring: asking disturbs it.)"""
     try: return subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.strip()
     except OSError: return "?"
 def used(pid):
+    """The processor time our processes used so far (s)."""
     kids, total = {}, 0.0
     for p in filter(str.isdigit, os.listdir("/proc")):
         try: f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
@@ -27,7 +28,7 @@ def case(name, more, warm=False):
     with socket.socket() as s: s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WOLFLITE_", "WEBKIT_"))}
     env |= {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={d}/bus", "HOME": d + "/home", "XDG_CONFIG_HOME": d + "/home/.config", "XDG_RUNTIME_DIR": d + "/run", "XAUTHORITY": os.environ.get("XAUTHORITY", os.path.expanduser("~/.Xauthority")),
-            "WOLFLITE_DATA_DIR": data, "WOLFLITE_TEST_HTTP": str(port), "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1", "LD_PRELOAD": H + "/shim.so", "SHIM_JS": H + "/measure.js"} | more
+            "WOLFLITE_DATA_DIR": data, "WOLFLITE_TEST_HTTP": str(port), "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1", "LD_PRELOAD": H + "/shim.so", "SHIM_JS": os.environ.get("SHIM_JS", H + "/measure.js")} | more
     log = open(f"{H}/{name}.log", "w")
     app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
     def api(p):
@@ -56,12 +57,7 @@ def case(name, more, warm=False):
                 m = re.search(r"WLM(\d+)/(\d+):(.*)~", t.get("title", ""), re.S)
                 if m: parts[int(m[1])] = m[3]
                 if m and len(parts) == int(m[2]): return "".join(parts[i] for i in range(len(parts)))
-        load = []
-        def both():
-            if len(load) < 400: load.append(busy())
-            time.sleep(0.3)
-            return got()
-        print(name, until(both, 50) or "no answer " + json.dumps([t.get("title") for t in api("/api/tabs").get("tabs", [])]), "card", sum(map(int, load)) // len(load) if load and load[0].isdigit() else "?", "cpu", used(app.pid), flush=True)
+        print(name, until(got, 70) or "no answer " + json.dumps([t.get("title") for t in api("/api/tabs").get("tabs", [])]), "card", busy(), "cpu", used(app.pid), flush=True)
     finally:
         app.terminate()
         try: app.wait(6)
