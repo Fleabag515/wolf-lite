@@ -25,6 +25,8 @@
   if (location.protocol === "wolf:" || location.origin === "http://127.0.0.1:" + P) { window.__wlDim = function () {}; return; }
   var SKIP = { IMG: 1, VIDEO: 1, CANVAS: 1, PICTURE: 1, IFRAME: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, SOURCE: 1, OBJECT: 1, EMBED: 1, HEAD: 1, META: 1, LINK: 1, TITLE: 1 };
   var obs = null, added = new Set(), changed = new Set(), stale = new Set(), frame = 0, surface = "";
+  // Elements whose ::before and ::after are still to be looked at (see later()).
+  var behind = new Set(), BUDGET = 5;
 
   // The browser reports most colors as rgb(), but on sites that mix colors or use the
   // newer formats as color(srgb 0.95 ...), oklch(), lab() and so on.
@@ -85,23 +87,26 @@
     el.style.setProperty(prop, css, "important");
     el.setAttribute(WATCH, "");
   }
-  // Takes our colors off one element again, leaving the page's own.
-  function unmark(el) {
+  // Takes our colors off one element again, leaving the page's own. (part: its ::before and
+  // ::after keep theirs until later() gets to them)
+  function unmark(el, part) {
     for (var prop in PROPS) {
       var o = el.getAttribute(PROPS[prop]);
       if (o === null) continue;
       if (o) el.style.setProperty(prop, o); else el.style.removeProperty(prop);
       el.removeAttribute(PROPS[prop]);
     }
-    el.removeAttribute(ATTR_P);
+    if (part !== true) el.removeAttribute(ATTR_P);
   }
   // A color that is still fading (the site's own transition) is read as the color it is
   // fading to. Taking our color off starts such a fade too, from our color to the
   // page's: read mid-fade, our own color would be dimmed a second time.
-  function settled(el, cs, prop) {
+  // (part: "::before" or "::after", if it is about that)
+  function settled(el, cs, prop, part) {
     var key = prop.replace(/-(\w)/g, function (m, l) { return l.toUpperCase(); }), c = cs[key];
     if (cs.transitionDuration === "0s" || !el.getAnimations) return c;
-    el.getAnimations().forEach(function (a) {
+    el.getAnimations(part ? { subtree: true } : undefined).forEach(function (a) {
+      if (a.effect && (a.effect.pseudoElement || "") !== (part || "")) return;
       var k = a.transitionProperty === prop && a.effect && a.effect.getKeyframes && a.effect.getKeyframes();
       if (k && k.length && k[k.length - 1][key]) c = k[k.length - 1][key];
     });
@@ -118,7 +123,7 @@
     ["::before", "::after"].forEach(function (ps) {
       var pc = getComputedStyle(el, ps);
       if (pc.content === "none" || pc.content === "normal") return;
-      var css = "", c = dimLight(pc.backgroundColor), bi = pc.backgroundImage;
+      var css = "", c = dimLight(settled(el, pc, "background-color", ps)), bi = pc.backgroundImage;
       if (c) css += "background-color:" + c + "!important;";
       if (isGradient(bi) && dimGradient(bi) !== bi) css += "background-image:" + dimGradient(bi) + "!important;";
       if (css) out.push([ps, css]);
@@ -142,11 +147,28 @@
       if (g !== bi) job.set["background-image"] = g;
     }
     if (cs.borderWidth && cs.borderWidth !== "0px" && el.namespaceURI !== SVG_NS) planBorders(el, cs, job.set);
-    if (!el.hasAttribute(ATTR_P)) {
-      var ps = pseudoRules(el);
-      if (ps.length) job.pseudo = ps;
+    if (Object.keys(job.set).length) jobs.push(job);
+  }
+  function planPseudo(el, jobs) {
+    if (el.nodeType !== 1 || SKIP[el.tagName.toUpperCase()] || isInnerSvg(el) || el.hasAttribute(ATTR_P)) return;
+    var ps = pseudoRules(el);
+    if (ps.length) jobs.push({ el: el, set: {}, pseudo: ps });
+  }
+  // Reading ::before and ::after is most of the work: the browser works out their styles for
+  // every element, only to say that there are none. On YouTube, whose page grows by a
+  // thousand elements at a time, that held up the scrolling for a tenth of a second and more.
+  // So it is done for a few milliseconds a frame, and what is left waits for the next one.
+  function later(jobs) {
+    var end = Date.now() + BUDGET, some = [], i = 0;
+    // (a part at a time: what is read after a change costs more, so first all ours come off)
+    while (behind.size && (!i || Date.now() < end)) {
+      some = [];
+      i++;
+      behind.forEach(function (el) { if (some.length < 50) { some.push(el); behind.delete(el); } });
+      some = some.filter(function (el) { return el.isConnected; });
+      some.forEach(function (el) { if (el.hasAttribute(ATTR_P)) el.removeAttribute(ATTR_P); });
+      some.forEach(function (el) { planPseudo(el, jobs); });
     }
-    if (job.pseudo || Object.keys(job.set).length) jobs.push(job);
   }
   // Light lines between light parts. (A white outline on something dark is left alone, as text is.)
   function planBorders(el, cs, set) {
@@ -252,7 +274,7 @@
     if (!h || h.hasAttribute(ATTR)) return;
     var hs = getComputedStyle(h);
     if (isDark(hs)) return;
-    if (!painted(hs.backgroundColor) && !(b && painted(getComputedStyle(b).backgroundColor))) mark(h, "background-color", dimmed({ r: 255, g: 255, b: 255, a: 1 }));
+    if (!painted(settled(h, hs, "background-color")) && !(b && painted(settled(b, getComputedStyle(b), "background-color")))) mark(h, "background-color", dimmed({ r: 255, g: 255, b: 255, a: 1 }));
   }
   // The page's scrollbar, if it is the browser's plain one. A site that styled its own
   // (::-webkit-scrollbar, or scrollbar-color) keeps it: a scrollbar-color set here would
@@ -277,11 +299,14 @@
     st.textContent = ":where(html) { scrollbar-color: rgb(125, 125, 125) " + dimmed({ r: 250, g: 250, b: 250, a: 1 }) + "; } :where(body) { scrollbar-color: auto; }";
     (document.head || h).appendChild(st);
   }
-  function planTree(root, jobs) {
-    if (root.nodeType === 1) plan(root, jobs);
-    if (root.querySelectorAll) [].forEach.call(root.querySelectorAll("*"), function (el) { plan(el, jobs); });
+  // (pseudo: what to do with the ::before and ::after of each element)
+  function planTree(root, jobs, pseudo) {
+    var one = function (el) { plan(el, jobs); pseudo(el, jobs); };
+    if (root.nodeType === 1) one(root);
+    if (root.querySelectorAll) [].forEach.call(root.querySelectorAll("*"), one);
   }
-  function scan(root) { var jobs = []; planTree(root, jobs); surface = pageColor(jobs); apply(jobs); }
+  function putOff(el) { behind.add(el); }
+  function scan(pseudo) { var jobs = []; planTree(document, jobs, pseudo); surface = pageColor(jobs); apply(jobs); }
   function isInnerSvg(el) { return el.namespaceURI === SVG_NS && !!el.ownerSVGElement; }
   function outerSvg(el) { while (el.ownerSVGElement) el = el.ownerSVGElement; return el; }
   // The backgrounds <html> and <body> will show once `jobs` are applied.
@@ -316,30 +341,33 @@
     batch.forEach(unmark);
     if (batch.indexOf(document.documentElement) >= 0) canvas();
     // (a shape is checked by checking the whole drawing it is in, once)
-    var look = function (el) { if (isInnerSvg(el)) drawings.add(outerSvg(el)); else plan(el, jobs); };
+    var look = function (el) { if (isInnerSvg(el)) drawings.add(outerSvg(el)); else { plan(el, jobs); planPseudo(el, jobs); } };
     batch.forEach(look);
     changed.forEach(function (el) { if (el.isConnected) look(el); });
     added.forEach(function (n) {
       if (!n.isConnected) return;
-      if (isInnerSvg(n)) drawings.add(outerSvg(n)); else planTree(n, jobs);
+      if (isInnerSvg(n)) drawings.add(outerSvg(n)); else planTree(n, jobs, putOff);
     });
     drawings.forEach(function (svg) { planSvg(svg, jobs); });
     changed.clear();
     added.clear();
+    later(jobs);
     // The page's own background changed with a class or attribute on <html> or <body>: a
     // site switching between its dark and light looks, which recolors parts that weren't
     // light before too. So look at the whole page again.
     if (root && pageColor(jobs) !== surface) recheckSoon();
     apply(jobs);
-    if (stale.size) frame = requestAnimationFrame(flush);
+    if (stale.size || behind.size) frame = requestAnimationFrame(flush);
   }
   // Styles that arrive after the page was scanned repaint elements that were already
   // checked, with no change to the elements themselves. GitHub, for one, loads a
   // stylesheet for each part of the page as it is needed, which left white patches.
   // So the whole page is checked again when a stylesheet loads or a <style> is added
   // or rewritten, what is already dimmed included. On big pages a check takes a
-  // while, so they are spaced out. The site's own fades are paused for the check: a
-  // color still fading in would read as see-through and be skipped.
+  // while, so they are spaced out. (A color still fading in is read as what it will be:
+  // settled(). Switching the site's fades off for the check, as atOnce() does, made the
+  // browser work out every style on the page twice: a quarter of a second on YouTube, which
+  // adds such styles again and again while it loads.)
   var recheckQueued = false, lastCheck = 0, lastCheckMs = 0;
   function recheckSoon() {
     if (recheckQueued || !obs) return;
@@ -349,13 +377,12 @@
         recheckQueued = false;
         if (!obs) return;
         var t0 = Date.now();
-        atOnce(function () {
-          [].forEach.call(document.querySelectorAll(MARKS), unmark);
-          stale.clear();
-          canvas();
-          scan(document);
-          scrollbar();
-        });
+        [].forEach.call(document.querySelectorAll(MARKS), function (el) { unmark(el, true); });
+        stale.clear();
+        canvas();
+        scan(putOff);
+        scrollbar();
+        if (!frame) frame = requestAnimationFrame(flush);
         lastCheck = Date.now();
         lastCheckMs = lastCheck - t0;
       });
@@ -376,7 +403,8 @@
           // not our own marks, not inline styles (ours change there on every check), and
           // inside a drawing only shapes we dimmed (sites animate thousands of others)
           var a = m.attributeName || "";
-          if (a !== "style" && a.indexOf("data-wl-") !== 0 && (!isInnerSvg(m.target) || m.target.hasAttribute(WATCH))) changed.add(m.target);
+          // (and not what was set to what it already was: a third of all on YouTube)
+          if (a !== "style" && a.indexOf("data-wl-") !== 0 && m.oldValue !== m.target.getAttribute(a) && (!isInnerSvg(m.target) || m.target.hasAttribute(WATCH))) changed.add(m.target);
         } else {
           if (isPageStyle(m.target)) restyled = true;
           m.addedNodes.forEach(function (n) { if (n.nodeType === 1) { added.add(n); if (isPageStyle(n)) restyled = true; } });
@@ -385,7 +413,7 @@
       if ((added.size || changed.size) && !frame) frame = requestAnimationFrame(flush);
       if (restyled) recheckSoon();
     });
-    obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+    obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
   }
   function restore() {
     if (obs) { obs.disconnect(); obs = null; }
@@ -393,6 +421,7 @@
     added.clear();
     changed.clear();
     stale.clear();
+    behind.clear();
     var m = document.getElementById("wl-dim-media");
     if (m) m.remove();
     [].forEach.call(document.querySelectorAll(MARKS), unmark);
@@ -401,7 +430,7 @@
     sheet = null;
     pseudoIds = {};
   }
-  function run() { mediaRule(); if (level > 0) { canvas(); scan(document); scrollbar(); watch(); } }
+  function run() { mediaRule(); if (level > 0) { canvas(); scan(planPseudo); scrollbar(); watch(); } }
 
   // Some sites ease their own background changes (transition: background-color ...),
   // which would make those parts fade in after the rest. Transitions are off for the

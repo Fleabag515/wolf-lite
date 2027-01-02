@@ -14,6 +14,8 @@ static char *pick(const char*s){
   if(ipc){if(!extra)extra=readf(getenv("SHIM_JS"));char*o=malloc(strlen(s)+strlen(extra)+4);sprintf(o,"%s;\n%s",s,extra);return o;}
   if(getenv("SHIM_SAY"))fprintf(stderr,"SCRIPT %s %zu %.70s\n",k,strlen(s),s);
   if(strcmp(k,"vars")&&off(k))return strdup(";");
+  if(!strcmp(k,"dim")&&getenv("SHIM_DIM"))return readf(getenv("SHIM_DIM"));
+  if(!strcmp(k,"youtube")&&getenv("SHIM_YOUTUBE"))return readf(getenv("SHIM_YOUTUBE"));
   return strdup(s);}
 void*webkit_user_script_new(const char*s,int f,int t,const char*const*a,const char*const*b){static void*(*r)(const char*,int,int,const char*const*,const char*const*);if(!r)r=dlsym(RTLD_NEXT,__func__);char*o=pick(s);void*p=r(o,f,t,a,b);free(o);return p;}
 void*webkit_user_script_new_for_world(const char*s,int f,int t,const char*w,const char*const*a,const char*const*b){static void*(*r)(const char*,int,int,const char*,const char*const*,const char*const*);if(!r)r=dlsym(RTLD_NEXT,__func__);char*o=pick(s);void*p=r(o,f,t,w,a,b);free(o);return p;}

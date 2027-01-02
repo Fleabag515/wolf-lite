@@ -4,6 +4,20 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 from urllib.request import ProxyHandler, build_opener
 H = os.path.dirname(os.path.abspath(__file__)); BIN = sys.argv[1]
 direct = build_opener(ProxyHandler({}))
+def busy():
+    """What the graphics card is doing (%), and the processor time our processes used so far (s)."""
+    try: return subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.strip()
+    except OSError: return "?"
+def used(pid):
+    kids, total = {}, 0.0
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try: f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+        except OSError: continue
+        kids.setdefault(int(f[1]), []).append((int(p), (int(f[11]) + int(f[12])) / 100))
+    todo = [pid]
+    while todo:
+        for p, t in kids.get(todo.pop(), []): total += t; todo.append(p)
+    return round(total, 1)
 def case(name, more, warm=False):
     d = tempfile.mkdtemp(prefix="litewolf-yt-")
     for f in ("home/.config", "run"): os.makedirs(f"{d}/{f}", mode=0o700)
@@ -25,6 +39,7 @@ def case(name, more, warm=False):
         return r
     try:
         if not until(lambda: api("/api/tabs").get("tabs"), 30): return print(name, "did not start")
+        time.sleep(1.5)
         ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)], capture_output=True, text=True).stdout.split()
         for i in ids:
             g = subprocess.run(["xdotool", "getwindowgeometry", i], capture_output=True, text=True).stdout
@@ -41,7 +56,12 @@ def case(name, more, warm=False):
                 m = re.search(r"WLM(\d+)/(\d+):(.*)~", t.get("title", ""), re.S)
                 if m: parts[int(m[1])] = m[3]
                 if m and len(parts) == int(m[2]): return "".join(parts[i] for i in range(len(parts)))
-        print(name, until(got, 50) or "no answer " + json.dumps([t.get("title") for t in api("/api/tabs").get("tabs", [])]), flush=True)
+        load = []
+        def both():
+            if len(load) < 400: load.append(busy())
+            time.sleep(0.3)
+            return got()
+        print(name, until(both, 50) or "no answer " + json.dumps([t.get("title") for t in api("/api/tabs").get("tabs", [])]), "card", sum(map(int, load)) // len(load) if load and load[0].isdigit() else "?", "cpu", used(app.pid), flush=True)
     finally:
         app.terminate()
         try: app.wait(6)
