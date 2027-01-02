@@ -416,14 +416,12 @@
     ".ytp-player-minimized .ytx-mini-button { display: none !important; }\n";
 
   // Linux (WebKitGTK): what makes scrolling smoother there. The bar at the top blurs what is
-  // under it, 48 px wide, again in every frame: it is plain instead (it was 90 % opaque). And a
-  // card far out of view isn't drawn or laid out. Measured with js-tests/live/speed/compare.js
-  // without a graphics card: 63 ms a frame before, 39 ms with both.
+  // under it, 48 px wide, again in every frame: it is plain instead (it was 90 % opaque).
+  // Nothing that contains or clips a card (content-visibility): a card's highlight reaches out
+  // of it, and the card isn't ":hover" any more once its preview lies over it.
   var WEBKIT = WWW && !!window.WL_IPC;
   var LIGHTER =
-    "#frosted-glass { backdrop-filter: none !important; background: var(--yt-sys-color-baseline--base-background, var(--yt-spec-base-background)) !important; }\n" +
-    // (Not for the card under the mouse or with the focus: its highlight reaches out of it.)
-    "ytd-rich-grid-renderer ytd-rich-item-renderer:not(:hover, :focus-within) { content-visibility: auto; contain-intrinsic-size: auto 320px auto 280px; }\n";
+    "#frosted-glass { backdrop-filter: none !important; background: var(--yt-sys-color-baseline--base-background, var(--yt-spec-base-background)) !important; }\n";
 
   var style = document.createElement("style");
   style.id = "wl-youtube";
@@ -511,10 +509,7 @@
       "ytd-rich-grid-renderer { --ytd-rich-grid-items-per-row: " + n + " !important; }\n" +
       "ytd-rich-grid-renderer > #contents { box-sizing: border-box !important; width: " + n * (t + GAP) + "px !important;" +
       " max-width: none !important; margin-left: auto !important; margin-right: auto !important; }\n" +
-      ITEMS + " { max-width: " + t + "px !important; " +
-      // (WEBKIT: the gap is inside the card, or the ring around a live channel's picture would be cut off)
-      (WEBKIT ? "box-sizing: content-box !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: " + GAP / 2 + "px !important; padding-right: " + GAP / 2 + "px !important; }\n"
-        : "margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n") +
+      ITEMS + " { max-width: " + t + "px !important; margin-left: " + GAP / 2 + "px !important; margin-right: " + GAP / 2 + "px !important; }\n" +
       (z < 1 ? CARD_PARTS + " { zoom: " + z.toFixed(3) + " !important; }\n" : "");
     if (gridStyle.textContent !== css) gridStyle.textContent = css;
     if (!gridStyle.isConnected) document.documentElement.appendChild(gridStyle);
@@ -560,12 +555,92 @@
   window.addEventListener("playing", function (e) {
     var video = e.target, preview = video.closest && video.closest("#inline-preview-player");
     if (!preview || !on("unmute") || !underPointer(preview)) return;
-    var p = player();
-    if (p && p.getPlayerState && p.getPlayerState() === 1) return;
-    var unmute = function () { if (preview.unMute) preview.unMute(); video.muted = false; };
+    var unmute = function () {
+      // (1: playing, 3: about to)
+      var p = player(), state = p && p.getPlayerState && p.getPlayerState();
+      if (state === 1 || state === 3) return;
+      if (preview.unMute) preview.unMute();
+      video.muted = false;
+    };
     unmute();
     setTimeout(unmute, 300);
   }, true);
+  // And the other way round: a preview that is still there when the video you chose starts
+  // goes quiet, or you'd hear both.
+  window.addEventListener("playing", function (e) {
+    if (!on("unmute") || !(e.target.closest && e.target.closest("#movie_player"))) return;
+    var preview = document.getElementById("inline-preview-player");
+    if (preview && preview.mute) preview.mute();
+  }, true);
+
+  // Hover previews grow a little over their card once the video runs, as YouTube's own did
+  // (now they have the size of the thumbnail). Only a transform: nothing in the page moves.
+  // YouTube ends a preview when the mouse leaves its box, and that grows with it.
+  var GROW = 1.25, grown = null; // {box, obs} while one is large
+  var growStyle = document.createElement("style");
+  growStyle.textContent =
+    // (above the cards and what lies on them, below YouTube's top bar: that has 2018 and more)
+    "[data-ytx-grown] { transform: scale(" + GROW + "); transform-origin: var(--ytx-x) var(--ytx-y); transition: transform 150ms ease-out; z-index: 1000; }\n" +
+    "[data-ytx-grown] .ytdVideoPreviewMediaContainer { border-radius: 12px; box-shadow: 0 4px 24px rgba(0,0,0,.45); }\n" +
+    "@media (prefers-reduced-motion: reduce) { [data-ytx-grown] { transition: none; } }\n";
+  withRoot(function (r) { r.append(growStyle); });
+  // The card under the preview, where the mouse is.
+  function cardUnder(box) {
+    return document.elementsFromPoint(pointer.x, pointer.y).filter(function (e) { return !box.contains(e); })
+      .map(function (e) { return e.closest(CARDS + ", yt-lockup-view-model, ytd-compact-video-renderer, " + NOT_GROWN); }).find(Boolean);
+  }
+  var NOT_GROWN = "ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-reel-shelf-renderer, ytd-rich-shelf-renderer[is-shorts], ytm-shorts-lockup-view-model, ytd-reel-item-renderer";
+  // From where the box has to grow to stay in the page's part of the window; null if it can't.
+  function growFrom(r) {
+    var page = document.getElementById("page-manager"), p = page && page.getBoundingClientRect(), top = 0;
+    ["masthead-container", "frosted-glass"].forEach(function (id) {
+      var bar = document.getElementById(id);
+      if (bar) top = Math.max(top, bar.getBoundingClientRect().bottom);
+    });
+    function from(start, size, min, max) {
+      if (size * GROW > max - min) return null;
+      var to = Math.max(min, Math.min(start - size * (GROW - 1) / 2, max - size * GROW));
+      return (start - to) / (GROW - 1);
+    }
+    var x = from(r.left, r.width, p && p.width ? Math.max(0, p.left) : 0, root().clientWidth), y = from(r.top, r.height, top, innerHeight);
+    return x === null || y === null ? null : { x: x, y: y };
+  }
+  function shrink() {
+    if (!grown) return;
+    grown.obs.disconnect();
+    grown.box.removeAttribute("data-ytx-grown");
+    grown = null;
+  }
+  function grow(preview) {
+    var box = preview.closest("[data-ytd-video-preview-hit-box]");
+    if (!box || grown || !underPointer(preview)) return;
+    var r = box.getBoundingClientRect(), card = cardUnder(box), at = growFrom(r);
+    if (!at || r.height > r.width || !card || card.closest(NOT_GROWN)) return;
+    box.style.setProperty("--ytx-x", at.x + "px");
+    box.style.setProperty("--ytx-y", at.y + "px");
+    box.setAttribute("data-ytx-grown", "");
+    // YouTube has one box for all previews: it is small again before it goes to the next card.
+    var plays = function () { return !!box.querySelector(".ytdVideoPreviewPlaying"); }, played = plays();
+    var obs = new MutationObserver(function () {
+      if (played && !plays() || !box.getClientRects().length) return shrink();
+      played = plays();
+    });
+    obs.observe(box, { attributes: true, attributeFilter: ["class"], subtree: true });
+    grown = { box: box, obs: obs };
+  }
+  window.addEventListener("playing", function (e) {
+    var preview = e.target.closest && e.target.closest("#inline-preview-player");
+    if (preview) grow(preview);
+  }, true);
+  // The mouse may come only after the video started (it was on the title), or leave while
+  // YouTube lets the preview go on (to the title again).
+  window.addEventListener("pointerover", function (e) {
+    var box = e.target.closest && e.target.closest("[data-ytd-video-preview-hit-box]");
+    if (!box) return shrink();
+    var preview = box.querySelector("#inline-preview-player"), video = preview && preview.querySelector("video");
+    if (video && !video.paused && video.currentTime > 0) grow(preview);
+  }, { capture: true, passive: true });
+  window.addEventListener("resize", shrink);
 
   // Pop-out mode: the first click on a video opens it in YouTube's miniplayer in place,
   // using the card's own "More actions > Add to queue" (no page load, scroll kept).
@@ -583,6 +658,13 @@
     })();
   }
 
+  function cardOf(id) {
+    return id && document.querySelector(":is(" + CARDS + '):has(a[href*="v=' + CSS.escape(id) + '"])');
+  }
+  function menuOf(card) {
+    return card && card.querySelector('button[aria-label="More actions"], button[aria-label="Action menu"]');
+  }
+
   var root = function () { return document.documentElement; };
   var pending = false, bypass = false, restoreY = null;
   function startPending() {
@@ -596,22 +678,26 @@
     root().removeAttribute("data-ytx-mini-pending");
   }
 
+  // Chooses "Add to queue" in a card's menu. False if it isn't there: it goes by the English
+  // label.
+  async function addToQueue(menuButton) {
+    menuButton.click();
+    var item = await waitFor(function () {
+      return [].slice.call(document.querySelectorAll("ytd-popup-container yt-list-item-view-model, ytd-popup-container ytd-menu-service-item-renderer"))
+        .find(function (e) { return e.offsetParent && /Add to queue/i.test(e.textContent); });
+    }, 2000);
+    if (item) (item.querySelector("[role=menuitem], button, a") || item).click();
+    else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true }));
+    return !!item;
+  }
   async function queueInMini(menuButton, id, link, resumeAt) {
     root().setAttribute("data-ytx-queueing", "");
     try {
-      menuButton.click();
-      // Matches the English label; other UI languages take the fallback below.
-      var item = await waitFor(function () {
-        return [].slice.call(document.querySelectorAll("ytd-popup-container yt-list-item-view-model, ytd-popup-container ytd-menu-service-item-renderer"))
-          .find(function (e) { return e.offsetParent && /Add to queue/i.test(e.textContent); });
-      }, 2000);
-      if (!item) {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true }));
+      if (!await addToQueue(menuButton)) {
         bypass = true;
         link.click();
         return;
       }
-      (item.querySelector("[role=menuitem], button, a") || item).click();
       var p = await waitFor(function () { var q = player(); return q && q.getVideoData && q.getVideoData().video_id === id && q; }, 5000);
       if (p && resumeAt) p.seekTo(resumeAt, true);
       if (p) p.playVideo();
@@ -653,6 +739,11 @@
   window.addEventListener("click", function (e) {
     blockNextUntil = 0; // any click means you're choosing what plays
     var t = e.target;
+    if (t.closest && t.closest(".ytx-queue-button")) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      return queuePreview();
+    }
     if (t.closest && t.closest(".ytp-player-minimized .ytp-fullscreen-button")) {
       e.stopImmediatePropagation();
       e.preventDefault();
@@ -667,9 +758,7 @@
     if (bypass) { bypass = false; return startPending(); }
     var id = new URL(link.href).searchParams.get("v");
     // A hover preview floats outside its card, so find the card by video id.
-    var card = link.closest(CARDS) ||
-      (id && document.querySelector(":is(" + CARDS + '):has(a[href*="v=' + CSS.escape(id) + '"])'));
-    var menu = card && card.querySelector('button[aria-label="More actions"], button[aria-label="Action menu"]');
+    var menu = menuOf(link.closest(CARDS) || cardOf(id));
     if (!id || !menu) return startPending();
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -700,6 +789,39 @@
     return svg;
   }
 
+  // "Add to queue" in a hover preview, below YouTube's buttons for sound and captions, as it
+  // once was. It chooses that in the card's menu, so YouTube does what it always does: the
+  // video goes to the end of the queue, or opens the miniplayer if nothing is in it.
+  function previewMenu() {
+    var preview = document.getElementById("inline-preview-player"), data = preview && preview.getVideoData && preview.getVideoData();
+    return data && menuOf(cardOf(data.video_id));
+  }
+  function addQueueButton(preview) {
+    var box = preview.closest("ytd-video-preview"), list = box && box.querySelector(".ytInlinePlayerControlsTopRightControls");
+    // (YouTube's own buttons for the queue or Watch later, where it has them, are of this kind)
+    if (!list || list.querySelector(".ytx-queue-button, button-view-model, toggle-button-view-model")) return;
+    if (!/^en/i.test(root().lang) || !previewMenu()) return; // (see addToQueue)
+    var round = el("div", "ytInlinePlayerControlsTopRightControlsCircleButton"), middle = el("div", "ytInlinePlayerControlsButtonIcon");
+    var btn = el("button", "ytx-queue-button");
+    btn.type = "button";
+    btn.title = btn.ariaLabel = "Add to queue";
+    btn.append(makeIcon("M14 10H3v2h11v-2zm0-4H3v2h11V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM3 16h7v-2H3v2z", "0 0 24 24", "24"));
+    middle.append(btn);
+    round.append(middle);
+    list.append(round);
+  }
+  async function queuePreview() {
+    var menu = previewMenu();
+    if (!menu) return;
+    root().setAttribute("data-ytx-queueing", "");
+    try { await addToQueue(menu); } finally { root().removeAttribute("data-ytx-queueing"); }
+  }
+  window.addEventListener("playing", function (e) {
+    var preview = e.target.closest && e.target.closest("#inline-preview-player");
+    // (YouTube puts its buttons there about when the video starts)
+    if (preview) [0, 300, 1000].forEach(function (ms) { setTimeout(function () { addQueueButton(preview); }, ms); });
+  }, true);
+
   // Miniplayer button in the watch page's control bar, next to fullscreen.
   function addMiniButton() {
     var p = player(), fs = p && p.querySelector(".ytp-fullscreen-button");
@@ -723,6 +845,7 @@
   // Watch later pop-out: a top-bar button listing your Watch later videos; click one to queue it.
   var wlStyle = el("style");
   wlStyle.textContent =
+    ".ytx-queue-button { display: block; width: 48px; height: 48px; padding: 12px; border: 0; background: none; color: inherit; cursor: pointer; }\n" +
     "html:not([data-ytx-wlpanel]) .ytx-wl-button { display: none !important; }\n" +
     ".ytx-wl-button { width: 40px; height: 40px; padding: 8px; margin-right: 8px; border: 0; border-radius: 50%; background: none; color: var(--yt-spec-text-primary); cursor: pointer; }\n" +
     ".ytx-wl-button:hover { background: var(--yt-spec-10-percent-layer); }\n" +

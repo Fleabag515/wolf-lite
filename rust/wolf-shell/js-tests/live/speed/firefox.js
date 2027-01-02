@@ -5,6 +5,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'litewolf-ff-')), port = 29517;
   fs.writeFileSync(prof + '/user.js', 'user_pref("media.volume_scale","0.0");user_pref("media.autoplay.default",0);user_pref("browser.shell.checkDefaultBrowser",false);user_pref("browser.aboutwelcome.enabled",false);user_pref("datareporting.policy.dataSubmissionEnabled",false);user_pref("toolkit.telemetry.reportingpolicy.firstRun",false);user_pref("app.update.enabled",false);user_pref("termsofuse.bypassNotification",true);');
   const p = spawn(process.env.FF || 'firefox', ['--no-remote', '--new-instance', '--profile', prof, '--width', '1600', '--height', '1000', '--remote-debugging-port', String(port), 'about:blank'], { stdio: 'ignore', detached: false });
+  process.on('SIGTERM', () => { p.kill(); setTimeout(() => { fs.rmSync(prof, { recursive: true, force: true, maxRetries: 5 }); process.exit(1); }, 2000); });
   try {
     let ws; for (let i = 0; i < 40 && !ws; i++) { await sleep(500); ws = await new Promise((r) => { const w = new WebSocket(`ws://127.0.0.1:${port}/session`); w.onopen = () => r(w); w.onerror = () => r(null); }); }
     if (!ws) return console.log('firefox: no connection');
