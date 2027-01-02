@@ -37,6 +37,55 @@ asked_for, said = [], {}
 let_go = threading.Event()  # what is under /held is only answered after this
 
 
+# Two seconds of ffmpeg's test picture, 64x36.
+VIDEO = """
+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""".replace("\n", "")
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -84,6 +133,19 @@ class Site(http.server.BaseHTTPRequestHandler):
               const say = () => document.title = `${innerWidth}x${innerHeight} changed ${changed} clicks ${clicks} typed ${i.value}`;
               onresize = () => { changed++; say(); }; onclick = () => { clicks++; say(); }; oninput = say; onload = say; say();
               if (location.search) setTimeout(() => open('/unasked'), 500);</script>"""
+        elif path == "/full":  # f: fullscreen, and back. Its title has each size it had since.
+            out = """<title>full</title><body style="margin:0;background:red"><div id=d style="background:blue;width:50vw;height:200px"></div><script>
+              let sizes = [];
+              const say = () => document.title = `${document.fullscreenElement ? 'full' : 'page'} ${sizes}`;
+              onresize = () => { sizes.push(`${innerWidth}x${innerHeight}`); say(); };
+              document.onfullscreenchange = say; say();
+              onkeydown = (e) => { if (e.key != 'f') return; sizes = []; document.fullscreenElement ? document.exitFullscreen() : d.requestFullscreen(); };</script>"""
+        elif path == "/video":  # f: fullscreen, and back; p: pause. Its title says whether it gets on.
+            out = f"""<title>video</title><body style="margin:0;background:#000"><video id=v muted loop autoplay style="width:640px;height:360px" src="data:video/webm;base64,{VIDEO}"></video><script>
+              let last = -1, still = 0;
+              setInterval(() => {{ still = v.currentTime == last ? still + 1 : 0; last = v.currentTime;
+                document.title = `${{document.fullscreenElement ? 'full' : 'page'}} ${{v.paused ? 'paused' : still > 4 || !last ? 'stuck' : 'plays'}}`; }}, 100);
+              onkeydown = (e) => {{ if (e.key == 'p') v.pause(); if (e.key == 'f') document.fullscreenElement ? document.exitFullscreen() : v.requestFullscreen(); }};</script>"""
         elif path == "/moves":
             out += "<script>if (!history.state) history.pushState(1, '', '/moved')</script>"
         elif path == "/no-scripts":
@@ -596,6 +658,28 @@ try:
     check("a tab fills one that has grown in the meantime", until(lambda: colors() == ("red", "red")), (window(), colors()))
     close_tab(a), close_tab(b)
 
+    # ------------------------------------------------------------ fullscreen
+    # (Without a desktop the window keeps its size, and the page has to fill that.)
+    p = open_tab(W + "/full")
+    until(lambda: tab(p).get("title", "").startswith("page"))
+    time.sleep(1)
+    wx, wy, ww, wh, _ = window()
+    x("mousemove", wx + 600, wy + 500, "click", 1, "key", "f")
+    time.sleep(1.5)
+    check("a fullscreen page fills the window, without the toolbar, in one step", tab(p)["title"] == f"full {ww}x{wh}", (tab(p)["title"], ww, wh))
+    shot("fullscreen")
+    x("key", "Escape")
+    time.sleep(1.5)
+    sizes = tab(p)["title"].partition(" ")[2].split(",")
+    check("Esc brings the toolbar back, in one step", tab(p)["title"].startswith("page") and len(sizes) == 2 and sizes[1].startswith(f"{ww}x") and int(sizes[1].split("x")[1]) < wh, tab(p)["title"])
+    x("key", "f")
+    time.sleep(1.5)
+    b = open_tab(W + "/full")
+    time.sleep(1.5)
+    api(f"/api/tabs/activate?id={p}")
+    check("and so does another tab", until(lambda: tab(p)["title"] == f"page {ww}x{wh},{sizes[-1]}"), (tab(p)["title"], sizes))
+    close_tab(p), close_tab(b)
+
     # ------------------------------------------------------------ what drops down from the toolbar
     for m in api("/api/bookmarks").get("bookmarks", []):
         api(f"/api/bookmarks/remove?id={m['id']}")
@@ -701,6 +785,43 @@ try:
         check("and closes", app.returncode == 0, app.returncode)
     except subprocess.TimeoutExpired:
         check("and closes", False)
+    # ------------------------------------------------------------ videos in fullscreen
+    # WebKit lets a video stand still after that, or leaves it black if it was paused. (Started
+    # once more, drawing as it does for you: without that, a fullscreen video is always black.)
+    del env["WEBKIT_DISABLE_DMABUF_RENDERER"]
+    app = subprocess.Popen([BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
+    until(tabs, 20), until(window)
+    wx, wy, ww, wh, _ = window()
+
+    def picture():
+        r = subprocess.run(f"import -window root png:- | convert png:- -crop 400x150+{wx + 100}+{wy + 250} +repage -colorspace Gray -format '%[fx:standard_deviation]' info:", shell=True, capture_output=True)
+        return float(r.stdout or 0) > 0.01
+
+    def keys(key, title):
+        """(Without a desktop, keys go to what the mouse is in, and GTK now and then misses that it
+        is. So it leaves the window and comes back.)"""
+        def press():
+            x("mousemove", wx + ww + 20, wy + 600)
+            time.sleep(0.2)
+            x("mousemove", wx + 800, wy + 600)
+            time.sleep(0.2)
+            x("key", key)
+        return until(lambda: press() or until(lambda: tab(p)["title"].startswith(title), 3), 10)
+    p = open_tab(W + "/video")
+    if not until(lambda: tab(p).get("title") == "page plays" and picture()):
+        print("NOT TESTED: videos in fullscreen (this computer can't play one)", flush=True)
+    else:
+        x("mousemove", wx + 800, wy + 600, "click", 1)
+        for how, key in (("plays", None), ("paused", "p")):
+            if key:
+                keys(key, "page paused")
+            for where in ("full", "page"):
+                keys("f", where)
+                time.sleep(2.5)
+                check(f"a video that {'plays goes on' if not key else 'is paused can be seen'} ({where})", tab(p)["title"] == f"{where} {how}" and picture(), (tab(p)["title"], picture()))
+                shot(f"video-{how}-{where}")
+    close_tab(p)
+
     log.seek(0)
     bad = [l for l in log if "CRITICAL" in l or "panicked" in l]
     check("no complaints from the engine", not bad, bad[:3])

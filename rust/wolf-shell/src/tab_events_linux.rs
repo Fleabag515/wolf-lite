@@ -159,6 +159,21 @@ pub fn install(webview: &wry::WebView, guard: Rc<Guard>, shown: Shown, open_tab:
     });
 }
 
+/// To be called when the page goes fullscreen or leaves it. WebKitGTK (seen with 2.52.6, also in
+/// its own MiniBrowser) then often lets a playing video stand still, without a word, until it is
+/// paused and played, and a paused one is black until it has another frame. So the first is
+/// done with one that says it plays, has what it needs, and doesn't get on, and a paused one is
+/// sent a thousandth of a second back (to where it is already, that helps only once).
+pub fn keep_videos(page: &WebView) {
+    const SCRIPT: &str = "setTimeout(() => { for (const v of document.querySelectorAll('video')) {
+        const ready = () => !v.ended && !v.seeking && v.readyState > 1 && v.offsetWidth, at = v.currentTime;
+        if (!ready()) continue;
+        if (v.paused) v.currentTime = Math.max(0, at - 0.001);
+        else setTimeout(() => { if (ready() && !v.paused && v.currentTime === at) { v.pause(); v.play().catch(() => {}); } }, 400);
+    } }, 400)";
+    page.evaluate_javascript(SCRIPT, Some(ICON_WORLD), None, gio::Cancellable::NONE, |_| {});
+}
+
 /// Behind Tor, whoever runs the last computer on the way could read and change what is not
 /// encrypted, so nothing of that gets out of this window (see wl_demo::tor, door.rs). If it was
 /// the page itself, its encrypted address is opened instead, in the same place. Not so a frame:
